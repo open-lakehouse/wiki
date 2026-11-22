@@ -1,0 +1,110 @@
+{{Infobox concept
+| name            = Spark Streaming (DStreams)
+| also_known_as   = Spark Streaming, DStream API, discretized streams
+| field           = Stream processing
+| introduced      = Apache Spark 0.7.0 (alpha)
+| key_parts       = <code>StreamingContext</code>, DStream, receivers, batch interval, checkpointing
+| implementations = [[Apache Spark]] (<code>streaming</code> module)
+| related         = [[Structured Streaming]], [[Stream processing]], [[Apache Spark]]
+}}
+{{Verified|2026-11-22|the v4.3.0 tag of apache/spark (streaming module source, PySpark StreamingContext, streaming programming guide), the Spark 0.7.0 and 3.4.0 release notes and SPARK-42075}}
+{{Status|deprecated |since=Apache Spark 3.4.0 |replacement=[[Structured Streaming]] |note=Still included in Spark 4.3.0; the documentation calls it a legacy project that receives no further updates. |ref=<ref name="jira">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-42075 |title=SPARK-42075: Deprecate DStream API |publisher=Apache Software Foundation JIRA |access-date=2026-11-22}}</ref><ref name="r340">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-4-0.html |title=Spark Release 3.4.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>}}
+
+'''Spark Streaming''', also called the '''DStream API''', is the original stream processing library of [[Apache Spark]], in which a live data stream is divided into small batches and represented as a '''discretized stream''' (DStream): a continuous series of RDDs, each holding the data received in one time interval.<ref name="guide">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming-programming-guide.html |title=Spark Streaming Programming Guide (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> The API has been deprecated since Spark 3.4.0. Spark's documentation calls it the previous generation of Spark's streaming engine and directs all new streaming applications to [[Structured Streaming]].<ref name="guide" /><ref name="jira" />
+
+== Status ==
+The DStream API was deprecated in Apache Spark 3.4.0 under SPARK-42075, "Deprecate DStream API", and the 3.4.0 release notes list the deprecation.<ref name="jira" /><ref name="r340" /> At the v4.3.0 tag the deprecation is still in place:
+
+* The Scala <code>StreamingContext</code> and the Java <code>JavaStreamingContext</code> carry <code>@deprecated("DStream is deprecated. Migrate to Structured Streaming.", "Spark 3.4.0")</code>.<ref name="scala">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/streaming/src/main/scala/org/apache/spark/streaming/StreamingContext.scala |title=StreamingContext.scala at v4.3.0 |publisher=GitHub |access-date=2026-11-22}}</ref>
+* The PySpark <code>StreamingContext</code> constructor issues a <code>FutureWarning</code>: "DStream is deprecated as of Spark 3.4.0. Migrate to Structured Streaming." Its docstring adds that there are no longer updates to DStream and that it is a legacy project.<ref name="py">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/streaming/context.py |title=pyspark/streaming/context.py at v4.3.0 |publisher=GitHub |access-date=2026-11-22}}</ref>
+* The Spark 4.3.0 programming guide opens with a note that Spark Streaming "is the previous generation of Spark's streaming engine", that "there are no longer updates to Spark Streaming and it's a legacy project", and that users should use Structured Streaming.<ref name="guide" />
+
+The API has not been removed. The <code>streaming</code> module and its programming guide are still part of Spark 4.3.0, and the guide still documents the Kafka and Kinesis integrations.<ref name="guide" /> No Spark release up to 4.3.0 announces a removal date.
+
+== Programming model ==
+A Spark Streaming application creates a <code>StreamingContext</code> with a '''batch interval''', such as one second. '''Input DStreams''' receive data from a source; every input DStream except file streams is associated with a '''receiver''', which receives the data and stores it in Spark's memory for processing. Basic sources include sockets and file systems, and advanced sources such as Kafka and Kinesis come from separate artifacts (<code>spark-streaming-kafka-0-10</code> and <code>spark-streaming-kinesis-asl</code>).<ref name="guide" />
+
+Each operation on a DStream becomes an operation on the RDDs underneath it. The API offers RDD-style transformations (<code>map</code>, <code>flatMap</code>, <code>reduceByKey</code>), window operations such as <code>reduceByKeyAndWindow</code>, stateful <code>updateStateByKey</code>, <code>transform</code> for arbitrary RDD-to-RDD functions, and output operations such as <code>foreachRDD</code>. Stateful transformations, such as <code>updateStateByKey</code> or <code>reduceByKeyAndWindow</code> with an inverse function, require a checkpoint directory.<ref name="guide" /> The window length and sliding interval of a window operation must be multiples of the batch interval.<ref name="guide" />
+
+The following PySpark example, adapted from the programming guide, counts words in one-second batches from a socket. On Spark 4.3 it runs but prints the deprecation warning.<ref name="guide" /><ref name="py" />
+
+<syntaxhighlight lang="python">
+from pyspark import SparkContext
+from pyspark.streaming import StreamingContext
+
+sc = SparkContext("local[2]", "NetworkWordCount")
+ssc = StreamingContext(sc, 1)  # 1-second batches; emits a FutureWarning
+
+lines = ssc.socketTextStream("localhost", 9999)
+counts = (lines.flatMap(lambda line: line.split(" "))
+               .map(lambda word: (word, 1))
+               .reduceByKey(lambda a, b: a + b))
+counts.pprint()
+
+ssc.start()
+ssc.awaitTermination()
+</syntaxhighlight>
+
+DStreams are built on RDDs and the <code>SparkContext</code>, which the Spark Connect documentation lists as unsupported, so DStream applications cannot run through a [[Spark Connect]] client.<ref name="connect">{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-connect-overview.html |title=Spark Connect Overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== History ==
+Spark Streaming first appeared as an alpha in Spark 0.7.0, which described it as an extension adding near-real-time processing, with transformations such as <code>map</code>, <code>filter</code>, <code>reduce</code> and sliding windows.<ref>{{Cite web |url=https://spark.apache.org/releases/spark-release-0-7-0.html |title=Spark Release 0.7.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Structured Streaming, built on the Spark SQL engine, arrived as an experimental API in Spark 2.0.0.<ref>{{Cite web |url=https://spark.apache.org/releases/spark-release-2-0-0.html |title=Spark Release 2.0.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> The Spark 4.3 documentation recommends it for all new streaming applications and pipelines.<ref name="guide" />
+
+== Migration to Structured Streaming ==
+{{Main|Structured Streaming}}
+There is no automatic converter. Migration means rewriting the job against the DataFrame API. The table maps DStream concepts to their usual Structured Streaming counterparts in Spark 4.3.<ref name="guide" /><ref name="ssapis">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html |title=Structured Streaming: APIs on DataFrames and Datasets (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+{| class="wikitable"
+! DStream API !! Structured Streaming
+|-
+| <code>StreamingContext</code> with a batch interval || <code>SparkSession</code>; <code>spark.readStream</code> to read, <code>writeStream</code> with a processing-time trigger to set the micro-batch interval
+|-
+| DStream (series of RDDs) || Streaming DataFrame or Dataset (an unbounded table)
+|-
+| RDD transformations (<code>map</code>, <code>reduceByKey</code>) || DataFrame operations (<code>select</code>, <code>groupBy</code>, <code>agg</code>) or SQL
+|-
+| <code>window</code>, <code>reduceByKeyAndWindow</code> (multiples of the batch interval) || <code>groupBy(window(...))</code> on an event-time column, with a [[watermark]] for late data
+|-
+| <code>updateStateByKey</code>, <code>mapWithState</code> (Scala and Java)<ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/streaming/src/main/scala/org/apache/spark/streaming/dstream/PairDStreamFunctions.scala |title=PairDStreamFunctions.scala at v4.3.0 |publisher=GitHub |access-date=2026-11-22}}</ref> || Built-in stateful aggregations, or <code>transformWithState</code> (Spark 4.0 and later) for arbitrary state<ref name="tws">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-transform-with-state.html |title=Structured Streaming: transformWithState (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+|-
+| <code>foreachRDD</code> || <code>foreachBatch</code> or a built-in sink
+|-
+| <code>ssc.checkpoint(dir)</code> || <code>checkpointLocation</code> option on each query
+|-
+| <code>spark-streaming-kafka-0-10</code> || Kafka source and sink in <code>spark-sql-kafka-0-10</code><ref>{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-kafka-integration.html |title=Structured Streaming + Kafka Integration Guide (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+|}
+
+The word count above becomes the following query, taken from the Structured Streaming quick example.<ref name="ssstart">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/getting-started.html |title=Structured Streaming: Getting Started (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> One semantic difference matters: the DStream version prints counts for each batch, while this query keeps a running count over all data received, because the result table is cumulative and is written in complete mode.
+
+<syntaxhighlight lang="python">
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import explode, split
+
+spark = SparkSession.builder.appName("StructuredNetworkWordCount").getOrCreate()
+
+lines = (spark.readStream.format("socket")
+         .option("host", "localhost").option("port", 9999).load())
+words = lines.select(explode(split(lines.value, " ")).alias("word"))
+counts = words.groupBy("word").count()
+
+query = counts.writeStream.outputMode("complete").format("console").start()
+query.awaitTermination()
+</syntaxhighlight>
+
+Unlike DStreams, Structured Streaming queries run on the optimized Spark SQL engine and provide end-to-end [[exactly-once semantics]] through checkpointing and write-ahead logs.<ref name="ssindex">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/index.html |title=Structured Streaming Programming Guide (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Most of the Structured Streaming API, including <code>DataStreamReader</code>, <code>DataStreamWriter</code> and <code>StreamingQuery</code>, is supported in [[Spark Connect]].<ref name="connect" />
+
+== See also ==
+* [[Structured Streaming]]
+* [[Stream processing]]
+* [[Watermark]]
+* [[Exactly-once semantics]]
+* [[GraphX]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
