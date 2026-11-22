@@ -79,8 +79,11 @@ wfLoadSkin( 'MinervaNeue' );
 wfLoadSkin( 'Timeless' );
 $wgDefaultSkin = 'vector-2022';
 $wgLogos = [
-	'icon' => "$wgResourceBasePath/resources/assets/change-your-logo-icon.svg",
+	'1x' => "$wgResourceBasePath/olw-assets/icon.png",
+	'icon' => "$wgResourceBasePath/olw-assets/icon.png",
 ];
+$wgFavicon = "$wgResourceBasePath/olw-assets/favicon.ico";
+$wgAllowSiteCSSOnRestrictedPages = true;
 
 ## Search engines: canonical URLs point at openlakehouse.io
 $wgEnableCanonicalServerLink = true;
