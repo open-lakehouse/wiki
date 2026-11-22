@@ -32,12 +32,14 @@ services:
       - "127.0.0.1:${WIKI_PORT:-8095}:80"
     volumes:
       - images:/var/www/html/images
+      - sitemap:/var/www/html/sitemap:ro
       - ./config:/var/www/config:ro
       - ./content:/var/www/content:ro
 
   jobs:
     # Runs queued MediaWiki jobs (link tables, categories, notifications)
-    # so page views never have to.
+    # so page views never have to, and rebuilds the sitemap every 6 hours.
+    # Sitemap: https://openlakehouse.io/w/sitemap/sitemap-index-openlakehouse.xml
     image: open-lakehouse-wiki:local
     restart: unless-stopped
     depends_on:
@@ -48,15 +50,24 @@ services:
       MW_CONFIG_FILE: /var/www/config/LocalSettings.php
     volumes:
       - images:/var/www/html/images
+      - sitemap:/var/www/html/sitemap
       - ./config:/var/www/config:ro
       - ./content:/var/www/content:ro
     entrypoint: ["bash", "-c"]
     command:
       - |
+        last_sitemap=0
         while true; do
+          if (( $$(date +%s) - last_sitemap > 21600 )); then
+            php maintenance/run.php generateSitemap \
+              --fspath /var/www/html/sitemap --urlpath /w/sitemap/ \
+              --identifier openlakehouse --namespaces 0 --skip-redirects --compress no \
+              && last_sitemap=$$(date +%s)
+          fi
           php maintenance/run.php runJobs --wait --maxjobs 50 --maxtime 300 || sleep 30
         done
 
 volumes:
   db-data:
   images:
+  sitemap:
