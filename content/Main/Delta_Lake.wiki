@@ -1,0 +1,74 @@
+{{Infobox software
+| name                = Delta Lake
+| developer           = Delta Lake project, a [[Linux Foundation]] project (created by [[Databricks]])
+| initial_release     = 2019 (open source)
+| latest_release      = 4.4.1
+| latest_release_date = 2026-10-05
+| written_in          = Scala, Java (Delta Spark); Rust (delta-rs)
+| type                = [[Open table format]]
+| license             = Apache License 2.0
+| website             = [https://delta.io delta.io]
+| repo                = [https://github.com/delta-io/delta github.com/delta-io/delta]
+| related             = [[Apache Iceberg]], [[Apache Hudi]], [[Apache Parquet]], [[Unity Catalog]]
+}}
+{{Verified|2026-11-22|the Delta Lake 4.4.1 GitHub release and the Delta Transaction Log Protocol (PROTOCOL.md)}}
+
+'''Delta Lake''' is an [[open table format]] and storage framework that adds ACID transactions to tables stored as [[Apache Parquet]] files in a distributed file system or object store. A Delta table records every change in a transaction log kept next to the data, and the Delta Transaction Log Protocol specifies how readers and writers use that log.<ref name="protocol">{{Cite web |url=https://github.com/delta-io/delta/blob/master/PROTOCOL.md |title=Delta Transaction Log Protocol |publisher=Delta Lake project |access-date=2026-11-22}}</ref> Delta Lake is one of the table formats used in an [[open lakehouse]], with connectors for engines such as [[Apache Spark]], [[Trino]] and Apache Flink.<ref name="readme">{{Cite web |url=https://github.com/delta-io/delta/blob/master/README.md |title=Delta Lake README |publisher=Delta Lake project |access-date=2026-11-22}}</ref>
+
+== How it works ==
+A Delta Lake table is a directory that holds data files and a <code>_delta_log</code> subdirectory. The log contains JSON files named by table version, zero-padded to 20 digits. Each JSON file holds an atomic set of actions, such as adding or removing a data file or changing table metadata, that turns the previous version of the table into the next one.<ref name="protocol" />
+
+Delta Lake writers work in two phases. They first write new data files optimistically, then commit by adding the next numbered entry to the log. The table therefore has a single serial history of versions. Readers use the log to choose which data files make up a consistent snapshot, so they are isolated from concurrent writes.<ref name="protocol" /> The project states that Delta Lake provides serializability for concurrent reads and writes.<ref name="readme" />
+
+Checkpoints, also stored in <code>_delta_log</code>, contain the full replayed state of the table at one version. Readers start from the newest suitable checkpoint so that they do not need to replay every JSON entry.<ref name="protocol" />
+
+Because all metadata is stored with the data, a Delta table does not need a separate metastore to be read, and a static table can be copied with ordinary file system tools.<ref name="protocol" /> The protocol also defines catalog-managed tables, in which a catalog ratifies commits and clients must contact that catalog to find the latest ones.<ref name="protocol" />
+
+== Features ==
+=== Time travel ===
+The Delta Lake log keeps older table versions readable, so a reader can query the table as of an earlier version. For time travel, the checkpoint used to rebuild the state must not be newer than the requested version.<ref name="protocol" /> Data files that are no longer in the latest version can be removed by the vacuum command after a retention period, which defaults to 7 days.<ref name="protocol" />
+
+=== Protocol versions and table features ===
+Each Delta table declares a minimum reader version and a minimum writer version. The protocol version increases when a change to the specification is not forward compatible, so that older clients refuse tables they cannot interpret correctly. From reader version 3 and writer version 7, a table instead lists named table features, and a client must support every listed feature to read or write the table.<ref name="protocol" />
+
+=== Other features in the protocol ===
+The Delta protocol specification defines, among others:<ref name="protocol" />
+* '''Deletion vectors''', which mark rows in a data file as deleted without rewriting the file.
+* '''Change data files''', which record row-level changes for readers of a change feed.
+* '''Column mapping''', which maps logical column names to physical names.
+* '''Row tracking''', '''in-commit timestamps''', '''type widening''' and the '''variant''' data type.
+* '''Iceberg compatibility''' table features, which constrain writers so that Iceberg metadata can be produced for the table.
+
+=== UniForm ===
+Delta Universal Format (UniForm) lets Apache Iceberg and Apache Hudi clients read Delta tables. UniForm generates Iceberg or Hudi metadata asynchronously after Delta commits, over the same Parquet data files. Iceberg and Hudi clients can only read such tables; Hudi support is in preview.<ref name="uniform">{{Cite web |url=https://docs.delta.io/latest/delta-uniform.html |title=Universal Format (UniForm) |publisher=Delta Lake project |access-date=2026-11-22}}</ref>
+
+== History ==
+Delta Lake was created by [[Databricks]]. Databricks announced the open sourcing of the Delta Lake project under the Apache License 2.0 on 24 April 2019.<ref name="opensource">{{Cite web |url=https://www.databricks.com/blog/2019/04/24/open-sourcing-delta-lake.html |title=Open Sourcing Delta Lake |publisher=Databricks |date=2019-04-24 |access-date=2026-11-22}}</ref> On 16 October 2019 the Linux Foundation announced that it would host Delta Lake under an open governance model.<ref name="lf">{{Cite web |url=https://www.linuxfoundation.org/press/press-release/the-delta-lake-project-turns-to-linux-foundation-to-become-the-open-standard-for-data-lakes |title=The Delta Lake Project Turns to Linux Foundation to Become the Open Standard for Data Lakes |publisher=Linux Foundation |date=2019-10-16 |access-date=2026-11-22}}</ref>
+
+Delta Lake 4.4.1, a patch release on top of 4.4.0, was published on 5 October 2026. Its Delta Spark artifacts are built for Apache Spark 4.2.0, 4.1.0 and 4.0.1, with Scala 2.13.<ref name="release">{{Cite web |url=https://github.com/delta-io/delta/releases/tag/v4.4.1 |title=Delta Lake 4.4.1 |publisher=GitHub |date=2026-10-05 |access-date=2026-11-22}}</ref>
+
+== Use in an open lakehouse ==
+In an [[open lakehouse]], Delta Lake tables live on object storage in Parquet, and engines read the transaction log to find the current files. With catalog-managed tables, a [[data catalog]] takes part in each commit and is the source of truth for the latest versions.<ref name="protocol" /> UniForm allows the same table to be read by Iceberg clients without copying the data.<ref name="uniform" />
+
+== Engine support ==
+The Delta Lake project lists connectors for Apache Spark (read and write), Trino (read and write), Apache Flink (write, preview), PrestoDB (read) and Apache Hive (read). The delta-rs library gives Rust code, with Python bindings, direct access to Delta tables.<ref name="readme" /> [[DuckDB]] reads Delta tables through its delta extension.<ref>{{Cite web |url=https://duckdb.org/docs/stable/core_extensions/delta |title=Delta Extension |publisher=DuckDB |access-date=2026-11-22}}</ref> Delta Spark also ships [[Spark Connect]] client and server artifacts.<ref name="release" />
+
+== Limitations ==
+Delta Lake's ACID guarantees depend on the storage system. The project requires atomic visibility of files, mutual exclusion so that only one writer can create a given log file, and consistent directory listing.<ref name="readme" /> On Amazon S3, for example, writes from multiple clusters must be enabled explicitly by configuring a LogStore implementation (such as one backed by DynamoDB) that supplies the mutual exclusion S3 lacks.<ref>{{Cite web |url=https://docs.delta.io/latest/delta-storage.html |title=Storage configuration |publisher=Delta Lake project |access-date=2026-11-22}}</ref>
+
+Delta Lake keeps backward compatibility, so newer versions read tables written by older versions, but forward compatibility can break: an older client may not read a table that uses newer protocol features.<ref name="readme" /> UniForm has its own limits; for example, the documentation lists tables with deletion vectors as unsupported.<ref name="uniform" />
+
+== See also ==
+* [[Open table format]]
+* [[Apache Iceberg]]
+* [[Apache Hudi]]
+* [[Apache Parquet]]
+* [[Unity Catalog]]
+* [[Apache Spark]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Table formats]]

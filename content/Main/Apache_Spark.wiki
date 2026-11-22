@@ -1,0 +1,110 @@
+{{Infobox software
+| name                = Apache Spark
+| developer           = [[Apache Software Foundation]]
+| initial_release     = 2010 (open sourced)
+| latest_release      = 4.3.0
+| latest_release_date = 2026-10-30
+| written_in          = Scala, Java, Python
+| type                = Distributed data processing engine
+| license             = Apache License 2.0
+| website             = [https://spark.apache.org spark.apache.org]
+| repo                = [https://github.com/apache/spark github.com/apache/spark]
+| related             = [[Spark Connect]], [[Spark Declarative Pipelines]], [[Structured Streaming]], [[Apache Iceberg]], [[Delta Lake]]
+}}
+{{Verified|2026-11-22|the spark.apache.org news page and release notes (latest release 4.3.0), the v4.3.0 tag of apache/spark and its documentation}}
+
+'''Apache Spark''' is an open source, distributed engine for large-scale data processing, with high-level APIs in Java, Scala, Python and R and an optimized engine that runs general execution graphs.<ref name="docs-index">{{Cite web |url=https://spark.apache.org/docs/4.3.0/ |title=Spark Overview (Spark 4.3.0 documentation) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Spark runs batch queries, SQL, stream processing and machine learning on one engine, on a single machine or on a cluster. In an [[open lakehouse]], Spark is one of the engines that reads and writes [[Open table format|open table formats]] such as [[Apache Iceberg]] and [[Delta Lake]] through a shared [[data catalog]].
+
+== Architecture ==
+A Spark application runs as a set of independent processes on a cluster. The '''driver''' program holds the <code>SparkContext</code> (wrapped by <code>SparkSession</code> in the DataFrame API) and plans the work. The driver connects to a '''cluster manager''', which allocates resources, and then obtains '''executors''': processes on worker nodes that run computations and store data for the application. The driver sends application code and then '''tasks''' to the executors.<ref name="cluster">{{Cite web |url=https://spark.apache.org/docs/4.3.0/cluster-overview.html |title=Cluster Mode Overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+Each Spark application gets its own executor processes, which stay up for the whole application. This isolates applications from one another, but it also means two Spark applications cannot share in-memory data without writing it to external storage.<ref name="cluster" />
+
+=== Execution model ===
+Spark evaluates transformations lazily. A transformation such as a filter or a join only records how a dataset is derived; Spark computes it when an '''action''', such as <code>collect</code> or a write, needs a result. The Spark documentation explains that this lets Spark run more efficiently, for example by returning only the result of a final aggregation to the driver instead of a large intermediate dataset.<ref>{{Cite web |url=https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html |title=RDD Programming Guide (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+A Spark '''job''' is a parallel computation that Spark starts in response to an action. Spark divides each job into '''stages''', sets of tasks that depend on one another in a similar way to the map and reduce stages of MapReduce, and sends each '''task''' to one executor.<ref name="cluster" />
+
+The '''deploy mode''' sets where the driver runs. In cluster mode, the driver is launched inside the cluster; in client mode, the process that submits the application runs the driver outside the cluster.<ref name="cluster" />
+
+=== Cluster managers ===
+Spark 4.3 supports three cluster managers: Spark's own '''standalone''' manager, '''Hadoop YARN''' and '''Kubernetes'''. Applications are submitted to any of them with the <code>spark-submit</code> script. Each driver also serves a web UI, by default on port 4040.<ref name="cluster" /> The project also maintains a separate Spark Kubernetes Operator for running Spark applications and clusters through Kubernetes custom resources.<ref name="docs-index" />
+
+== APIs and libraries ==
+Spark exposes several libraries on top of its core engine:<ref name="docs-index" />
+
+* '''Spark SQL and DataFrames''': structured data processing through SQL or the DataFrame and Dataset APIs, optimized by the Catalyst query optimizer.<ref name="r200">{{Cite web |url=https://spark.apache.org/releases/spark-release-2-0-0.html |title=Spark Release 2.0.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref>{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-programming-guide.html |title=Spark SQL, DataFrames and Datasets Guide (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+* '''[[Structured Streaming]]''': stream processing built on the Spark SQL engine, using the same DataFrame operations as batch queries.
+* '''MLlib''': a library of machine learning algorithms and pipelines.<ref>{{Cite web |url=https://spark.apache.org/docs/4.3.0/ml-guide.html |title=MLlib: Main Guide (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+* '''pandas API on Spark''': a pandas-compatible API that runs on Spark. It was added in Spark 3.2.0.<ref name="r320">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-2-0.html |title=Spark Release 3.2.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+* '''GraphX''': graph processing.<ref name="docs-index" />
+
+The R API (SparkR) is marked as deprecated in the Spark 4.3 documentation. Spark 4.3 runs on Java 17, 21 or 25, Scala 2.13 and Python 3.11 or later.<ref name="docs-index" />
+
+A short PySpark example that reads a table and aggregates it:
+
+<syntaxhighlight lang="python">
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = SparkSession.builder.appName("example").getOrCreate()
+
+orders = spark.read.table("sales.orders")
+daily = orders.groupBy("order_date").agg(F.sum("amount").alias("revenue"))
+daily.write.mode("overwrite").saveAsTable("sales.daily_revenue")
+</syntaxhighlight>
+
+== Spark Connect ==
+{{Main|Spark Connect}}
+Spark Connect is a client-server protocol, introduced in Spark 3.4, in which a thin client sends unresolved logical plans to a Spark server over gRPC and receives results as Apache Arrow batches.<ref name="connect">{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-connect-overview.html |title=Spark Connect Overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> The client does not run inside the driver process, so applications can run in IDEs, notebooks and services away from the cluster. Besides the Python and Scala clients in the main repository, the Spark project maintains separate Spark Connect clients for Go, Rust and Swift.<ref>{{Cite web |url=https://github.com/apache/spark-connect-go |title=apache/spark-connect-go |publisher=GitHub |access-date=2026-11-22}}</ref><ref>{{Cite web |url=https://github.com/apache/spark-connect-rust |title=apache/spark-connect-rust |publisher=GitHub |access-date=2026-11-22}}</ref><ref>{{Cite web |url=https://github.com/apache/spark-connect-swift |title=apache/spark-connect-swift |publisher=GitHub |access-date=2026-11-22}}</ref> Spark 4.0 added a lightweight Python client package (<code>pyspark-client</code>) and the <code>spark.api.mode</code> setting, which lets a classic application switch to Spark Connect.<ref name="r400">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-0-0.html |title=Spark Release 4.0.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== Spark Declarative Pipelines ==
+{{Main|Spark Declarative Pipelines}}
+Spark Declarative Pipelines (SDP), added in Spark 4.1.0, is a framework in which a user declares datasets (streaming tables, materialized views and temporary views) and the flows that fill them, and Spark works out the dependency order, parallelism, checkpoints and retries.<ref name="r410">{{Cite web |url=https://spark.apache.org/releases/spark-release-4.1.0.html |title=Spark Release 4.1.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Pipelines are run with the <code>spark-pipelines</code> command line tool.<ref>{{Cite web |url=https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html |title=Spark Declarative Pipelines Programming Guide (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== History ==
+Spark started in 2009 as a research project at the AMPLab of the University of California, Berkeley, and was open sourced in early 2010. The project moved to the Apache Software Foundation in 2013.<ref name="history">{{Cite web |url=https://spark.apache.org/history.html |title=History |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> The ASF announced on 27 February 2014 that Spark had graduated from the Apache Incubator to become a top-level project.<ref>{{Cite web |url=https://news.apache.org/foundation/entry/the_apache_software_foundation_announces50 |title=The Apache Software Foundation Announces Apache Spark as a Top-Level Project |publisher=The ASF Blog |date=2014-02-27 |access-date=2026-11-22}}</ref>
+
+{| class="wikitable"
+! Version !! Announced !! Selected changes
+|-
+| 1.0.0 || 2014-05-30 || First release of the 1.x line<ref name="news">{{Cite web |url=https://github.com/apache/spark-website/tree/asf-site/news/_posts |title=spark-website news posts |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+|-
+| 2.0.0 || 2016-07-26 || First, experimental release of Structured Streaming<ref name="news" /><ref name="r200" />
+|-
+| 3.0.0 || 2020-06-18 || First release of the 3.x line; adaptive query execution, dynamic partition pruning<ref name="news" /><ref>{{Cite web |url=https://spark.apache.org/releases/spark-release-3-0-0.html |title=Spark Release 3.0.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+|-
+| 3.4.0 || 2023-04-13 || Python client for Spark Connect<ref name="news" /><ref>{{Cite web |url=https://spark.apache.org/releases/spark-release-3-4-0.html |title=Spark Release 3.4.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+|-
+| 4.0.0 || 2025-05-23 || First release of the 4.x line; VARIANT type, SQL user-defined functions, pipe syntax, Arbitrary State API v2 (<code>transformWithState</code>)<ref name="news" /><ref name="r400" />
+|-
+| 4.1.0 || 2025-12-16 || Spark Declarative Pipelines; Real-time Mode in Structured Streaming; SQL scripting and VARIANT enabled by default<ref name="news" /><ref name="r410" />
+|-
+| 4.2.0 || 2026-07-14 || SQL <code>CHANGES</code> clause for change data capture; Auto CDC in Declarative Pipelines<ref name="news" /><ref name="r420">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-2-0.html |title=Spark Release 4.2.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+|-
+| 4.3.0 || 2026-10-30 || Stateful queries in Real-time Mode; SCD Type 2 Auto CDC; start of a quarterly feature-release cadence<ref name="news" /><ref name="r430">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-3-0.html |title=Spark Release 4.3.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+|}
+
+Older release lines continue to receive maintenance releases; Spark 4.2.1, 4.1.4 and 4.0.5 were announced on 27 October 2026, three days before 4.3.0.<ref>{{Cite web |url=https://spark.apache.org/news/ |title=Spark News |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== Use in an open lakehouse ==
+Spark reads and writes lakehouse tables through table format connectors and its catalog plugin API. A catalog is registered by setting Spark properties under <code>spark.sql.catalog.&lt;name&gt;</code>; the [[Apache Iceberg]] documentation, for example, shows a catalog of type <code>rest</code> that talks to an [[Iceberg REST catalog]].<ref>{{Cite web |url=https://iceberg.apache.org/docs/latest/spark-configuration/ |title=Spark Configuration |publisher=Apache Iceberg |access-date=2026-11-22}}</ref> [[Delta Lake]] is enabled with the <code>io.delta.sql.DeltaSparkSessionExtension</code> SQL extension and the <code>DeltaCatalog</code> session catalog.<ref>{{Cite web |url=https://docs.delta.io/quick-start/ |title=Quickstart |publisher=Delta Lake |access-date=2026-11-22}}</ref>
+
+Because the table data sits in open formats such as [[Apache Parquet]] and the metadata sits in a catalog such as [[Unity Catalog]] or [[Apache Polaris]], the same tables Spark writes can be queried by other engines, for example [[Trino]] or [[DuckDB]]. Spark is commonly used for the ingestion and transformation layers of a [[medallion architecture]], with [[Apache Airflow]] or Spark Declarative Pipelines deciding when each step runs.
+
+== See also ==
+* [[Spark Connect]]
+* [[Spark Declarative Pipelines]]
+* [[Structured Streaming]]
+* [[Open lakehouse]]
+* [[Apache Iceberg]]
+* [[Delta Lake]]
+* [[Apache Airflow]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Query engines]]
+[[Category:Apache Spark]]

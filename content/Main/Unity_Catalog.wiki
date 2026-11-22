@@ -1,0 +1,65 @@
+{{Infobox software
+| name                = Unity Catalog
+| developer           = Unity Catalog community, hosted by the LF AI & Data Foundation
+| initial_release     = 2024-07-09 (v0.1.0)
+| latest_release      = 0.7.0
+| latest_release_date = 2026-10-13
+| written_in          = Java
+| type                = [[Data catalog]]
+| license             = Apache License 2.0
+| website             = [https://unitycatalog.io unitycatalog.io]
+| repo                = [https://github.com/unitycatalog/unitycatalog github.com/unitycatalog/unitycatalog]
+| related             = [[Delta Lake]], [[Apache Iceberg]], [[Iceberg REST catalog]], [[Apache Polaris]]
+}}
+{{Verified|2026-11-22|the Unity Catalog v0.7.0 GitHub release, unitycatalog.io documentation and the LF AI & Data announcement}}
+
+'''Unity Catalog''' is an open source [[data catalog]] for tables, files, functions and machine learning models in an [[open lakehouse]]. It records which data and AI assets exist, where their data is stored and who can use them, and query engines reach it through open REST APIs.<ref name="what">{{Cite web |url=https://unitycatalog.io/docs/explanation/what-is-unity-catalog/ |title=What is Unity Catalog OSS? |publisher=Unity Catalog project |access-date=2026-11-22}}</ref> The project is hosted by the LF AI & Data Foundation, part of the Linux Foundation, as a sandbox project.<ref name="readme">{{Cite web |url=https://github.com/unitycatalog/unitycatalog |title=unitycatalog/unitycatalog README |publisher=GitHub |access-date=2026-11-22}}</ref> This article covers the open source project (sometimes called Unity Catalog OSS), not the managed service of the same name.
+
+== History ==
+Databricks developed Unity Catalog and introduced it in 2021 as part of its commercial platform.<ref name="lfai">{{Cite web |url=https://lfaidata.foundation/blog/2024/06/20/welcoming-unity-catalog-to-the-lf-ai-data-foundation-a-milestone-in-open-data-and-ai-governance/ |title=Welcoming Unity Catalog to the LF AI & Data Foundation: A Milestone in Open Data and AI Governance |publisher=LF AI & Data Foundation |date=2024-06-20 |access-date=2026-11-22}}</ref> On 13 June 2024, Databricks announced that it was releasing Unity Catalog as open source, with the server under the Apache License 2.0 and the API defined by an OpenAPI specification.<ref name="dbblog">{{Cite web |url=https://www.databricks.com/blog/open-sourcing-unity-catalog |title=Open Sourcing Unity Catalog |publisher=Databricks |date=2024-06-13 |access-date=2026-11-22}}</ref>
+
+The LF AI & Data Foundation announced Unity Catalog as its newest sandbox project in June 2024, stating that Databricks had open sourced the project and donated it to the foundation.<ref name="lfai" /> The first tagged release, v0.1.0, was published on GitHub on 9 July 2024.<ref>{{Cite web |url=https://github.com/unitycatalog/unitycatalog/releases/tag/v0.1.0 |title=Release v0.1.0 |publisher=GitHub |access-date=2026-11-22}}</ref>
+
+The open source documentation describes Databricks Unity Catalog as a managed service that shares the same API lineage and has a larger feature set. The project documentation covers only the open source server.<ref name="what" />
+
+== Data model ==
+Unity Catalog organizes assets in a three-level namespace. A catalog is the top level, a schema belongs to one catalog, and every table has a three-part name of the form <code>catalog.schema.table</code>.<ref name="quickstart">{{Cite web |url=https://unitycatalog.io/docs/quickstart/ |title=Create your first catalog |publisher=Unity Catalog project |access-date=2026-11-22}}</ref>
+
+The assets that Unity Catalog governs are:<ref name="what" />
+* '''Tables''': [[Delta Lake]] tables, tables in other formats registered as external tables, and [[Apache Iceberg]] tables. For managed Delta tables, the catalog allocates storage and coordinates commits.
+* '''Views and metric views''': stored SQL or YAML definitions that an engine runs.
+* '''Volumes''': governed directories for non-tabular files.
+* '''Functions''': registered Python or SQL functions, which run in the caller's environment.
+* '''Registered models''': MLflow models and their versions.
+
+== APIs ==
+Unity Catalog exposes three REST interfaces. The Unity Catalog REST API manages catalogs, schemas, tables, volumes and other objects. The Delta API serves catalog-managed Delta tables. The Iceberg REST Catalog API serves Iceberg clients.<ref name="what" />
+
+The Delta API was added in version 0.5.0. It lets Delta clients create, load, list, alter, rename and delete catalog-managed Delta tables, and it validates commits on the server before they land.<ref>{{Cite web |url=https://github.com/unitycatalog/unitycatalog/releases/tag/v0.5.0 |title=Release v0.5.0 |publisher=GitHub |access-date=2026-11-22}}</ref>
+
+Unity Catalog implements the [[Iceberg REST catalog]] specification at the path <code>/api/2.1/unity-catalog/iceberg</code>. Through this endpoint the server lists Iceberg tables, and lists Delta tables only when they carry UniForm Iceberg metadata.<ref name="irc">{{Cite web |url=https://unitycatalog.io/docs/how-to/iceberg-rest/ |title=Use Iceberg REST clients with Unity Catalog |publisher=Unity Catalog project |access-date=2026-11-22}}</ref> Version 0.7.0 extended this endpoint so that any engine that supports the Iceberg REST protocol can create, write, read, rename and drop Iceberg tables in Unity Catalog.<ref name="rel070">{{Cite web |url=https://github.com/unitycatalog/unitycatalog/releases/tag/v0.7.0 |title=Release v0.7.0 |publisher=GitHub |date=2026-10-13 |access-date=2026-11-22}}</ref> The project documentation shows [[Apache Spark]], [[DuckDB]], PyIceberg and DataFusion as clients of this endpoint.<ref name="irc" />
+
+== Access control and credential vending ==
+When authentication and authorization are enabled, the Unity Catalog server validates tokens from an external identity provider, maps them to known users, and checks ownership and privileges such as <code>USE_CATALOG</code>, <code>SELECT</code> and <code>MODIFY</code> on each request.<ref name="what" />
+
+Unity Catalog uses credential vending to give engines access to storage. The server holds the storage identity. After an authorization check, it returns a short-lived credential that is limited to one location and one kind of access, and the client then reads and writes data directly in object storage.<ref name="vend">{{Cite web |url=https://unitycatalog.io/docs/explanation/credential-vending/ |title=Credential vending |publisher=Unity Catalog project |access-date=2026-11-22}}</ref>
+
+The documentation describes per-cloud mechanisms: an AWS STS session policy for Amazon S3, a user-delegation SAS token for Azure Data Lake Storage, and a downscoped Google STS token for Google Cloud Storage. Credentials cannot be recalled once issued, so revoking a grant blocks only new credentials. Access is all-or-nothing per location, so row and column filtering must be enforced by the engine.<ref name="vend" />
+
+== Use in an open lakehouse ==
+In an [[open lakehouse]], Unity Catalog acts as the shared catalog that several engines use for the same tables. Delta clients can use the Delta API, and Iceberg clients can use the Iceberg REST endpoint without a Unity Catalog connector.<ref name="what" /><ref name="rel070" /> The project documentation also includes guides for connecting Apache Spark and DuckDB.<ref>{{Cite web |url=https://unitycatalog.io/docs/how-to/configure-spark/ |title=Use Spark with Unity Catalog |publisher=Unity Catalog project |access-date=2026-11-22}}</ref><ref>{{Cite web |url=https://unitycatalog.io/docs/how-to/duckdb/ |title=Using DuckDB with Unity Catalog |publisher=Unity Catalog project |access-date=2026-11-22}}</ref>
+
+== See also ==
+* [[Data catalog]]
+* [[Iceberg REST catalog]]
+* [[Apache Polaris]]
+* [[Delta Lake]]
+* [[Apache Iceberg]]
+* [[Open lakehouse]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Catalogs]]

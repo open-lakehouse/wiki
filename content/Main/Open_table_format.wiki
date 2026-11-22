@@ -1,0 +1,85 @@
+{{Infobox concept
+| name            = Open table format
+| also_known_as   = Lakehouse table format, metadata layer
+| field           = Data management
+| key_parts       = Data files, table metadata, snapshots, atomic commits
+| implementations = [[Apache Iceberg]], [[Delta Lake]], [[Apache Hudi]]
+| related         = [[Open lakehouse]], [[Apache Parquet]], [[Data catalog]]
+}}
+{{Verified|2026-11-22|the Apache Iceberg table spec, the Delta transaction log protocol (PROTOCOL.md on the master branch), the Apache Hudi table types and timeline documentation, the Delta UniForm and Apache XTable documentation}}
+
+An '''open table format''' is a publicly specified way of organizing data files and metadata on file or object storage so that a collection of files behaves as a single database table, with atomic commits, consistent snapshots and schema management. The format is a specification, not an engine: any engine that implements it can read and write the same table. Open table formats are the layer that turns a data lake into an [[open lakehouse]]. The best-known open table formats are [[Apache Iceberg]], [[Delta Lake]] and [[Apache Hudi]].
+
+== Purpose ==
+Plain files in a data lake have no notion of a transaction. Readers cannot tell a half-written batch from a complete one, and there is no record of which files belong to which version of a table. The CIDR 2021 lakehouse paper calls the solution a metadata layer: a record of which objects are part of a table version, updated transactionally, on top of open file formats such as [[Apache Parquet]] and ORC.<ref name="cidr">{{Cite web |url=https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf |title=Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics |author=Michael Armbrust, Ali Ghodsi, Reynold Xin, Matei Zaharia |publisher=CIDR 2021 |date=January 2021 |access-date=2026-11-22}}</ref>
+
+According to the same paper, metadata layers add transactions, zero-copy cloning and time travel to past table versions, and are a natural place to enforce data quality rules and access control.<ref name="cidr" />
+
+== History ==
+The CIDR 2021 paper traces the current open table formats to three origins. Databricks began developing Delta Lake in 2016, storing the list of a table's objects as a transaction log in the data lake itself. Apache Iceberg started at Netflix with a similar design. Apache Hudi started at Uber with a focus on streaming ingestion into data lakes.<ref name="cidr" />
+
+Today Apache Iceberg and Apache Hudi are projects of the Apache Software Foundation, and Delta Lake is a Linux Foundation project.<ref name="iceberg-home">{{Cite web |url=https://iceberg.apache.org/ |title=Apache Iceberg |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref name="hudi-overview">{{Cite web |url=https://hudi.apache.org/docs/overview |title=Overview |publisher=Apache Hudi |access-date=2026-11-22}}</ref><ref name="deltaio">{{Cite web |url=https://delta.io/ |title=Delta Lake |publisher=Linux Foundation |access-date=2026-11-22}}</ref>
+
+== How it works ==
+All three formats share a pattern. Data lives in immutable files, usually Parquet. A separate set of metadata files records which data files make up each version of the table. A writer prepares new files first, then commits by atomically publishing new metadata. Readers always see a complete version.
+
+* '''Apache Iceberg''' keeps table state in metadata files. Each change creates a new metadata file and replaces the old one with an atomic swap, usually by updating a pointer held in a [[Data catalog|catalog]]. A snapshot lists its data files through manifest files, which are reused across snapshots.<ref name="icespec">{{Cite web |url=https://iceberg.apache.org/spec/ |title=Iceberg Table Spec |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+* '''Delta Lake''' keeps a transaction log in a <code>_delta_log</code> directory next to the data. Each commit is a newline-delimited JSON file named by version number, and periodic checkpoints summarize the log in Parquet. Writers first write data files optimistically, then commit by adding a new log entry.<ref name="deltaproto">{{Cite web |url=https://github.com/delta-io/delta/blob/master/PROTOCOL.md |title=Delta Transaction Log Protocol |publisher=Delta Lake (Linux Foundation) |access-date=2026-11-22}}</ref>
+* '''Apache Hudi''' records every change to the table (writes, table services, schema changes) as an action on a timeline. Each action has a requested instant, which acts as its transaction identifier, and a completed instant.<ref name="hudi-timeline">{{Cite web |url=https://hudi.apache.org/docs/timeline |title=Timeline |publisher=Apache Hudi |access-date=2026-11-22}}</ref>
+
+== Comparison ==
+The table compares features as described in each project's own specification or documentation.
+
+{| class="wikitable"
+! Feature !! [[Apache Iceberg]] !! [[Delta Lake]] !! [[Apache Hudi]]
+|-
+| Origin (per CIDR 2021 paper)<ref name="cidr" /> || Netflix || Databricks (2016) || Uber
+|-
+| Governance || Apache Software Foundation || Linux Foundation || Apache Software Foundation
+|-
+| Metadata structure || Table metadata files, manifest lists and manifests<ref name="icespec" /> || Transaction log of JSON commits with Parquet checkpoints<ref name="deltaproto" /> || Timeline of actions at instants<ref name="hudi-timeline" />
+|-
+| Commit mechanism || Atomic swap of the table metadata pointer<ref name="icespec" /> || New entry appended to the log; optimistic writes<ref name="deltaproto" /> || Action moves from requested to completed on the timeline<ref name="hudi-timeline" />
+|-
+| Row-level deletes || Delete files; deletion vectors from format version 3<ref name="icespec" /> || Optional deletion vectors<ref name="deltaproto" /> || Copy-on-write rewrites base files; merge-on-read writes log files merged at query time<ref name="hudi-types">{{Cite web |url=https://hudi.apache.org/docs/table_types |title=Table and Query Types |publisher=Apache Hudi |access-date=2026-11-22}}</ref>
+|-
+| Reading past versions || Snapshots of the table at points in time<ref name="icespec" /> || Snapshots by table version<ref name="deltaproto" /> || Time travel queries at timeline instants<ref name="hudi-types" />
+|-
+| Incremental reads || Engines can read only the data appended between two snapshots, for example with the Spark <code>start-snapshot-id</code> and <code>end-snapshot-id</code> read options<ref>{{Cite web |url=https://iceberg.apache.org/docs/latest/spark-queries/ |title=Spark Queries: Incremental read |publisher=Apache Iceberg |access-date=2026-11-22}}</ref> || Readers can tail the log to find added data<ref name="deltaproto" /> || Incremental and change data capture queries<ref name="hudi-types" />
+|-
+| Schema and partition evolution || Full schema evolution and partition spec evolution<ref name="icespec" /> || Column mapping supports renaming and dropping columns without rewriting data<ref name="deltaproto" /> || Supports schema evolution on write and through SQL DDL<ref>{{Cite web |url=https://hudi.apache.org/docs/schema_evolution/ |title=Schema Evolution |publisher=Apache Hudi |access-date=2026-11-22}}</ref>
+|}
+
+== Format versions ==
+Open table formats evolve through versioned specifications so that older readers do not misread newer tables.
+
+Apache Iceberg numbers its format versions. Version 1 defines analytic tables over immutable Parquet, Avro and ORC files. Version 2 adds row-level deletes. Version 3 adds new data types (including variant, geometry and geography), column default values, row lineage, binary deletion vectors and table encryption keys. As of November 2026, the specification describes version 4 as under active development and not formally adopted.<ref name="icespec" />
+
+Delta Lake versions its protocol with a reader version and a writer version. Reader version 3 and writer version 7 add named table features, which let a table declare the individual capabilities a client must support.<ref name="deltaproto" />
+
+== Interoperability between formats ==
+Because Iceberg, Delta Lake and Hudi all store Parquet data files under their own metadata, tools can expose one copy of the data in more than one format.
+
+Delta Lake's Universal Format (UniForm) generates Iceberg metadata, and in preview Hudi metadata, for a Delta table, so that Iceberg and Hudi clients can read it.<ref name="uniform">{{Cite web |url=https://docs.delta.io/delta-uniform/ |title=Universal Format (UniForm) |publisher=Delta Lake |access-date=2026-11-22}}</ref>
+
+Apache XTable, an incubating Apache project formerly named OneTable, reads a table's existing metadata and writes metadata for one or more of the other formats, in any direction among Hudi, Delta Lake and Iceberg.<ref name="xtable">{{Cite web |url=https://xtable.apache.org/ |title=Apache XTable (Incubating) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== Relationship to catalogs ==
+{{Main|Data catalog}}
+A table format defines how one table is stored. A catalog maps table names to the current metadata of each table and coordinates commits. In Iceberg, the catalog stores the pointer to each table's current metadata file and performs the atomic update of that pointer.<ref name="polaris-docs">{{Cite web |url=https://polaris.apache.org/in-dev/unreleased/ |title=Apache Polaris documentation (unreleased) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Delta Lake's protocol also defines catalog-managed tables, in which the catalog is the source of truth for whether a commit succeeded.<ref name="deltaproto" />
+
+== See also ==
+* [[Apache Iceberg]]
+* [[Delta Lake]]
+* [[Apache Hudi]]
+* [[Apache Parquet]]
+* [[Data catalog]]
+* [[Open lakehouse]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Table formats]]

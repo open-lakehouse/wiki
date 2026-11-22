@@ -1,0 +1,104 @@
+{{Infobox software
+| name                = Apache Airflow
+| developer           = [[Apache Software Foundation]]
+| initial_release     = 2015 (open sourced by Airbnb)
+| latest_release      = 3.4.0
+| latest_release_date = 2026-11-06
+| written_in          = Python
+| type                = Workflow orchestration platform
+| license             = Apache License 2.0
+| website             = [https://airflow.apache.org airflow.apache.org]
+| repo                = [https://github.com/apache/airflow github.com/apache/airflow]
+| related             = [[Apache Spark]], [[Spark Declarative Pipelines]]
+}}
+{{Verified|2026-11-22|the Airflow 3.4.0 release notes and documentation, PyPI (apache-airflow 3.4.0, apache-airflow-providers-apache-spark 6.3.4) and the provider source at tag providers-apache-spark/6.3.4}}
+
+'''Apache Airflow''' is an open source platform for developing, scheduling and monitoring workflows, such as batch data pipelines and machine learning jobs, in which each workflow is defined as Python code.<ref name="index">{{Cite web |url=https://airflow.apache.org/docs/apache-airflow/3.4.0/index.html |title=What is Airflow? (Airflow 3.4.0 documentation) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Airflow does not process data itself; it decides when tasks run, in what order, and what happens when they fail. In an [[open lakehouse]], Airflow commonly starts the [[Apache Spark]] jobs and other steps that load and transform tables.
+
+== Concepts ==
+An Airflow workflow is a '''Dag''' (directed acyclic graph): a model that holds everything needed to run a workflow, including its schedule, its tasks and the dependencies between them, and callbacks for when it completes.<ref name="index" /> Because Dags are Python code, they can be generated dynamically and parameterized.<ref name="index" />
+
+Each step in a Dag is a '''task''', usually created from an '''operator''', a reusable template for one kind of work such as running a shell command or submitting a Spark job. Operators for external systems are shipped in separately versioned '''provider''' packages.<ref name="spark-ops">{{Cite web |url=https://airflow.apache.org/docs/apache-airflow-providers-apache-spark/6.3.4/operators.html |title=Apache Spark Operators (apache-airflow-providers-apache-spark 6.3.4) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== Architecture ==
+In Airflow 3.4, a minimal installation has the following required components:<ref name="arch">{{Cite web |url=https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/overview.html |title=Architecture Overview (Airflow 3.4.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+* a '''scheduler''', which triggers scheduled workflows and submits tasks to the '''executor''' (a configuration of the scheduler that runs inside the scheduler process, not a separate component);
+* a '''Dag processor''', which parses Dag files from a '''Dag bundle''' and stores them in serialized form in the metadata database;
+* an '''API server''', which serves the REST API and the user interface, and through which tasks report their state back to Airflow without direct database access;
+* a '''metadata database''', usually PostgreSQL or MySQL, which stores the state of tasks, Dags and variables.
+
+Optional components include '''workers''' (for example long-running processes with the CeleryExecutor, or pods with the KubernetesExecutor), a '''triggerer''' that runs deferred tasks in an asyncio event loop, and a plugins folder.<ref name="arch" />
+
+== History ==
+Maxime Beauchemin started Airflow at Airbnb in October 2014. It was open sourced on Airbnb's GitHub and announced in June 2015. The project entered the Apache Incubator in March 2016, and the ASF announced Apache Airflow as a top-level project in January 2019.<ref>{{Cite web |url=https://airflow.apache.org/docs/apache-airflow/3.4.0/project.html |title=Project (Airflow 3.4.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+Airflow 2.0.0 was published on 17 December 2020 and Airflow 3.0.0 on 22 April 2025.<ref name="pypi">{{Cite web |url=https://pypi.org/project/apache-airflow/#history |title=apache-airflow release history |publisher=Python Package Index |access-date=2026-11-22}}</ref> Airflow 3 introduced the Task Execution Interface (AIP-72), which moves Airflow toward a client-server architecture with an API server and a Python Task SDK, along with Dag versioning, a new React-based user interface and event-driven scheduling on data assets.<ref>{{Cite web |url=https://airflow.apache.org/blog/airflow-three-point-oh-is-here/ |title=Apache Airflow 3 is Generally Available! |publisher=Apache Airflow blog |access-date=2026-11-22}}</ref> The latest release on 22 November 2026 is Airflow 3.4.0, released on 6 November 2026.<ref>{{Cite web |url=https://airflow.apache.org/docs/apache-airflow/3.4.0/release_notes.html |title=Release Notes (Airflow 3.4.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== Orchestrating Apache Spark ==
+Airflow runs Spark through the <code>apache-airflow-providers-apache-spark</code> provider package. Its latest version on 22 November 2026 is 6.3.4, published on 24 October 2026; it requires Airflow 2.11.0 or later and Python 3.11 or later.<ref>{{Cite web |url=https://pypi.org/project/apache-airflow-providers-apache-spark/ |title=apache-airflow-providers-apache-spark |publisher=Python Package Index |access-date=2026-11-22}}</ref><ref name="pyproject">{{Cite web |url=https://github.com/apache/airflow/blob/providers-apache-spark/6.3.4/providers/apache/spark/pyproject.toml |title=providers/apache/spark/pyproject.toml (tag providers-apache-spark/6.3.4) |publisher=Apache Airflow on GitHub |access-date=2026-11-22}}</ref> Version 6.3.4 contains these operators:<ref name="spark-ops" /><ref name="src">{{Cite web |url=https://github.com/apache/airflow/tree/providers-apache-spark/6.3.4/providers/apache/spark/src/airflow/providers/apache/spark/operators |title=Spark provider operators (tag providers-apache-spark/6.3.4) |publisher=Apache Airflow on GitHub |access-date=2026-11-22}}</ref>
+
+{| class="wikitable"
+! Operator !! Module !! What it does
+|-
+| <code>SparkSubmitOperator</code> || <code>operators.spark_submit</code> || Wraps the <code>spark-submit</code> binary to launch an application; the default connection is <code>spark_default</code>.
+|-
+| <code>SparkSqlOperator</code> || <code>operators.spark_sql</code> || Runs a Spark SQL query through the <code>spark-sql</code> binary.
+|-
+| <code>SparkJDBCOperator</code> || <code>operators.spark_jdbc</code> || Extends <code>SparkSubmitOperator</code> to move data between Spark and JDBC databases.
+|-
+| <code>PySparkOperator</code> || <code>operators.spark_pyspark</code> || Runs a Python function that receives a Spark session, locally or against a [[Spark Connect]] server; also available as the <code>@task.pyspark</code> decorator.
+|-
+| <code>SparkPipelinesOperator</code> || <code>operators.spark_pipelines</code> || Wraps the <code>spark-pipelines</code> CLI to run or dry-run a [[Spark Declarative Pipelines]] project.
+|}
+
+<code>PySparkOperator</code> became available as an operator in provider 5.5.0, and <code>SparkPipelinesOperator</code> was added in 5.6.0.<ref name="changelog">{{Cite web |url=https://github.com/apache/airflow/blob/providers-apache-spark/6.3.4/providers/apache/spark/docs/changelog.rst |title=Spark provider changelog (tag providers-apache-spark/6.3.4) |publisher=Apache Airflow on GitHub |access-date=2026-11-22}}</ref> <code>SparkPipelinesOperator</code> takes a <code>pipeline_spec</code> path and a <code>pipeline_command</code> of <code>run</code> (the default) or <code>dry-run</code>.<ref>{{Cite web |url=https://github.com/apache/airflow/blob/providers-apache-spark/6.3.4/providers/apache/spark/src/airflow/providers/apache/spark/operators/spark_pipelines.py |title=spark_pipelines.py (tag providers-apache-spark/6.3.4) |publisher=Apache Airflow on GitHub |access-date=2026-11-22}}</ref>
+
+The following Dag, for Airflow 3.4 with provider 6.3.4, checks a declarative pipeline with a dry run, runs it, and then submits a Spark application:
+
+<syntaxhighlight lang="python">
+from datetime import datetime
+
+from airflow.sdk import DAG
+from airflow.providers.apache.spark.operators.spark_pipelines import SparkPipelinesOperator
+from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
+
+with DAG(
+    dag_id="lakehouse_daily",
+    schedule="@daily",
+    start_date=datetime(2026, 11, 1),
+    catchup=False,
+):
+    check = SparkPipelinesOperator(
+        task_id="pipeline_dry_run",
+        pipeline_spec="/opt/pipelines/sales/spark-pipeline.yml",
+        pipeline_command="dry-run",
+    )
+    run = SparkPipelinesOperator(
+        task_id="pipeline_run",
+        pipeline_spec="/opt/pipelines/sales/spark-pipeline.yml",
+    )
+    report = SparkSubmitOperator(
+        task_id="build_report",
+        application="/opt/jobs/build_report.py",
+    )
+
+    check >> run >> report
+</syntaxhighlight>
+
+== Use in an open lakehouse ==
+Airflow sits above the engines in an [[open lakehouse]]. It can order ingestion, transformation and maintenance jobs that run on Spark, [[Trino]] or other engines against tables in [[Apache Iceberg]] or [[Delta Lake]] format. With [[Spark Declarative Pipelines]], the division of work is that SDP orders the datasets inside one pipeline, while Airflow schedules the pipeline as a whole and connects it to work outside Spark.
+
+== See also ==
+* [[Apache Spark]]
+* [[Spark Declarative Pipelines]]
+* [[Spark Connect]]
+* [[Medallion architecture]]
+* [[Open lakehouse]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Pipelines and orchestration]]
