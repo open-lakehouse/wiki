@@ -81,6 +81,8 @@ wfLoadSkin( 'Vector' );
 wfLoadSkin( 'MinervaNeue' );
 wfLoadSkin( 'Timeless' );
 $wgDefaultSkin = 'vector-2022';
+$wgVectorResponsive = true; // phones get a mobile layout, not a shrunken desktop page
+$wgDefaultUserOptions['skin-responsive'] = 1; // Vector checks this preference too
 $wgLogos = [
 	'1x' => "$wgResourceBasePath/olw-assets/icon.png",
 	'icon' => "$wgResourceBasePath/olw-assets/icon.png",
