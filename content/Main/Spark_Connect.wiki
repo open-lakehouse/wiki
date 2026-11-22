@@ -1,0 +1,83 @@
+{{Infobox software
+| name                = Spark Connect
+| developer           = [[Apache Software Foundation]] ([[Apache Spark]] project)
+| initial_release     = Spark 3.4.0 (2023)
+| latest_release      = Spark 4.3.0
+| latest_release_date = 2026-10-30
+| written_in          = Scala, Python
+| type                = Client-server protocol for Apache Spark
+| license             = Apache License 2.0
+| website             = [https://spark.apache.org/docs/latest/spark-connect-overview.html Spark Connect overview]
+| repo                = [https://github.com/apache/spark/tree/v4.3.0/sql/connect github.com/apache/spark (sql/connect)]
+| related             = [[Apache Spark]], [[Spark Declarative Pipelines]]
+}}
+{{Verified|2026-11-22|the Spark 4.3.0 Spark Connect documentation and source at tag v4.3.0, Spark release notes 3.4.0, 3.5.0 and 4.0.0, and PyPI}}
+
+'''Spark Connect''' is a client-server interface for [[Apache Spark]] in which a thin client library sends DataFrame operations to a remote Spark server as unresolved logical plans and receives the results over the network.<ref name="overview">{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-connect-overview.html |title=Spark Connect Overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Spark Connect separates the application process from the Spark driver, so an application can run in an IDE, a notebook or a service without sharing a process or dependencies with the cluster. It was introduced in Spark 3.4.<ref name="overview" />
+
+== How it works ==
+The Spark Connect client translates DataFrame operations into unresolved logical query plans, encodes them with Protocol Buffers and sends them to the server with gRPC.<ref name="overview" />
+
+The Spark Connect endpoint on the server translates the received plans into Spark's logical plan operators, much as Spark parses a SQL query, and then runs them through the normal Spark optimizer and execution engine. Results return to the client over gRPC as Apache Arrow-encoded row batches.<ref name="overview" />
+
+By default, a Spark Connect server listens on port 15002. The port is set by the static configuration <code>spark.connect.grpc.binding.port</code>, which has existed since Spark 3.4.0.<ref name="overview" /><ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala |title=Connect.scala (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-22}}</ref> Clients address the server with a connection string that starts with <code>sc://</code>, for example <code>sc://localhost:15002</code>, given either in code or in the <code>SPARK_REMOTE</code> environment variable.<ref name="overview" />
+
+== Differences from classic Spark ==
+Spark Connect changes what an application can reach, because the client runs outside the driver process:<ref name="overview" />
+
+* The client cannot access the driver JVM. In PySpark, the client does not use Py4J, so private fields such as <code>df._jdf</code> are not available.
+* The protocol describes work as logical plans, so it does not support every Spark execution API. Most importantly, RDDs are not supported.
+* Each client gets its own session. The client cannot change cluster-wide settings, and it has no access to the static Spark configuration or to the <code>SparkContext</code>.
+
+The Spark documentation names stability, upgradability and debuggability as operational reasons for this split: an application that uses too much memory affects only its own process, the server can be upgraded independently of client applications, and applications can be debugged in a local IDE.<ref name="overview" />
+
+== Using Spark Connect ==
+A server is started from a Spark distribution with the <code>sbin/start-connect-server.sh</code> script. A PySpark application then connects by passing a remote address when it builds the session:<ref name="overview" />
+
+<syntaxhighlight lang="python">
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+spark.range(10).filter("id % 2 = 0").show()
+</syntaxhighlight>
+
+The shells accept the same address with <code>--remote</code>, for example <code>./bin/pyspark --remote "sc://localhost"</code>.<ref name="overview" /> Scala applications use the <code>spark-connect-client-jvm</code> artifact and the same <code>remote</code> builder method. Scala code that contains user-defined functions must upload its class files and JAR dependencies to the server, for example with <code>SparkSession#addArtifact</code>.<ref name="overview" />
+
+For Python, the <code>pyspark-client</code> package on PyPI contains only the Spark Connect client, without the JVM parts of PySpark.<ref name="overview" /> Its latest version on 22 November 2026 is 4.3.0.<ref>{{Cite web |url=https://pypi.org/project/pyspark-client/ |title=pyspark-client |publisher=Python Package Index |access-date=2026-11-22}}</ref>
+
+Since Spark 4.0, the <code>spark.api.mode</code> configuration (values <code>classic</code> or <code>connect</code>, default <code>classic</code>) lets an existing classic application run through Spark Connect without code changes, by starting a local Spark Connect server for it.<ref>{{Cite web |url=https://spark.apache.org/docs/4.3.0/app-dev-spark-connect.html |title=Application Development with Spark Connect (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref>{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== Clients ==
+{| class="wikitable"
+! Client !! Where it lives !! Notes
+|-
+| Python (PySpark) || apache/spark || First released in Spark 3.4.0<ref name="r340">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-4-0.html |title=Spark Release 3.4.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+|-
+| Scala || apache/spark || First released in Spark 3.5.0<ref name="r350">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-5-0.html |title=Spark Release 3.5.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+|-
+| Go || [https://github.com/apache/spark-connect-go apache/spark-connect-go] || Announced with Spark 3.5.0<ref name="r350" />
+|-
+| Swift || [https://github.com/apache/spark-connect-swift apache/spark-connect-swift] || Announced with Spark 4.0.0<ref name="r400">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-0-0.html |title=Spark Release 4.0.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+|-
+| Rust || [https://github.com/apache/spark-connect-rust apache/spark-connect-rust] || <ref>{{Cite web |url=https://github.com/apache/spark-connect-rust |title=apache/spark-connect-rust |publisher=GitHub |access-date=2026-11-22}}</ref>
+|}
+
+== History ==
+Spark Connect was proposed in the Spark Project Improvement Proposal (SPIP) tracked as SPARK-39375, filed in June 2022.<ref>{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-39375 |title=SPARK-39375: SPIP: Spark Connect - A client and server interface for Apache Spark |publisher=Apache Software Foundation JIRA |access-date=2026-11-22}}</ref> Spark 3.4.0 shipped the Python client.<ref name="r340" /> Spark 3.5.0 added the Scala client, Structured Streaming support in Python and Scala, and pandas API on Spark support for the Python client.<ref name="r350" /> Spark 4.0.0 added the <code>pyspark-client</code> package, an extra release tarball with Spark Connect enabled by default, the <code>spark.api.mode</code> setting and machine learning on Spark Connect.<ref name="r400" /> Spark 4.3.0 added REST endpoints for inspecting sessions and operations, operation IDs for request attribution, and a more complete JDBC driver.<ref>{{Cite web |url=https://spark.apache.org/releases/spark-release-4-3-0.html |title=Spark Release 4.3.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== Use in an open lakehouse ==
+In an [[open lakehouse]], Spark Connect lets light clients such as notebooks, services and AI agents run queries on a shared Spark cluster that holds the catalog and table format configuration. [[Spark Declarative Pipelines]] depends on it: in Spark 4.3 the <code>spark-pipelines</code> launcher requires <code>spark.api.mode</code> to be <code>connect</code> and rejects any other value.<ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/SparkPipelines.scala |title=SparkPipelines.scala (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-22}}</ref>
+
+== See also ==
+* [[Apache Spark]]
+* [[Spark Declarative Pipelines]]
+* [[Agentic lakehouse]]
+* [[Open lakehouse]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Query engines]]
+[[Category:Apache Spark]]

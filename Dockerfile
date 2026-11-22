@@ -6,3 +6,6 @@ FROM mediawiki:1.43
 RUN a2enmod headers rewrite
 
 COPY config/apache-wiki.conf /etc/apache2/conf-enabled/wiki.conf
+
+# Brand assets, served at /w/olw-assets/
+COPY assets /var/www/html/olw-assets

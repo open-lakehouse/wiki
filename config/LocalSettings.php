@@ -44,11 +44,14 @@ $wgSecretKey = olwEnv( 'WIKI_SECRET_KEY' );
 $wgUpgradeKey = olwEnv( 'WIKI_UPGRADE_KEY' );
 $wgAuthenticationTokenVersion = '1';
 
-## Caching (APCu is built into the image)
-$wgMainCacheType = CACHE_ACCEL;
+## Caching. The shared caches live in the database, not in APCu, because the
+## sync script and job runner edit pages from separate processes; an APCu
+## main cache would keep serving stale pages after those edits. APCu is still
+## used automatically as the per-server local cache.
+$wgMainCacheType = CACHE_DB;
 $wgSessionCacheType = CACHE_DB;
 $wgParserCacheType = CACHE_DB;
-$wgMessageCacheType = CACHE_ACCEL;
+$wgMessageCacheType = CACHE_DB;
 $wgUseFileCache = false;
 $wgJobRunRate = 0; // the "jobs" container runs the queue
 
@@ -79,8 +82,11 @@ wfLoadSkin( 'MinervaNeue' );
 wfLoadSkin( 'Timeless' );
 $wgDefaultSkin = 'vector-2022';
 $wgLogos = [
-	'icon' => "$wgResourceBasePath/resources/assets/change-your-logo-icon.svg",
+	'1x' => "$wgResourceBasePath/olw-assets/icon.png",
+	'icon' => "$wgResourceBasePath/olw-assets/icon.png",
 ];
+$wgFavicon = "$wgResourceBasePath/olw-assets/favicon.ico";
+$wgAllowSiteCSSOnRestrictedPages = true;
 
 ## Search engines: canonical URLs point at openlakehouse.io
 $wgEnableCanonicalServerLink = true;
