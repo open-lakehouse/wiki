@@ -1,0 +1,104 @@
+{{Infobox concept
+| name            = Exactly-once semantics
+| also_known_as   = Exactly-once processing, exactly-once delivery, effectively-once
+| field           = [[Stream processing]], distributed systems
+| key_parts       = Replayable source, checkpointed progress and state, idempotent or transactional sink
+| implementations = [[Structured Streaming]], [[Apache Flink]], Kafka transactions and Kafka Streams ([[Apache Kafka]]), [[Delta Lake]], [[Apache Iceberg]], [[Apache Hudi]]
+| related         = [[Stream processing]], [[Watermark]], [[Streaming lakehouse]]
+}}
+{{Verified|2026-11-22|the Spark 4.3.0 Structured Streaming guides, the Apache Flink 2.3 documentation, the Apache Kafka 4.4 design and Streams documentation, the Delta Lake streaming documentation and the Apache Iceberg 1.12.0 Flink documentation}}
+
+In [[stream processing]], '''exactly-once semantics''' is the guarantee that each input record affects the result exactly once, with nothing lost and nothing duplicated, even when parts of the system fail and work is retried. Engines usually achieve it by replaying input after a failure and making sure the replay does not change the result twice, not by literally processing each record once. For this reason the guarantee is sometimes called '''effectively-once'''.
+
+== Delivery guarantees ==
+The Apache Kafka documentation defines three levels of guarantee:<ref name="kafka-design">{{Cite web |url=https://kafka.apache.org/44/design/design/ |title=Design: Message Delivery Semantics |publisher=Apache Software Foundation (Apache Kafka 4.4 documentation) |access-date=2026-11-22}}</ref>
+
+{| class="wikitable"
+! Guarantee !! Definition !! Typical cause
+|-
+| At-most-once || Messages may be lost but are never redelivered || No retry after a failure
+|-
+| At-least-once || Messages are never lost but may be redelivered || Retry or replay without deduplication
+|-
+| Exactly-once || Each message is processed once and only once || Replay combined with idempotent or transactional output
+|}
+
+Apache Flink describes the same three outcomes for recovery: no effort to recover (at most once), nothing lost but possible duplicates (at least once), and nothing lost or duplicated (exactly once).<ref name="flink-ft">{{Cite web |url=https://nightlies.apache.org/flink/flink-docs-stable/docs/learn-flink/fault_tolerance/ |title=Fault Tolerance via State Snapshots |publisher=Apache Software Foundation (Apache Flink 2.3 documentation) |access-date=2026-11-22}}</ref>
+
+== What it means and what it does not ==
+Two guarantees are often confused, and the Spark Real-time Mode documentation separates them explicitly:<ref name="ss-rtm">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/real-time-mode.html |title=Real-time Mode (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+* '''Exactly-once processing''' (or exactly-once state): each input record's effect on the state the engine manages, such as an aggregation count, is applied effectively once across failures and restarts. Flink states its guarantee in the same terms: every event affects the state managed by Flink exactly once.<ref name="flink-ft" />
+* '''End-to-end exactly-once''' (or exactly-once delivery): each record affects the external system, such as a table or topic, exactly once. This is a property of the sink as well as the engine.<ref name="ss-rtm" />
+
+Exactly-once does not mean that user code runs once per record. After a failure, an engine re-runs the work since the last checkpoint, so functions, API calls and log lines in that work can run again. Only effects that pass through a sink with the right guarantees are deduplicated.
+
+== The end-to-end requirement ==
+Engine documentation converges on three conditions:
+
+# '''A replayable source.''' After a failure the engine must be able to read the same data again from a recorded position, such as a Kafka offset. Spark assumes every source has offsets for this purpose; Flink requires that the source can rewind to the position stored in the checkpoint.<ref name="ss-start">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/getting-started.html |title=Structured Streaming: Getting Started (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref name="flink-conn">{{Cite web |url=https://nightlies.apache.org/flink/flink-docs-stable/docs/connectors/datastream/overview/ |title=DataStream Connectors: Fault Tolerance Guarantees |publisher=Apache Software Foundation (Apache Flink 2.3 documentation) |access-date=2026-11-22}}</ref>
+# '''Recorded progress and deterministic processing.''' The engine records what it has read, and its state, in a checkpoint, so a replay starts from a consistent point. If processing is not deterministic, a replay can produce different output from the first attempt.
+# '''An idempotent or transactional sink.''' Writing the same output twice must have the same effect as writing it once (idempotent), or output must become visible atomically together with the recorded progress (transactional). Flink states that the sink must commit transactionally or write idempotently.<ref name="flink-conn" /><ref name="flink-ft" />
+
+== Implementations ==
+=== Spark Structured Streaming ===
+{{Main|Structured Streaming}}
+Structured Streaming uses checkpointing and write-ahead logs to record the offset range processed in each trigger, and its built-in sinks are designed to be idempotent so that reprocessing is safe. The Spark documentation states that replayable sources and idempotent sinks together give end-to-end exactly-once semantics under any failure.<ref name="ss-start" />
+
+The guarantee depends on the sink. In the Spark 4.3 documentation the file sink is exactly-once, while the Kafka sink and <code>foreach</code> sink are at-least-once, and for <code>foreachBatch</code> it "depends on the implementation".<ref name="ss-apis">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html |title=Structured Streaming: APIs on DataFrames and Datasets (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Real-time Mode keeps exactly-once processing, but because it commits offsets at the end of each batch, after records have reached the sink, a failure can re-write records; it does not yet ship an exactly-once sink.<ref name="ss-rtm" />
+
+<code>foreachBatch</code> gives only at-least-once writes by default. The Spark guide recommends using the <code>batchId</code> passed to the function to deduplicate output and get exactly-once.<ref name="ss-apis" /> [[Delta Lake]] supports this directly: with the <code>txnAppId</code> and <code>txnVersion</code> writer options, Delta identifies a repeated write of the same batch and ignores it.<ref name="delta-stream">{{Cite web |url=https://docs.delta.io/delta-streaming/ |title=Table streaming reads and writes |publisher=Delta Lake |access-date=2026-11-22}}</ref>
+
+<syntaxhighlight lang="python">
+APP_ID = "orders-to-silver"   # unique per streaming query
+
+def write_batch(batch_df, batch_id):
+    (batch_df.write.format("delta")
+        .option("txnAppId", APP_ID)
+        .option("txnVersion", batch_id)   # a replayed batch is skipped
+        .mode("append")
+        .save("/data/silver/orders"))
+
+(orders.writeStream
+    .foreachBatch(write_batch)
+    .option("checkpointLocation", "/data/_checkpoints/orders-to-silver")
+    .start())
+</syntaxhighlight>
+
+If the checkpoint is deleted and the query restarts with a new one, batch IDs start again from 0, so the application ID must change; otherwise Delta ignores the new writes as duplicates.<ref name="delta-stream" />
+
+=== Kafka transactions and Kafka Streams ===
+Since Kafka 0.11.0.0, the producer supports an idempotent mode that prevents duplicate log entries when a send is retried, and transactions that write to several topic partitions atomically. Consumers with the <code>read_committed</code> isolation level only see messages from committed transactions.<ref name="kafka-design" /> Kafka Streams uses these features: with <code>processing.guarantee</code> set to <code>exactly_once_v2</code> (the default is <code>at_least_once</code>), it commits input offsets, state store updates and output records atomically. Exactly-once v2 requires brokers at version 2.5.0 or newer.<ref name="kstreams">{{Cite web |url=https://kafka.apache.org/44/streams/core-concepts/ |title=Kafka Streams Core Concepts |publisher=Apache Software Foundation (Apache Kafka 4.4 documentation) |access-date=2026-11-22}}</ref>
+
+The Kafka documentation notes that exactly-once delivery to other destination systems generally requires the cooperation of those systems; one approach is to store the consumer's offset in the same place as its output.<ref name="kafka-design" />
+
+=== Flink two-phase commit sinks ===
+Flink takes consistent snapshots of operator state with checkpoint barriers, a variant of the Chandy-Lamport algorithm.<ref name="flink-ft" /> For external sinks, Flink 1.4.0 introduced <code>TwoPhaseCommitSinkFunction</code>: a sink pre-commits an external transaction when a checkpoint starts and commits it only after the checkpoint completes.<ref name="flink-blog">{{Cite web |url=https://flink.apache.org/2018/02/28/an-overview-of-end-to-end-exactly-once-processing-in-apache-flink-with-apache-kafka-too/ |title=An Overview of End-to-End Exactly-Once Processing in Apache Flink (with Apache Kafka, too!) |author=Piotr Nowojski, Mike Winters |publisher=Apache Software Foundation |date=2018-02-28 |access-date=2026-11-22}}</ref> Current sinks expose a <code>DeliveryGuarantee</code> of <code>NONE</code>, <code>AT_LEAST_ONCE</code> or <code>EXACTLY_ONCE</code>.<ref name="flink-conn" /> With <code>EXACTLY_ONCE</code>, the Kafka sink writes records in a Kafka transaction committed on each checkpoint, so output becomes visible only after a checkpoint, and the Kafka transaction timeout must exceed the checkpoint and restart time to avoid data loss.<ref name="flink-kafka">{{Cite web |url=https://nightlies.apache.org/flink/flink-docs-stable/docs/connectors/datastream/kafka/ |title=Apache Kafka Connector |publisher=Apache Software Foundation (Apache Flink 2.3 documentation) |access-date=2026-11-22}}</ref>
+
+== Why table formats make good sinks ==
+[[Open table format]]s commit each write as a single atomic change to table metadata, which is the transactional sink the end-to-end requirement asks for. A streaming engine can tie each commit to its own checkpoint, so a replayed batch either is detected as already committed or replaces an uncommitted attempt. Delta Lake states that its transaction log guarantees exactly-once processing even when other streams or batch jobs write to the same table concurrently.<ref name="delta-stream" /> The [[Apache Iceberg]] Flink sink guarantees exactly-once semantics, committing to the Iceberg table after each successful Flink checkpoint.<ref name="iceberg-flink">{{Cite web |url=https://iceberg.apache.org/docs/latest/flink-writes/ |title=Flink Writes (Apache Iceberg 1.12.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> [[Apache Hudi]] lists exactly-once ingestion of new events from Kafka as a capability of its Hudi Streamer tool.<ref name="hudi-streamer">{{Cite web |url=https://hudi.apache.org/docs/hoodie_streaming_ingestion |title=Streaming Ingestion (Apache Hudi 1.2.1) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> This is one reason the [[streaming lakehouse]] pattern writes streams directly into tables.
+
+== Where it breaks ==
+* '''External side effects.''' Calls to APIs, emails or writes to systems outside the sink run again on replay. Only the sink's effects are protected.
+* '''Non-idempotent <code>foreachBatch</code> code.''' A function that appends to a table or calls a service without using <code>batchId</code> produces duplicates when a batch is retried.<ref name="ss-apis" />
+* '''At-least-once sinks.''' The Spark Kafka sink and <code>foreach</code> sink are at-least-once, so downstream readers must tolerate or remove duplicates.<ref name="ss-apis" />
+* '''Non-replayable sources.''' The Spark socket source, for example, does not provide end-to-end fault-tolerance guarantees and is meant only for testing.<ref name="ss-apis" />
+* '''Lost or reset checkpoints.''' The checkpoint holds the recorded progress. Deleting it or reusing identifiers incorrectly breaks deduplication, as the Delta <code>txnAppId</code> rule shows.<ref name="delta-stream" />
+* '''Consumers outside the transaction.''' Exactly-once through Kafka transactions holds for consumers that read only committed messages (the <code>read_committed</code> isolation level); the Flink Kafka sink documentation states the same condition.<ref name="kafka-design" /><ref name="flink-kafka" />
+
+== See also ==
+* [[Stream processing]]
+* [[Structured Streaming]]
+* [[Streaming lakehouse]]
+* [[Watermark]]
+* [[Delta Lake]]
+* [[Apache Iceberg]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Pipelines and orchestration]]

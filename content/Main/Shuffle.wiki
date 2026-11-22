@@ -1,0 +1,87 @@
+{{Infobox concept
+| name            = Shuffle
+| also_known_as   = Exchange (Trino; the <code>Exchange</code> operator in Spark plans)
+| field           = Distributed data processing
+| key_parts       = Map side (shuffle write), shuffle files, reduce side (shuffle fetch), stage boundary
+| implementations = [[Apache Spark]], [[Trino]], [[Apache Flink]]
+| related         = [[Executor]], [[Partition]], [[Small files problem]]
+}}
+{{Verified|2026-11-22|the v4.3.0 tag of apache/spark (docs/rdd-programming-guide.md, docs/sql-performance-tuning.md, docs/configuration.md, docs/job-scheduling.md, core DAGScheduler.scala), an EXPLAIN run on a Spark 4.3.1-SNAPSHOT build, the Trino 484 docs and the Apache Flink 2.3 docs}}
+
+A '''shuffle''' is the step in a distributed query engine that redistributes data across the cluster so that it is grouped differently across [[partition]]s, for example so that all rows with the same key end up in the same task.<ref name="rddguide">{{Cite web |url=https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html#shuffle-operations |title=RDD Programming Guide: Shuffle operations (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> The term is most used in [[Apache Spark]], where a shuffle copies data between [[executor]]s and machines and is one of the most costly operations in a job. Other engines do the same work under other names: [[Trino]] calls it an exchange, and [[Apache Flink]] distinguishes pipelined shuffles for streaming jobs from blocking shuffles for batch jobs.
+
+== Why a shuffle happens ==
+A Spark task works on one partition at a time. Operations such as <code>groupBy</code>, <code>reduceByKey</code> or a join need all the values for a key in one place, but those values are usually spread over many partitions and machines. Spark must read from all partitions and bring the values for each key together; this all-to-all step is the shuffle.<ref name="rddguide" />
+
+Operations whose output partition depends on many input partitions are often called '''wide''' transformations, and they cause a shuffle. Operations such as <code>map</code> and <code>filter</code> have '''narrow''' dependencies: each output partition depends on one input partition, so Spark can run them together in the same task.<ref name="dag">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala |title=DAGScheduler.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> The Spark documentation lists repartition operations, most <code>ByKey</code> operations and joins as operations that can cause a shuffle.<ref name="rddguide" /> A broadcast join avoids a shuffle by sending the small side to every executor; Spark plans one automatically when a table is smaller than <code>spark.sql.autoBroadcastJoinThreshold</code> (default 10 MB).<ref name="perf">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html |title=Performance Tuning (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== Stages and shuffle files ==
+Spark builds stages by cutting the job's graph at shuffle boundaries. One stage writes a set of map output files; the next stage reads those files after all of them are written.<ref name="dag" /> The writing side is called the map side and the reading side the reduce side, names taken from MapReduce rather than from Spark's own <code>map</code> and <code>reduce</code> functions.<ref name="rddguide" />
+
+On the map side, each task keeps its output in memory until it no longer fits, then sorts it by target partition and writes it to a single file. Reduce tasks then read the sorted blocks that belong to them.<ref name="rddguide" /> The files go to the directories in <code>spark.local.dir</code> (default <code>/tmp</code>) and are compressed by default (<code>spark.shuffle.compress</code>).<ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Spark keeps shuffle files until the data that uses them is garbage collected, so that lost work can be recomputed without writing them again; long-running applications can therefore use a lot of disk.<ref name="rddguide" />
+
+In a DataFrame or SQL plan, a shuffle shows up as an <code>Exchange</code> operator. The plan below, from <code>EXPLAIN</code> on a <code>GROUP BY</code> with adaptive query execution turned off, aggregates each partition first (<code>partial_sum</code>), shuffles by the grouping key into 200 partitions, and then finishes the aggregation:
+
+<syntaxhighlight lang="text">
+*(2) HashAggregate(keys=[code#14], functions=[sum(amount#13)])
++- Exchange hashpartitioning(code#14, 200), ENSURE_REQUIREMENTS, [plan_id=35]
+   +- *(1) HashAggregate(keys=[code#14], functions=[partial_sum(amount#13)])
+      +- *(1) Project [amount#13, code#14]
+         +- *(1) ColumnarToRow
+            +- FileScan parquet [amount#13,code#14,order_date#15] ...
+</syntaxhighlight>
+
+The 200 comes from <code>spark.sql.shuffle.partitions</code>, whose default is 200.<ref name="perf" />
+
+== Spill ==
+Shuffle operations build in-memory structures to organize records before or after the transfer. When these do not fit in the [[executor]]'s execution memory, Spark spills them to disk, which adds disk I/O and garbage collection.<ref name="rddguide" /> Spilled data is compressed by default (<code>spark.shuffle.spill.compress</code>).<ref name="config" /> Spill is a different thing from shuffle files: shuffle files are the normal output of the map side, while spill files are temporary overflow inside one task.
+
+== Adaptive query execution ==
+Adaptive query execution (AQE) re-plans a query while it runs, using statistics from completed shuffle stages. It is on by default since Spark 3.2.0.<ref name="perf" />
+
+* '''Coalescing partitions.''' After a shuffle, AQE merges small contiguous shuffle partitions so that a query does not run many tiny tasks. The target size is <code>spark.sql.adaptive.advisoryPartitionSizeInBytes</code> (default 64 MB), but by default (<code>spark.sql.adaptive.coalescePartitions.parallelismFirst</code> is true) Spark favors parallelism and only enforces a minimum partition size of 1 MB.<ref name="perf" />
+* '''Skew join handling.''' A shuffle partition is treated as skewed when it is larger than 5 times the median partition size and larger than 256 MB (<code>spark.sql.adaptive.skewJoin.skewedPartitionFactor</code> and <code>spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes</code>). AQE splits such partitions in sort-merge joins into smaller tasks, replicating the other side where needed.<ref name="perf" />
+* '''Join conversion.''' When runtime statistics show that one side of a sort-merge join is small, AQE can switch to a broadcast hash join and read the shuffle files locally.<ref name="perf" />
+
+A storage partition join avoids the shuffle altogether when both sides of a join come from a V2 data source, such as [[Apache Iceberg]], that reports a compatible partitioning; the plan then has no <code>Exchange</code> before the join.<ref name="perf" />
+
+== External shuffle service and push-based shuffle ==
+By default, an executor serves its own shuffle files to other executors. The '''external shuffle service''' is a long-running process on each node that serves shuffle files instead, so they stay available after the executor that wrote them is removed. It is enabled with <code>spark.shuffle.service.enabled</code> (default false) and matters most for dynamic allocation.<ref name="jobsched">{{Cite web |url=https://spark.apache.org/docs/4.3.0/job-scheduling.html |title=Job Scheduling (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref name="config" /> Spark on Kubernetes does not support it; there, shuffle tracking or decommissioning keeps shuffle data available instead.<ref name="jobsched" />
+
+'''Push-based shuffle''', added in Spark 3.2.0, has map tasks push their blocks to external shuffle services, which merge them per shuffle partition. Reduce tasks then read a mix of merged partitions and original blocks, which turns many small random disk reads into large sequential reads. It is off by default (<code>spark.shuffle.push.enabled</code>) and is supported only on YARN with the external shuffle service.<ref name="config" />
+
+== Comparison: how engines exchange data between stages ==
+{| class="wikitable"
+! !! Apache Spark !! Trino !! Apache Flink
+|-
+! Name
+| Shuffle (<code>Exchange</code> in plans)
+| Exchange<ref name="trino">{{Cite web |url=https://trino.io/docs/current/overview/concepts.html |title=Trino concepts (Trino 484) |publisher=Trino Software Foundation |access-date=2026-11-22}}</ref>
+| Shuffle (pipelined or blocking network exchange)<ref name="flinkshuffle">{{Cite web |url=https://nightlies.apache.org/flink/flink-docs-stable/docs/ops/batch/batch_shuffle/ |title=Batch Shuffle (Apache Flink 2.3) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+|-
+! How data moves
+| Map tasks write sorted files to local disk; the next stage fetches them after the map stage is done<ref name="dag" />
+| Tasks write into output buffers; tasks of the next stage read them through an exchange client<ref name="trino" />
+| Streaming: pipelined exchange between running tasks. Batch: blocking shuffle (data is persisted and read after it is fully produced) or experimental hybrid shuffle<ref name="flinkshuffle" />
+|-
+! Failure handling
+| Lost shuffle output makes Spark rerun the stages that produced it<ref name="dag" />
+| By default a node failure fails the query; with <code>retry-policy=TASK</code>, intermediate data is spooled through an exchange manager to storage such as S3 or HDFS<ref name="trinofte">{{Cite web |url=https://trino.io/docs/current/admin/fault-tolerant-execution.html |title=Fault-tolerant execution (Trino 484) |publisher=Trino Software Foundation |access-date=2026-11-22}}</ref>
+| Batch blocking shuffle keeps persisted results that consumers read later; hybrid shuffle can store data on remote storage<ref name="flinkshuffle" />
+|}
+
+== See also ==
+* [[Executor]]
+* [[Partition]]
+* [[Apache Spark]]
+* [[Small files problem]]
+* [[Trino]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

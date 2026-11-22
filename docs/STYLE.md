@@ -49,3 +49,13 @@ Length: say what the reader needs, then stop. A good first version is 400 to 1,2
 
 - One file per page: `content/Main/Title_With_Underscores.wiki`.
 - Open a PR. After merge, `scripts/sync-pages.sh` imports the pages. It never overwrites a page someone edited on the wiki.
+
+## Concept pages (the gap between docs and Wikipedia)
+
+Many articles define one technical term: "Executor", "Logical type", "Stream processing". Project docs assume the reader already knows these terms; Wikipedia covers them too generally or not at all. A concept page fills that gap.
+
+- **First sentence answers "What is X?"** in plain words, then says where the term is used: "In Apache Spark, an **executor** is ...".
+- **Say what it is not.** If the same word means different things in different projects, add a section that compares them (for example Spark executor, Trino worker, Flink TaskManager). This is the part docs never cover.
+- **Status.** If the subject is deprecated, in maintenance mode, experimental or removed, put `{{Status|...}}` under `{{Verified}}`, with the version and a citation (a JIRA, release note, or deprecation notice). Say what replaces it. "Is X deprecated?" must be answerable from the first screen.
+- **Show it.** One small, correct example (code, config, or a diagram in a table) is worth a paragraph.
+- Add the term to `[[Open Lakehouse Wiki:Glossary]]` with a one-line definition, and put the page in `[[Category:Glossary terms]]`.
