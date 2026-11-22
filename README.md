@@ -19,6 +19,7 @@ Visitors and search engines only see `openlakehouse.io`. MediaWiki builds every 
 | `/w/index.php` | Editing, history, special pages |
 | `/w/api.php`, `/w/rest.php` | Action API and REST API (VisualEditor uses REST) |
 | `/w/load.php`, `/w/images/...` | CSS/JS bundles and uploaded files |
+| `/w/sitemap/sitemap-index-openlakehouse.xml` | Sitemap of all articles, rebuilt every 6 hours by the `jobs` container |
 
 ## Run it
 
