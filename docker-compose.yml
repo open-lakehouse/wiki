@@ -1,0 +1,60 @@
+name: open-lakehouse-wiki
+
+services:
+  db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${DB_NAME}
+      MARIADB_USER: ${DB_USER}
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    volumes:
+      - db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  wiki:
+    build: .
+    image: open-lakehouse-wiki:local
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      MW_CONFIG_FILE: /var/www/config/LocalSettings.php
+    # Bound to localhost only. The public path is the Cloudflare tunnel.
+    ports:
+      - "127.0.0.1:${WIKI_PORT:-8095}:80"
+    volumes:
+      - images:/var/www/html/images
+      - ./config:/var/www/config:ro
+
+  jobs:
+    # Runs queued MediaWiki jobs (link tables, categories, notifications)
+    # so page views never have to.
+    image: open-lakehouse-wiki:local
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      MW_CONFIG_FILE: /var/www/config/LocalSettings.php
+    volumes:
+      - images:/var/www/html/images
+      - ./config:/var/www/config:ro
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        while true; do
+          php maintenance/run.php runJobs --wait --maxjobs 50 --maxtime 300 || sleep 30
+        done
+
+volumes:
+  db-data:
+  images:
