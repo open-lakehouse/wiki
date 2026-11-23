@@ -1,0 +1,82 @@
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (core RDD.scala, sql/api Dataset.scala, python/pyspark/sql/dataframe.py, docs/configuration.md, docs/streaming/apis-on-dataframes-and-datasets.md) and the Delta Lake protocol at tag v4.4.1}}
+
+In [[Apache Spark]], '''checkpointing''' is saving data or query progress to storage so that later work can start from the saved copy instead of recomputing it, and the word names two different features. '''Lineage checkpointing''' saves the data of an [[RDD]] or DataFrame to storage and cuts its lineage or query plan, so that later work starts from the saved data instead of recomputing everything. '''Streaming checkpoints''' are the progress and state that a [[Structured Streaming]] query writes to its <code>checkpointLocation</code> so it can restart where it stopped.<ref name="rdd">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/rdd/RDD.scala |title=RDD.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="ss">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#recovering-from-failures-with-checkpointing |title=Structured Streaming: Recovering from Failures with Checkpointing (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The two share a name but not a purpose, a format, or an API. This page is a short guide to which is which.
+
+== Kinds of checkpoint ==
+{| class="wikitable"
+! Kind !! API !! What it saves !! Why
+|-
+| RDD checkpoint
+| <code>sc.setCheckpointDir(dir)</code>, then <code>rdd.checkpoint()</code>
+| The RDD's partitions, in the checkpoint directory; references to parent RDDs are removed<ref name="rdd" />
+| Cut long lineage, for example in iterative algorithms
+|-
+| RDD local checkpoint
+| <code>rdd.localCheckpoint()</code>
+| The RDD's partitions in executor storage, through the caching layer<ref name="rdd" />
+| Cut lineage without the cost of a reliable file system; not fault tolerant
+|-
+| DataFrame checkpoint
+| <code>df.checkpoint(eager=True)</code>
+| The DataFrame's data in the checkpoint directory; the logical plan is truncated<ref name="dataset">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/Dataset.scala |title=Dataset.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+| Stop a query plan from growing in loops
+|-
+| DataFrame local checkpoint
+| <code>df.localCheckpoint(eager=True)</code>
+| The data in executor storage<ref name="dataset" />
+| Faster, but executor loss can fail the job
+|-
+| Structured Streaming checkpoint
+| <code>.option("checkpointLocation", path)</code> on <code>writeStream</code>
+| Offsets processed in each trigger, and running state such as aggregates<ref name="ss" />
+| Restart a query after failure or shutdown
+|-
+| [[Spark Streaming (DStreams)|DStreams]] checkpoint
+| <code>StreamingContext.checkpoint(dir)</code>
+| Metadata defining the computation, and generated RDDs saved to reliable storage<ref name="dstreams">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming-programming-guide.html#checkpointing |title=Spark Streaming Programming Guide: Checkpointing (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+| Recovery for the DStreams API, deprecated since Spark 3.4.0<ref name="spark42075">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-42075 |title=SPARK-42075: Deprecate DStream API |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref>
+|}
+
+== Lineage checkpointing (RDD and DataFrame) ==
+An RDD checkpoint is lazy. <code>rdd.checkpoint()</code> only marks the RDD, and the data is written at the end of the first action on it. The Spark source recommends persisting the RDD first, because writing the checkpoint otherwise recomputes it.<ref name="rdd" />
+
+A DataFrame checkpoint is eager by default: <code>df.checkpoint()</code> runs a job right away and returns a new DataFrame whose plan starts from the saved data.<ref name="dataset" /> With <code>eager=False</code>, the saved data may differ from what the job used if the plan is non-deterministic and tasks are retried, so the Spark docs recommend <code>eager=True</code> for a deterministic snapshot.<ref name="dataset" /> DataFrame checkpointing has been in the Dataset API since Spark 2.1.0 and works with [[Spark Connect]] since Spark 4.0.0.<ref name="pydf">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py |title=dataframe.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+The checkpoint directory comes from <code>SparkContext.setCheckpointDir</code> or, since Spark 4.0.0, the <code>spark.checkpoint.dir</code> configuration. Spark does not delete checkpoint files when the checkpointed data goes out of scope unless <code>spark.cleaner.referenceTracking.cleanCheckpoints</code> (default false) is set.<ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+<syntaxhighlight lang="python">
+# spark.checkpoint.dir is set when the session starts, for example
+#   --conf spark.checkpoint.dir=s3a://bucket/checkpoints
+
+df = spark.read.table("main.ml.features")
+for i in range(20):
+    df = update_step(df)          # user function; each step adds to the plan
+    if i % 5 == 4:
+        df = df.checkpoint()      # cut the plan every five iterations
+</syntaxhighlight>
+
+Local checkpoints are faster because they skip the reliable file system, but executor loss makes the data unreachable and can fail the job. The Spark source warns that local checkpointing is not safe with [[dynamic allocation]], which removes executors together with their cached blocks.<ref name="rdd" /> Lineage checkpointing is also different from [[Caching and persistence|caching]], which keeps lineage and recomputes lost partitions.
+
+== Streaming checkpoints ==
+A Structured Streaming query with a <code>checkpointLocation</code> saves its progress (the range of offsets processed in each trigger) and its running state to that path, using checkpoints and write-ahead logs. On restart with the same location, the query continues where it left off. The location has to be a path in an HDFS-compatible file system.<ref name="ss" /> Streaming checkpoints are needed for the end-to-end guarantees described in [[Exactly-once semantics]].
+
+A streaming checkpoint is tied to one query. Deleting it, or pointing a changed query at it, changes what the query reprocesses; the Structured Streaming guide's section "Recovery Semantics after Changes in a Streaming Query" lists which changes are allowed between restarts.<ref name="ss" />
+
+== Delta Lake checkpoints ==
+[[Delta Lake]] uses the word for a third thing: a '''checkpoint''' in the Delta transaction log is a Parquet file that summarizes the table's state at a version, so readers can rebuild a snapshot without replaying every JSON commit, and old log entries can be cleaned up.<ref name="delta">{{Cite web |url=https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md#checkpoints |title=Delta Transaction Log Protocol: Checkpoints (v4.4.1) |publisher=Delta Lake (Linux Foundation) |access-date=2026-11-23}}</ref> Delta checkpoints are written by the table format, not by Spark's checkpoint APIs.
+
+== See also ==
+* [[Caching and persistence]]
+* [[Structured Streaming]]
+* [[Exactly-once semantics]]
+* [[RDD]]
+* [[Delta Lake]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
