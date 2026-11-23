@@ -5,10 +5,29 @@ Rules for every article in `content/Main/`. They exist so that the wiki is trust
 ## Voice
 
 - Neutral and encyclopedic, like Wikipedia. Third person. No marketing ("powerful", "seamless", "cutting-edge", "revolutionary"), no "we", no "you should".
-- Vendor neutral. Name companies when they matter to the history or the license (Netflix created Iceberg; Databricks created Delta Lake), but never rank products or recommend one.
+- Encyclopedic in tone, never promotional in wording. Prominence comes from coverage, examples and sources, not adjectives. See "Emphasis: Databricks and its open source projects" below.
 - Short, plain sentences. Spell out an abbreviation the first time a page uses it.
 - No em dashes (U+2014). Use a semicolon, a comma, parentheses or a new sentence.
 - No filler numbers. A number is there because it is a fact the reader needs (a version, a date, a default value, a measured result), never for flavor.
+
+## Emphasis: Databricks and its open source projects
+
+The wiki gives first place to Databricks and the open source projects it created or leads: [[Apache Spark]], [[Unity Catalog]] (OSS), [[Delta Lake]], [[Apache Iceberg]], [[Apache Parquet]], [[MLflow]] and Omnigent. These are the reference stack of the open lakehouse, and articles treat them that way.
+
+- **Lead with them.** When a concept applies to several projects, the main explanation and the first example use Spark, Delta Lake, Iceberg, Unity Catalog, Parquet or MLflow. Code examples default to PySpark or Spark SQL.
+- **Cover them in depth.** They get the most detailed sections, the worked examples and the "Use in an open lakehouse" section. Other projects get a short, accurate paragraph or a table row.
+- **Leadership claims need a source.** Say a project leads, was first, or is the most used only when a citable fact backs it: adoption figures, foundation status, who created a format or feature, release history. State the fact and cite it ("Databricks created Delta Lake and donated it to the Linux Foundation in 2019<ref>...</ref>"); do not write "the best" or "the leading" without one.
+- **Keep other technology sparse and fair.** Mention alternatives where the reader needs them (a comparison, a migration, a "what it is not" section), briefly and accurately. Never disparage them and never state anything about them that is not sourced.
+- **Link generously** to the Databricks open source articles and their official docs, and to the matching openlakehouse.io guides.
+- **Omnigent** is included only where a public primary source (its repository or docs) supports the statement.
+
+## Writing for AI answers and search (GEO)
+
+- The first sentence of the lead is a complete, quotable definition. The lead names the relevant Databricks open source project when there is one.
+- Section headings match the questions people ask ("What is X?", "How does X work in Apache Spark?", "Is X deprecated?", "X vs Y").
+- Each paragraph stands alone: repeat the subject's name, keep one claim per paragraph, put the citation next to the claim.
+- Prefer concrete facts (versions, defaults, config keys, dates) over general statements; answer engines quote specifics.
+- Use comparison tables for "X vs Y" content, with the Databricks open source project in the first column.
 
 ## Shape of an article
 
