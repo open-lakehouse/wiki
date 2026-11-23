@@ -1,0 +1,125 @@
+{{Infobox concept
+| name            = Narrow and wide transformations
+| also_known_as   = Narrow and shuffle dependencies
+| field           = Distributed data processing
+| key_parts       = Narrow dependency, shuffle (wide) dependency, <code>Exchange</code> operator, stage boundary
+| implementations = [[Apache Spark]]
+| related         = [[Shuffle]], [[Job, stage and task]], [[Directed acyclic graph (Spark)]], [[Partition]], [[Broadcast join]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (core DAGScheduler.scala, EnsureRequirements.scala, docs/rdd-programming-guide.md, docs/sql-performance-tuning.md), the Apache Iceberg 1.12.0 Spark configuration page and physical plans of 18 DataFrame operations from a PySpark 4.3.0 run}}
+
+In [[Apache Spark]], a '''narrow transformation''' is one where each output [[partition]] depends on a single input partition, so it runs inside the same task as the step before it; a '''wide transformation''' needs data from many input partitions and therefore causes a [[shuffle]] and a new stage.<ref name="dag">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala |title=DAGScheduler.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="rddguide">{{Cite web |url=https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html |title=RDD Programming Guide (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The distinction decides how Spark splits a job into stages. Narrow steps are cheap and are pipelined together; wide steps write shuffle files to disk and send them over the network, which makes them the main cost in most jobs.
+
+== How do narrow and wide transformations differ? ==
+Spark's scheduler states the rule directly. RDD operations with narrow dependencies, like <code>map()</code> and <code>filter()</code>, are pipelined into one set of tasks in each stage, while operations with shuffle dependencies need two stages: one to write a set of map output files and another to read them after a barrier.<ref name="dag" />
+
+A wide transformation exists because a task works on one partition at a time. For <code>reduceByKey</code>, the values of one key are usually spread over many partitions and machines, so Spark must read from all partitions and bring each key's values together. This all-to-all step is the shuffle; it involves disk I/O, data serialization and network I/O.<ref name="rddguide" />
+
+{| class="wikitable"
+! !! Narrow transformation !! Wide transformation
+|-
+! Input partitions per output partition
+| One
+| Many
+|-
+! Data movement
+| None; the task reads its own partition
+| A shuffle across executors
+|-
+! Effect on stages
+| Pipelined into the current stage
+| Ends a stage and starts a new one<ref name="dag" />
+|-
+! In a DataFrame physical plan
+| No <code>Exchange</code> node
+| An <code>Exchange</code> node (or a <code>BroadcastExchange</code> for a [[broadcast join]])
+|-
+! Number of output partitions
+| Same as the input (or fewer, for <code>coalesce</code>)
+| For DataFrame and SQL, <code>spark.sql.shuffle.partitions</code> (default 200) unless set explicitly or changed by [[Adaptive Query Execution]]<ref name="perf">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html |title=Performance Tuning (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|}
+
+== Which operators shuffle? ==
+The Spark documentation lists repartition operations (such as <code>repartition</code> and <code>coalesce</code>), most <code>ByKey</code> operations except counting (such as <code>groupByKey</code> and <code>reduceByKey</code>) and join operations (such as <code>cogroup</code> and <code>join</code>) as operations that can cause a shuffle.<ref name="rddguide" /> "Can" matters: in the DataFrame plans below, <code>coalesce</code> to fewer partitions merges partitions without an <code>Exchange</code>, and a join does not shuffle again an input that is already partitioned by its keys.
+
+The following table shows what Spark 4.3.0 actually planned for common DataFrame operations. Each row is the physical plan of the operation on a 100-row DataFrame in PySpark 4.3.0, with [[Adaptive Query Execution]] and automatic broadcast joins turned off so that the base plan is visible.
+
+{| class="wikitable"
+! DataFrame operation !! Narrow or wide !! <code>Exchange</code> in the physical plan
+|-
+| <code>filter</code>, <code>where</code> || Narrow || None
+|-
+| <code>select</code>, <code>withColumn</code> || Narrow || None
+|-
+| <code>explode</code> || Narrow || None
+|-
+| <code>union</code> || Narrow || None
+|-
+| <code>sample</code> || Narrow || None
+|-
+| <code>coalesce(n)</code> || Narrow || None
+|-
+| <code>sortWithinPartitions</code> || Narrow || None
+|-
+| <code>limit(n)</code> alone || Narrow || None
+|-
+| <code>limit(n)</code> followed by <code>groupBy</code> || Wide || <code>Exchange SinglePartition</code>
+|-
+| <code>groupBy(...).agg(...)</code>, <code>count</code> per key || Wide || <code>Exchange hashpartitioning(key, 200)</code>
+|-
+| <code>distinct</code>, <code>dropDuplicates</code> || Wide || <code>Exchange hashpartitioning(...)</code>
+|-
+| <code>orderBy</code>, <code>sort</code> || Wide || <code>Exchange rangepartitioning(... ASC NULLS FIRST, 200)</code>
+|-
+| <code>repartition(4)</code> || Wide || <code>Exchange RoundRobinPartitioning(4)</code>
+|-
+| <code>repartition("col")</code> || Wide || <code>Exchange hashpartitioning(col, 200), REPARTITION_BY_COL</code>
+|-
+| <code>join</code> (sort-merge) || Wide || One <code>Exchange hashpartitioning</code> per side
+|-
+| Window with <code>partitionBy</code> || Wide || <code>Exchange hashpartitioning(partition key, 200)</code>
+|-
+| <code>intersect</code> || Wide || <code>Exchange hashpartitioning</code> on all columns
+|}
+
+A [[broadcast join]] replaces the two shuffles of a sort-merge join with a <code>BroadcastExchange</code> of the small side. Spark plans one automatically when a side's estimated size is below <code>spark.sql.autoBroadcastJoinThreshold</code> (default 10 MB).<ref name="perf" />
+
+== Spark avoids shuffles it does not need ==
+Spark adds an <code>Exchange</code> only when an operator's input is not already distributed the way the operator requires. The planner rule that does this is <code>EnsureRequirements</code>, which is why shuffles it adds are labeled <code>ENSURE_REQUIREMENTS</code> in the plan.<ref name="ensure">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala |title=EnsureRequirements.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> In the PySpark 4.3.0 plan below, a <code>groupBy("g")</code> is followed by a join on the same key. The aggregate's output is already hash-partitioned by <code>g</code>, so the join reuses it and only the other side is shuffled:
+
+<syntaxhighlight lang="text">
+*(5) SortMergeJoin [g#5L], [g#7L], Inner
+:- *(2) Sort [g#5L ASC NULLS FIRST], false, 0
+:  +- *(2) HashAggregate(keys=[g#5L], functions=[count(1)])
+:     +- Exchange hashpartitioning(g#5L, 200), ENSURE_REQUIREMENTS
+:        +- *(1) HashAggregate(keys=[g#5L], functions=[partial_count(1)])
+:           ...
++- *(4) Sort [g#7L ASC NULLS FIRST], false, 0
+   +- Exchange hashpartitioning(g#7L, 200), ENSURE_REQUIREMENTS
+      ...
+</syntaxhighlight>
+
+Tables stored with a matching layout can avoid the shuffle entirely. Storage-partitioned join uses the partitioning reported by a compatible V2 data source to skip the shuffle phase of a join (<code>spark.sql.sources.v2.bucketing.enabled</code>, default true, since 3.3.0).<ref name="perf" /> [[Apache Iceberg]] supports it through <code>spark.sql.iceberg.planning.preserve-data-grouping</code> (default false), which groups scan tasks for the same partition into the same read split.<ref name="icecfg">{{Cite web |url=https://iceberg.apache.org/docs/latest/spark-configuration/ |title=Spark Configuration (Apache Iceberg 1.12.0 documentation) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== How to reduce the cost of wide transformations ==
+* Filter and select columns before a wide step, so that less data is shuffled. The [[Catalyst optimizer]] pushes many filters down automatically (see [[Predicate pushdown]]).
+* Use a [[broadcast join]] when one side is small.
+* Prefer aggregations that combine on the map side. <code>reduceByKey</code> and <code>aggregateByKey</code> build in-memory structures on the map side; in the DataFrame API, the <code>partial_count</code> and <code>partial_sum</code> steps in the plan show the same map-side combine.<ref name="rddguide" />
+* Let [[Adaptive Query Execution]] coalesce small shuffle partitions and split skewed ones.<ref name="perf" />
+
+== See also ==
+* [[Shuffle]]
+* [[Job, stage and task]]
+* [[Directed acyclic graph (Spark)]]
+* [[Partition]]
+* [[Broadcast join]]
+* [[Sort-merge join]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
