@@ -1,0 +1,78 @@
+{{Infobox software
+| name                = Apache Celeborn
+| developer           = [[Apache Software Foundation]] (originally Alibaba)
+| latest_release      = 0.7.0
+| latest_release_date = 2026-08-16
+| written_in          = Java, Scala
+| type                = [[Remote shuffle service]]
+| license             = Apache License 2.0
+| website             = [https://celeborn.apache.org celeborn.apache.org]
+| repo                = [https://github.com/apache/celeborn github.com/apache/celeborn]
+| related             = [[Apache Spark]], [[Apache Flink]], [[Apache Uniffle]], [[Shuffle]]
+}}
+{{Verified|2026-11-23|the v0.7.0 tag of apache/celeborn (README.md, docs/README.md, docs/deploy.md, docs/deploy_on_k8s.md, docs/configuration/client.md, docs/decommissioning.md), the Celeborn download page, the Celeborn incubation status page and proposal, and the v4.3.0 tag of apache/spark}}
+
+'''Apache Celeborn''' is an open source [[remote shuffle service]]: a cluster of master and worker servers that stores and serves the intermediate [[shuffle]] data of [[Apache Spark]], [[Apache Flink]] and Hadoop MapReduce jobs, so that the data does not live on the compute nodes' local disks. The project describes itself as an intermediate data service whose current focus is shuffle data.<ref name="readme">{{Cite web |url=https://github.com/apache/celeborn/blob/v0.7.0/README.md |title=Apache Celeborn README (v0.7.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Celeborn is a top-level project of the Apache Software Foundation.
+
+== History ==
+Celeborn was started at Alibaba in 2020 under the name "RemoteShuffleService" and open sourced in 2021.<ref name="proposal">{{Cite web |url=https://cwiki.apache.org/confluence/display/INCUBATOR/CelebornProposal |title=Celeborn Proposal |publisher=Apache Incubator |access-date=2026-11-23}}</ref> It entered the Apache Incubator on 2022-10-18, made its first Apache release (0.2.0-incubating) on 2023-03-01, and graduated to a top-level project on 2024-03-21.<ref name="incubator">{{Cite web |url=https://incubator.apache.org/projects/celeborn.html |title=Celeborn Project Incubation Status |publisher=Apache Incubator |access-date=2026-11-23}}</ref>
+
+The latest release is 0.7.0, published on 2026-08-16.<ref name="download">{{Cite web |url=https://celeborn.apache.org/download/ |title=Download |publisher=Apache Celeborn |access-date=2026-11-23}}</ref> In 0.3.0 the Spark shuffle manager class was renamed from <code>org.apache.spark.shuffle.celeborn.RssShuffleManager</code> to <code>org.apache.spark.shuffle.celeborn.SparkShuffleManager</code>.<ref name="readme" />
+
+== Architecture ==
+A Celeborn cluster has three components:<ref name="readme" />
+* '''Master''' manages resources and keeps shared state consistent across master nodes with the Raft protocol.
+* '''Worker''' handles read and write requests and merges the data for each reducer.
+* '''Client''', including the '''LifecycleManager''', which keeps the metadata of each shuffle and runs inside the Spark driver.
+
+Celeborn balances load with '''slots''', a logical count of how many partitions a worker can hold. A worker's slot count is its total usable disk size divided by the average shuffle file size, and the master spreads partitions across workers by tracking slot usage.<ref name="readme" />
+
+== How does a shuffle work with Celeborn? ==
+In a Celeborn shuffle, map tasks push their data to workers instead of writing it to local disk. The README describes the steps: mappers register the shuffle with the LifecycleManager, which requests slots from the master; workers reserve the slots and create files; mappers push data to the assigned workers, which merge it, replicate it to a peer and flush it to disk; once all mappers finish, the workers commit the files, and reducers ask for file locations and read the merged data.<ref name="readme" />
+
+Server-side replication is controlled by <code>celeborn.client.push.replicate.enabled</code> (default false). The deployment guide recommends turning it on, except when there is only one worker or when HDFS is the storage.<ref name="readme" /><ref name="clientconf">{{Cite web |url=https://github.com/apache/celeborn/blob/v0.7.0/docs/configuration/client.md |title=Client configuration (v0.7.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Which engines does Celeborn support? ==
+The 0.7.0 release supports:<ref name="readme" /><ref name="quickstart">{{Cite web |url=https://github.com/apache/celeborn/blob/v0.7.0/docs/README.md |title=Celeborn quick start (v0.7.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+* '''[[Apache Spark]]''' 3.0 through 4.2. Spark 4.x clients need Java 17 and Scala 2.13.
+* '''[[Apache Flink]]''' 1.18 through 2.3, for batch jobs only. Flink loads Celeborn through its <code>shuffle-service-factory.class</code> setting.
+* '''Hadoop MapReduce''' 3.
+* '''Apache Tez''', with a client the README marks as experimental.
+
+== How do you use Celeborn with Apache Spark? ==
+A Spark application uses Celeborn by putting the Celeborn client jar on the classpath and replacing the shuffle manager. The deployment guide's settings include:<ref name="readme" />
+
+<syntaxhighlight lang="properties">
+spark.shuffle.manager               org.apache.spark.shuffle.celeborn.SparkShuffleManager
+spark.serializer                    org.apache.spark.serializer.KryoSerializer
+spark.celeborn.master.endpoints     clb-1:9097,clb-2:9097,clb-3:9097
+spark.shuffle.service.enabled       false
+# Dynamic allocation without the external shuffle service (Spark 3.5.0 or later)
+spark.shuffle.sort.io.plugin.class  org.apache.spark.shuffle.celeborn.CelebornShuffleDataIO
+spark.dynamicAllocation.shuffleTracking.enabled false
+</syntaxhighlight>
+
+Spark selects the shuffle implementation with <code>spark.shuffle.manager</code> and the shuffle storage implementation with <code>spark.shuffle.sort.io.plugin.class</code>; Celeborn plugs into both.<ref name="sparkconf">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/package.scala |title=config/package.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> A Kryo serializer is required because the Java serializer does not support relocation of serialized objects. The guide also recommends keeping [[Adaptive query execution|AQE]] and skew-join handling on, and setting <code>spark.sql.adaptive.localShuffleReader.enabled</code> to false.<ref name="readme" />
+
+== How is Celeborn deployed? ==
+Celeborn runs as its own cluster, separate from the compute engine. On hosts, operators start masters and workers with <code>sbin/start-master.sh</code> and <code>sbin/start-worker.sh</code>; for high availability, several masters form a Raft group.<ref name="deploy">{{Cite web |url=https://github.com/apache/celeborn/blob/v0.7.0/docs/deploy.md |title=Deploy Celeborn (v0.7.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> On [[Kubernetes]], the project provides a Helm chart.<ref name="k8s">{{Cite web |url=https://github.com/apache/celeborn/blob/v0.7.0/docs/deploy_on_k8s.md |title=Deploy Celeborn on Kubernetes (v0.7.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+Workers store shuffle data on local disks or remote storage. <code>celeborn.storage.availableTypes</code> accepts <code>MEMORY</code>, <code>HDD</code>, <code>SSD</code>, <code>HDFS</code>, <code>S3</code> and <code>OSS</code>, with <code>HDD</code> as the default.<ref name="clientconf" /> Workers can be decommissioned through a REST API, which lets an operator drain a worker before removing it.<ref>{{Cite web |url=https://github.com/apache/celeborn/blob/v0.7.0/docs/decommissioning.md |title=Decommissioning (v0.7.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Celeborn compared with Apache Uniffle ==
+{{Main|Remote shuffle service}}
+[[Apache Uniffle]] is the other remote shuffle service at the ASF. Both push map output to dedicated servers and plug into Spark through <code>spark.shuffle.manager</code>. Celeborn's 0.7.0 release covers Spark up to 4.2 and Flink batch jobs, while Uniffle 0.10.0 lists Spark 2.3 to 3.5, MapReduce and Tez.<ref name="readme" /><ref>{{Cite web |url=https://github.com/apache/uniffle/blob/v0.10.0/README.md |title=Apache Uniffle README (v0.10.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The [[Remote shuffle service]] article has a full comparison table.
+
+== See also ==
+* [[Remote shuffle service]]
+* [[Apache Uniffle]]
+* [[Shuffle]]
+* [[Executor]]
+* [[Apache Spark]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Apache Spark]]

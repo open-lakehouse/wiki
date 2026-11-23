@@ -1,0 +1,78 @@
+{{Infobox concept
+| name            = Spark History Server
+| also_known_as   = History server, port 18080
+| field           = Monitoring and debugging
+| key_parts       = Event log directory, FsHistoryProvider, local KV store, cleaner, REST API at /api/v1
+| implementations = [[Apache Spark]]
+| related         = [[Spark UI]], [[Spark event log]], [[Spark listener]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/monitoring.md, config/History.scala, config/package.scala, EventLoggingListener.scala, docs/core-migration-guide.md)}}
+
+The '''Spark History Server''' is a long-running [[Apache Spark]] service that reads the [[Spark event log|event logs]] of applications and rebuilds their [[Spark UI]], so that jobs, stages, SQL queries and executors can be inspected after an application has finished. It is started with <code>./sbin/start-history-server.sh</code> and serves a web interface at <code>http://<server-url>:18080</code> by default, listing completed and incomplete applications.<ref name="monitoring">{{Cite web |url=https://spark.apache.org/docs/4.3.0/monitoring.html |title=Monitoring and Instrumentation (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The live Spark UI on port 4040 disappears when the driver exits; the History Server is how finished applications are debugged.
+
+== How does the Spark History Server work? ==
+The History Server and the applications share a directory. Each application writes its event log there, and the server reads it:<ref name="monitoring" />
+
+<syntaxhighlight lang="properties">
+# On the applications
+spark.eventLog.enabled   true
+spark.eventLog.dir       hdfs://namenode/shared/spark-logs
+
+# On the History Server
+spark.history.fs.logDirectory  hdfs://namenode/shared/spark-logs
+</syntaxhighlight>
+
+Event logging is off by default (<code>spark.eventLog.enabled</code>, default false), and both <code>spark.eventLog.dir</code> and <code>spark.history.fs.logDirectory</code> default to <code>/tmp/spark-events</code>.<ref name="coreconf">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/package.scala |title=config/package.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="history">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/History.scala |title=config/History.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="ell">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/EventLoggingListener.scala |title=EventLoggingListener.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> <code>spark.history.fs.logDirectory</code> accepts a comma-separated list of directories, so one server can watch several locations.<ref name="history" />
+
+The default provider, <code>org.apache.spark.deploy.history.FsHistoryProvider</code> (<code>spark.history.provider</code>), scans the directory every <code>spark.history.fs.update.interval</code> (default 10s) for new or changed logs.<ref name="history" /> When a user opens an application, the server replays its event log through the same status listeners that build the live UI, and caches the result. <code>spark.history.retainedApplications</code> (default 50) sets how many applications' UI data stay in the cache; others are loaded from disk again when opened.<ref name="history" />
+
+== Reading finished applications ==
+The History Server shows the same tabs as the live [[Spark UI]]: Jobs, Stages, Storage, Environment, Executors and SQL. The same data is available from the REST API, at <code>http://<server-url>:18080/api/v1</code>, which is useful for scripts that compare runs.<ref name="monitoring" />
+
+The Spark documentation lists several behaviours that surprise new users:<ref name="monitoring" />
+* An application with several attempts shows its failed attempts, as well as the ongoing or final successful attempt.
+* Incomplete (running) applications are refreshed only at each update interval. The documentation recommends viewing a running application in its own live UI.
+* An application that exits without registering as complete, for example after a crash, stays listed as incomplete. Stopping the session explicitly (<code>spark.stop()</code>) marks it complete.
+
+== Retention: how long are event logs kept? ==
+The History Server does not delete event logs unless its cleaner is turned on. The cleaner settings at Spark 4.3.0 are:<ref name="history" /><ref name="monitoring" />
+
+{| class="wikitable"
+! Setting !! Default !! Meaning
+|-
+| <code>spark.history.fs.cleaner.enabled</code> || false || Turns on periodic deletion of event logs.
+|-
+| <code>spark.history.fs.cleaner.interval</code> || 1d || How often the cleaner runs.
+|-
+| <code>spark.history.fs.cleaner.maxAge</code> || 7d || Logs older than this are deleted.
+|-
+| <code>spark.history.fs.cleaner.maxNum</code> || Int.MaxValue || If there are more logs than this, the oldest completed attempts are deleted.
+|}
+
+A log is deleted if either condition holds. When several log directories are configured, one cleaner cycle covers all of them.<ref name="monitoring" />
+
+For long-running applications, the History Server can also compact rolled event logs. Setting <code>spark.history.fs.eventLog.rolling.maxFilesToRetain</code> (default: all files kept) makes the server rewrite older rolled files into one compact file, dropping events for finished jobs, terminated executors and finished SQL executions. The documentation calls compaction lossy, notes that it may not run if little space would be saved, and asks users to use it with caution.<ref name="monitoring" /> See [[Spark event log]] for rolling.
+
+== Running a History Server at scale ==
+Replaying a large event log takes time and memory. Several settings help:<ref name="history" /><ref name="monitoring" />
+* <code>spark.history.store.path</code> (no default) stores application data on local disk instead of in memory, and reuses it after a restart. <code>spark.history.store.maxDiskUsage</code> (default 10g) caps that disk.
+* <code>spark.history.store.hybridStore.enabled</code> (default false, since 3.1.0) first parses logs into memory and then moves the result to disk, limited by <code>spark.history.store.hybridStore.maxMemoryUsage</code> (default 2g).
+* <code>spark.history.fs.numReplayThreads</code> sets how many threads replay logs; its default is a quarter of the available cores.
+* <code>SPARK_DAEMON_MEMORY</code> sets the server's memory (default 1g).
+
+Access control uses <code>spark.history.ui.acls.enable</code> and the admin ACL settings, and Kerberos is supported with <code>spark.history.kerberos.enabled</code>.<ref name="history" />
+
+== See also ==
+* [[Spark UI]]
+* [[Spark event log]]
+* [[Spark listener]]
+* [[Apache Spark]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

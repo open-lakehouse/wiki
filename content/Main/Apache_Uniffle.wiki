@@ -1,0 +1,99 @@
+{{Infobox software
+| name                = Apache Uniffle
+| developer           = [[Apache Software Foundation]] (originally Tencent)
+| latest_release      = 0.10.0
+| latest_release_date = 2025-09-25
+| written_in          = Java (server and clients), Go (Kubernetes operator)
+| type                = [[Remote shuffle service]]
+| license             = Apache License 2.0
+| website             = [https://uniffle.apache.org uniffle.apache.org]
+| repo                = [https://github.com/apache/uniffle github.com/apache/uniffle]
+| related             = [[Apache Spark]], [[Apache Celeborn]], [[Shuffle]]
+}}
+{{Verified|2026-11-23|the v0.10.0 tag of apache/uniffle (README.md, pom.xml, docs/server_guide.md, docs/operator/README.md, patch/spark), the Uniffle download page, the Uniffle incubation status page and proposal, and the v0.7.0 tag of apache/celeborn}}
+
+'''Apache Uniffle''' is an open source [[remote shuffle service]] for distributed computing engines: a cluster of coordinators and shuffle servers that receives the [[shuffle]] data of [[Apache Spark]], Hadoop MapReduce and Apache Tez jobs, stores it in memory, on local disk or in remote storage such as HDFS, and serves it to the tasks that read it.<ref name="readme">{{Cite web |url=https://github.com/apache/uniffle/blob/v0.10.0/README.md |title=Apache Uniffle README (v0.10.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The project describes the change as moving shuffle from a "local file pull-like style" to a "remote block push-like style". Uniffle is a top-level project of the Apache Software Foundation.
+
+== History ==
+Uniffle was started at Tencent in 2020 under the name "Firestorm" and open sourced on GitHub in 2021.<ref name="proposal">{{Cite web |url=https://cwiki.apache.org/confluence/display/INCUBATOR/UniffleProposal |title=Uniffle Proposal |publisher=Apache Incubator |access-date=2026-11-23}}</ref> It entered the Apache Incubator on 2022-06-06, released 0.6.0 as its first incubating release in October 2022, and graduated to a top-level project on 2025-02-19.<ref name="incubator">{{Cite web |url=https://incubator.apache.org/projects/uniffle.html |title=Uniffle Project Incubation Status |publisher=Apache Incubator |access-date=2026-11-23}}</ref>
+
+The latest release is 0.10.0, published on 2025-09-25.<ref name="download">{{Cite web |url=https://uniffle.apache.org/download |title=Download |publisher=Apache Uniffle |access-date=2026-11-23}}</ref>
+
+== Architecture ==
+A Uniffle cluster has three parts:<ref name="readme" />
+* A '''coordinator''' cluster, which collects the status of shuffle servers and assigns them to jobs.
+* A '''shuffle server''' cluster, which receives shuffle data, merges it and writes it to storage.
+* Optional '''remote storage''', such as HDFS.
+
+Shuffle servers can store data as memory plus local files, memory plus remote storage, or memory plus local files plus remote storage. The server setting <code>rss.storage.type</code> takes the values <code>MEMORY_LOCALFILE</code>, <code>MEMORY_HDFS</code> and <code>MEMORY_LOCALFILE_HDFS</code>, and the README recommends the last one for production.<ref name="readme" /><ref name="server">{{Cite web |url=https://github.com/apache/uniffle/blob/v0.10.0/docs/server_guide.md |title=Uniffle Shuffle Server Guide (v0.10.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+Stored shuffle data uses two files per partition: a data file that holds all the blocks for the partition, and an index file with metadata for each block.<ref name="readme" />
+
+== How does a shuffle work with Uniffle? ==
+With Uniffle, the Spark driver asks a coordinator which shuffle servers to use. Each map task buffers its records, requests memory from a shuffle server, and sends the data; the server caches it in memory and flushes it to storage. After writing, the task reports all its block IDs to the shuffle server so that readers can check that they received every block, and it records its task attempt ID in the map status so that speculative execution works. Reduce tasks then read from shuffle servers, remote storage or both, depending on the storage type.<ref name="readme" />
+
+== Which engines does Uniffle support? ==
+The 0.10.0 README lists:<ref name="readme" />
+* '''[[Apache Spark]]''' 2.3, 2.4 and 3.0 through 3.5. The release's Maven build profiles go up to Spark 3.5.<ref name="pom">{{Cite web |url=https://github.com/apache/uniffle/blob/v0.10.0/pom.xml |title=pom.xml (Uniffle v0.10.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+* '''Hadoop MapReduce''', built against Hadoop 2.8.5 and 3.2.1.
+* '''Apache Tez'''.
+
+== How do you use Uniffle with Apache Spark? ==
+A Spark application uses Uniffle by adding the client jar and replacing the shuffle manager:<ref name="readme" />
+
+<syntaxhighlight lang="properties">
+spark.serializer             org.apache.spark.serializer.KryoSerializer
+spark.shuffle.manager        org.apache.spark.shuffle.RssShuffleManager
+spark.rss.coordinator.quorum <coordinatorIp1>:19999,<coordinatorIp2>:19999
+</syntaxhighlight>
+
+Dynamic allocation needs extra setup. For Spark 3.5 and later, setting <code>spark.shuffle.sort.io.plugin.class=org.apache.spark.shuffle.RssShuffleDataIo</code> lets Spark release executors without the external shuffle service. For older versions, Uniffle ships patches for Spark 2.3.4, 2.4.6, 3.0.1, 3.1.2, 3.2.1, 3.3.1 and 3.4.1 that must be applied before rebuilding Spark.<ref name="readme" /> The <code>spark.shuffle.sort.io.plugin.class</code> hook is Spark's shuffle storage API, available since Spark 3.0.0.<ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/package.scala |title=config/package.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== How is Uniffle deployed? ==
+Uniffle is deployed as its own cluster, separate from the compute engine. Coordinators and shuffle servers are configured through <code>conf/rss-env.sh</code>, <code>coordinator.conf</code> and <code>server.conf</code>, and a coordinator can hand default client settings to jobs through a dynamic client configuration file.<ref name="readme" /> On [[Kubernetes]], the Uniffle operator manages Uniffle clusters; its API is in beta (<code>v1alpha1</code>) at 0.10.0.<ref name="operator">{{Cite web |url=https://github.com/apache/uniffle/blob/v0.10.0/docs/operator/README.md |title=Uniffle Operator (v0.10.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The project also ships a web dashboard.<ref>{{Cite web |url=https://github.com/apache/uniffle/blob/v0.10.0/docs/dashboard_guide.md |title=Dashboard Guide (v0.10.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Uniffle compared with Apache Celeborn ==
+{{Main|Remote shuffle service}}
+[[Apache Celeborn]] is the other remote shuffle service at the ASF. The two share the same basic design: map output is pushed to dedicated servers, and the engine connects through <code>spark.shuffle.manager</code>. The table shows where they differ in their latest releases.
+
+{| class="wikitable"
+! !! Apache Celeborn 0.7.0 !! Apache Uniffle 0.10.0
+|-
+! Control plane
+| Masters, with state replicated through Raft<ref name="celebornreadme">{{Cite web |url=https://github.com/apache/celeborn/blob/v0.7.0/README.md |title=Apache Celeborn README (v0.7.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+| Coordinator cluster<ref name="readme" />
+|-
+! Spark versions
+| 3.0 to 4.2<ref name="celebornreadme" />
+| 2.3 to 3.5<ref name="readme" />
+|-
+! Other engines
+| Flink 1.18 to 2.3 (batch), MapReduce 3, Tez (experimental)<ref name="celebornreadme" />
+| MapReduce, Tez<ref name="readme" />
+|-
+! Kubernetes
+| Helm chart<ref>{{Cite web |url=https://github.com/apache/celeborn/blob/v0.7.0/docs/deploy_on_k8s.md |title=Deploy Celeborn on Kubernetes (v0.7.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+| Operator (beta)<ref name="operator" />
+|-
+! Origin
+| Alibaba, 2020<ref>{{Cite web |url=https://cwiki.apache.org/confluence/display/INCUBATOR/CelebornProposal |title=Celeborn Proposal |publisher=Apache Incubator |access-date=2026-11-23}}</ref>
+| Tencent, 2020<ref name="proposal" />
+|-
+! Top-level project since
+| 2024-03-21<ref>{{Cite web |url=https://incubator.apache.org/projects/celeborn.html |title=Celeborn Project Incubation Status |publisher=Apache Incubator |access-date=2026-11-23}}</ref>
+| 2025-02-19<ref name="incubator" />
+|}
+
+== See also ==
+* [[Remote shuffle service]]
+* [[Apache Celeborn]]
+* [[Shuffle]]
+* [[Executor]]
+* [[Apache Spark]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Apache Spark]]
