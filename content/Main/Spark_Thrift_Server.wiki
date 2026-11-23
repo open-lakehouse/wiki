@@ -1,0 +1,102 @@
+{{Infobox software
+| name                = Spark Thrift Server
+| developer           = [[Apache Software Foundation]] ([[Apache Spark]] project)
+| initial_release     = Spark 1.1.0 (as the Spark SQL JDBC/ODBC server)
+| latest_release      = Spark 4.3.0
+| latest_release_date = 2026-10-30
+| written_in          = Scala, Java
+| type                = JDBC/ODBC server for Spark SQL (HiveServer2 protocol)
+| license             = Apache License 2.0
+| website             = [https://spark.apache.org/docs/4.3.0/sql-distributed-sql-engine.html Distributed SQL Engine]
+| repo                = [https://github.com/apache/spark/tree/v4.3.0/sql/hive-thriftserver github.com/apache/spark (sql/hive-thriftserver)]
+| related             = [[Spark Connect]], [[Apache Hive]], [[Hive Metastore]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/sql-distributed-sql-engine.md, docs/sql-migration-guide.md, sbin/start-thriftserver.sh, SQLConf.scala, sql/connect/client/jdbc), the Spark 1.1.0, 4.1.0 and 4.3.0 release notes, SPARK-53484 and the Databricks Connect and Databricks JDBC Driver documentation}}
+
+The '''Spark Thrift Server''' is the JDBC/ODBC server of [[Apache Spark]] SQL: a long-running Spark application that implements the HiveServer2 Thrift protocol, so that BI tools, SQL clients and the <code>beeline</code> shell can run SQL on Spark over standard JDBC or ODBC connections without writing Spark code.<ref name="dse">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-distributed-sql-engine.html |title=Distributed SQL Engine (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Each client connection gets its own session on a shared Spark application.<ref name="sqlmig">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-migration-guide.html |title=Migration Guide: SQL, Datasets and DataFrame (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Since Spark 4.1, [[Spark Connect]] also offers a JDBC driver, which gives JDBC clients a second way to reach Spark.<ref name="r410">{{Cite web |url=https://spark.apache.org/releases/spark-release-4.1.0.html |title=Spark Release 4.1.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Is the Spark Thrift Server deprecated? ==
+No. The Spark Thrift Server is not deprecated in Spark 4.3.0. It is documented in the Spark 4.3.0 SQL guide, and the Spark 4.3.0 release notes include changes to it, such as making its JDBC metadata operations aware of DataSource V2 catalogs (SPARK-57518, opt-in with <code>spark.sql.thriftServer.catalogMetadata.enabled</code>) and disallowing JVM system properties in its sessions (SPARK-57441).<ref name="dse" /><ref name="r430">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-3-0.html |title=Spark Release 4.3.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== History ==
+Spark 1.1.0 introduced a JDBC/ODBC server for Spark SQL that let many applications connect to Spark SQL and share cached tables.<ref>{{Cite web |url=https://spark.apache.org/releases/spark-release-1-1-0.html |title=Spark Release 1.1.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark 1.6 made the server multi-session by default.<ref name="sqlmig" />
+
+== How does the Spark Thrift Server work? ==
+The Spark Thrift Server corresponds to HiveServer2 in [[Apache Hive]], and clients connect to it with Hive JDBC URLs of the form <code>jdbc:hive2://host:port</code>.<ref name="dse" /> The server is a Spark application: <code>sbin/start-thriftserver.sh</code> submits the class <code>org.apache.spark.sql.hive.thriftserver.HiveThriftServer2</code> with the application name "Thrift JDBC/ODBC Server", and it accepts every [[Spark-submit|spark-submit]] option plus <code>--hiveconf</code> for Hive properties.<ref name="dse" /><ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sbin/start-thriftserver.sh |title=sbin/start-thriftserver.sh (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Queries therefore run on the server's own executors, on whatever cluster manager it was started on.
+
+By default the server listens on <code>localhost:10000</code>. The port and host can be changed with the environment variables <code>HIVE_SERVER2_THRIFT_PORT</code> and <code>HIVE_SERVER2_THRIFT_BIND_HOST</code> or the properties <code>hive.server2.thrift.port</code> and <code>hive.server2.thrift.bind.host</code>.<ref name="dse" /> Hive configuration comes from <code>hive-site.xml</code>, <code>core-site.xml</code> and <code>hdfs-site.xml</code> in Spark's <code>conf/</code> directory.<ref name="dse" />
+
+<syntaxhighlight lang="bash">
+# Start the server on YARN, then connect with beeline
+./sbin/start-thriftserver.sh \
+  --master yarn \
+  --conf spark.sql.shuffle.partitions=64 \
+  --hiveconf hive.server2.thrift.port=10000
+
+./bin/beeline -u jdbc:hive2://localhost:10000
+</syntaxhighlight>
+
+<syntaxhighlight lang="sql">
+-- Inside beeline: plain Spark SQL
+SHOW TABLES;
+SET spark.sql.shuffle.partitions=200;   -- affects this session only
+SELECT count(*) FROM sales WHERE region = 'EMEA';
+</syntaxhighlight>
+
+The server can also carry Thrift RPC over HTTP. Setting <code>hive.server2.transport.mode=http</code> enables it, by default on port 10001 (<code>hive.server2.thrift.http.port</code>) at endpoint <code>cliservice</code> (<code>hive.server2.http.endpoint</code>); clients add <code>transportMode=http;httpPath=cliservice</code> to the JDBC URL.<ref name="dse" /> <code>sbin/stop-thriftserver.sh</code> stops the server.<ref name="dse" />
+
+== How do sessions work? ==
+Since Spark 1.6 the Spark Thrift Server runs in multi-session mode: each JDBC/ODBC connection has its own copy of the SQL configuration and its own temporary function registry, while cached tables are shared by all connections. Setting <code>spark.sql.hive.thriftServer.singleSession=true</code> restores the older single-session mode.<ref name="sqlmig" /> Because all sessions share one Spark application, they share its executors and its Spark core configuration; a <code>SET</code> in one session changes only runtime SQL configurations for that session (see [[Spark configuration precedence]]).
+
+Several behaviors changed in recent releases:<ref name="sqlmig" />
+* Since Spark 3.5, cancelling a running statement interrupts its tasks; <code>spark.sql.thriftServer.interruptOnCancel=false</code> restores the old behavior.
+* Since Spark 4.1, <code>GetColumns</code> returns a 1-based <code>ORDINAL_POSITION</code> instead of the previous 0-based value.
+* Since Spark 4.3, sessions cannot set JVM system properties through the <code>set:system:</code> configuration overlay, for example in a JDBC connection string; <code>spark.sql.legacy.hive.thriftServer.allowSettingSystemProperties=true</code> restores the old behavior.
+
+== Spark Thrift Server vs Spark Connect ==
+[[Spark Connect]] is a gRPC protocol through which a thin client sends unresolved DataFrame plans to a Spark server.<ref name="connect">{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-connect-overview.html |title=Spark Connect Overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark 4.1.0 added a JDBC driver for Spark Connect (SPARK-53484), and Spark 4.3.0 extended it, for example with support for <code>ARRAY</code>, <code>MAP</code> and <code>STRUCT</code> results (SPARK-57380).<ref name="r410" /><ref name="r430" /><ref>{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-53484 |title=SPARK-53484: SPIP: JDBC Driver for Spark Connect |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref> The driver accepts URLs that start with <code>jdbc:sc://</code>.<ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/connect/client/jdbc/src/main/scala/org/apache/spark/sql/connect/client/jdbc/NonRegisteringSparkConnectDriver.scala |title=NonRegisteringSparkConnectDriver.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+{| class="wikitable"
+! !! Spark Connect !! Spark Thrift Server
+|-
+! Protocol
+| gRPC with Protocol Buffers; results as Apache Arrow batches || HiveServer2 Thrift (binary or HTTP)
+|-
+! Clients
+| PySpark, Scala and other Spark Connect clients (DataFrame API and SQL); JDBC driver since Spark 4.1.0 || Any HiveServer2-compatible JDBC/ODBC client, such as <code>beeline</code>
+|-
+! JDBC URL
+| <code>jdbc:sc://host:port</code> || <code>jdbc:hive2://host:port</code>
+|-
+! Default port
+| 15002 || 10000 (binary), 10001 (HTTP)
+|-
+! Start script
+| <code>sbin/start-connect-server.sh</code> || <code>sbin/start-thriftserver.sh</code>
+|-
+! Session isolation
+| One session per client; no access to static configuration or the <code>SparkContext</code> || One session per connection with its own SQL configuration and temporary functions; shared cache
+|}
+Sources: the Spark 4.3.0 Spark Connect and distributed SQL engine guides, the standalone guide, the SQL migration guide and the Spark Connect JDBC driver source.<ref name="connect" /><ref name="dse" /><ref name="sqlmig" /><ref>{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-standalone.html |title=Spark Standalone Mode (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+The two servers address different clients: the Thrift Server serves tools built for HiveServer2, while Spark Connect also serves DataFrame programs written against the Spark client libraries. On Databricks, Databricks Connect is an extension of Spark Connect for Databricks Runtime 13.3 LTS and above.<ref>{{Cite web |url=https://docs.databricks.com/aws/en/dev-tools/databricks-connect/ |title=What is Databricks Connect? |publisher=Databricks |access-date=2026-11-23}}</ref> For SQL tools, Databricks publishes the Databricks JDBC Driver under the Apache 2.0 license; it can run queries either through the Statement Execution API or over Thrift.<ref>{{Cite web |url=https://docs.databricks.com/aws/en/integrations/jdbc-oss/ |title=Databricks JDBC Driver |publisher=Databricks |access-date=2026-11-23}}</ref>
+
+Outside the Spark project, Apache Kyuubi describes itself as a multi-tenant Thrift JDBC/ODBC server and a distributed, multi-tenant gateway that provides serverless SQL on lakehouses.<ref>{{Cite web |url=https://kyuubi.apache.org/ |title=Apache Kyuubi |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== See also ==
+* [[Spark Connect]]
+* [[Spark configuration precedence]]
+* [[Spark-submit|spark-submit]]
+* [[Apache Hive]]
+* [[Hive Metastore]]
+* [[Hive on Spark]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
+[[Category:Query engines]]

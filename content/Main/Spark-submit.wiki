@@ -1,0 +1,120 @@
+{{DISPLAYTITLE:spark-submit}}
+{{Infobox software
+| name                = spark-submit
+| developer           = [[Apache Software Foundation]] ([[Apache Spark]] project)
+| initial_release     = Spark 1.0.0
+| latest_release      = Spark 4.3.0
+| latest_release_date = 2026-10-30
+| written_in          = Shell script, Scala
+| type                = Application launcher for Apache Spark
+| license             = Apache License 2.0
+| website             = [https://spark.apache.org/docs/4.3.0/submitting-applications.html Submitting Applications]
+| repo                = [https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/SparkSubmit.scala github.com/apache/spark (core/.../deploy/SparkSubmit.scala)]
+| related             = [[Spark configuration precedence]], [[Spark on YARN]], [[Spark on Kubernetes]], [[Spark standalone cluster manager]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/submitting-applications.md, docs/configuration.md, docs/spark-standalone.md, docs/running-on-yarn.md, SparkSubmitArguments.scala and JavaUtils.java) SPARK-48392 and the Spark 1.0.0 release notes}}
+
+'''spark-submit''' is the command-line script in the <code>bin</code> directory of [[Apache Spark]] that launches a packaged Spark application (a JAR, a Python file or an R file) on a local machine or on any supported cluster manager through one interface.<ref name="submit">{{Cite web |url=https://spark.apache.org/docs/4.3.0/submitting-applications.html |title=Submitting Applications (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> It sets up the classpath with Spark and its dependencies, chooses where the driver runs, ships the application's files to the cluster and passes configuration to the application.<ref name="submit" /> The <code>spark-shell</code>, <code>pyspark</code> and <code>spark-sql</code> shells and the [[Spark Thrift Server]] start script accept the same options.<ref name="submit" /><ref name="thrift">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-distributed-sql-engine.html |title=Distributed SQL Engine (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+<code>spark-submit</code> was introduced in Spark 1.0.0, whose release notes describe it as a new tool for submitting an application to any Spark cluster, including local, [[Apache Mesos support in Spark|Mesos]] and YARN clusters, through a common process.<ref name="r100">{{Cite web |url=https://spark.apache.org/releases/spark-release-1-0-0.html |title=Spark Release 1.0.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== How is spark-submit used? ==
+The general form is <code>spark-submit [options] <app jar | python file | R file> [app arguments]</code>.<ref name="ssargs">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/SparkSubmitArguments.scala |title=SparkSubmitArguments.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> For a Python application, the <code>.py</code> file takes the place of the JAR, and extra <code>.py</code>, <code>.zip</code> or <code>.egg</code> files go on the Python path with <code>--py-files</code>.<ref name="submit" />
+
+<syntaxhighlight lang="bash">
+# A PySpark job on YARN, driver inside the cluster
+./bin/spark-submit \
+  --master yarn \
+  --deploy-mode cluster \
+  --name nightly-etl \
+  --executor-memory 4g \
+  --num-executors 10 \
+  --py-files libs.zip \
+  --conf spark.sql.shuffle.partitions=400 \
+  etl_job.py --date 2026-11-23
+</syntaxhighlight>
+
+Everything after the application file is passed to the application as its own arguments, so Spark options must come before it.<ref name="submit" />
+
+== What are the main arguments? ==
+The following options are listed by <code>spark-submit --help</code> in Spark 4.3.0.<ref name="ssargs" />
+
+{| class="wikitable"
+! Option !! Meaning !! Default or scope
+|-
+| <code>--master</code> || Master URL: <code>local[*]</code>, <code>spark://host:port</code>, <code>yarn</code> or <code>k8s://https://host:port</code> || <code>local[*]</code>
+|-
+| <code>--deploy-mode</code> || Run the driver in the submitting process (<code>client</code>) or on a cluster node (<code>cluster</code>) || <code>client</code>
+|-
+| <code>--class</code> || Main class of a Java or Scala application || Java/Scala only
+|-
+| <code>--name</code> || Application name ||
+|-
+| <code>--conf</code>, <code>-c</code> || Any Spark property as <code>key=value</code>; repeat the flag for each property ||
+|-
+| <code>--properties-file</code>, <code>--load-spark-defaults</code> || Load properties from a file; also load <code>spark-defaults.conf</code> || see [[Spark configuration precedence]]
+|-
+| <code>--jars</code>, <code>--packages</code>, <code>--repositories</code>, <code>--exclude-packages</code> || JARs, or Maven coordinates resolved with transitive dependencies, for the driver and executor classpaths ||
+|-
+| <code>--py-files</code>, <code>--files</code>, <code>--archives</code> || Python dependencies; files and archives placed in each executor's working directory ||
+|-
+| <code>--driver-memory</code>, <code>--executor-memory</code> || Driver and executor memory || 1024 MiB and 1 GiB
+|-
+| <code>--executor-cores</code> || Cores per executor || 1 on YARN and Kubernetes; all cores of the worker in standalone mode
+|-
+| <code>--num-executors</code> || Executors for static allocation || 2; YARN and Kubernetes only
+|-
+| <code>--total-executor-cores</code> || Total cores for the application || Standalone only
+|-
+| <code>--queue</code> || YARN queue || <code>default</code>; YARN only
+|-
+| <code>--supervise</code> || Restart the driver if it exits with a non-zero code || Standalone cluster mode only
+|-
+| <code>--kill</code>, <code>--status</code> || Kill or query a submitted driver by submission ID || Standalone or Kubernetes cluster mode
+|-
+| <code>--remote</code> || [[Spark Connect]] server URL such as <code>sc://host:port</code>; cannot be combined with <code>--master</code> or <code>--deploy-mode</code> || Spark Connect only
+|-
+| <code>--verbose</code> || Print debug output, including where each configuration value came from ||
+|}
+
+The default driver memory comes from the constant <code>DEFAULT_DRIVER_MEM_MB</code>, 1024 in Spark 4.3.0.<ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/common/utils-java/src/main/java/org/apache/spark/network/util/JavaUtils.java |title=JavaUtils.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== What is the difference between client and cluster deploy mode? ==
+In '''client''' mode, the driver runs inside the <code>spark-submit</code> process, and the application's input and output are attached to the console. The Spark documentation recommends it when submitting from a gateway machine close to the workers, and for interactive shells.<ref name="submit" /> In '''cluster''' mode, the driver is launched on a node inside the cluster; the documentation recommends it when submitting from a machine far from the workers, such as a laptop, to reduce network latency between driver and executors.<ref name="submit" /> On YARN, cluster mode runs the driver inside the YARN application master, and the client can exit after submission.<ref name="yarn">{{Cite web |url=https://spark.apache.org/docs/4.3.0/running-on-yarn.html |title=Running Spark on YARN (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+The Spark 4.3.0 documentation states that the standalone cluster manager does not support cluster mode for Python applications.<ref name="submit" />
+
+== How are dependencies shipped? ==
+The application JAR and any JARs given with <code>--jars</code> are transferred to the cluster and put on the driver and executor classpaths. <code>--jars</code> takes a comma-separated list and does not expand directories.<ref name="submit" /> Spark uses the URL scheme to decide how to distribute a file: <code>file:</code> paths are served by the driver's file server, <code>hdfs:</code>, <code>http:</code>, <code>https:</code> and <code>ftp:</code> are downloaded from the URI, and <code>local:</code> means the file already exists at that path on every node.<ref name="submit" />
+
+<code>--packages</code> takes Maven coordinates in the form <code>groupId:artifactId:version</code> and resolves their transitive dependencies from the local Maven repository, Maven Central and any repositories given with <code>--repositories</code>.<ref name="ssargs" /> For example, a [[Delta Lake]] or [[Apache Iceberg]] runtime can be added this way at launch time instead of being bundled into the application JAR.
+
+== What are common mistakes? ==
+* '''Options after the application file.''' Arguments after the JAR or <code>.py</code> file go to the application, not to Spark.<ref name="submit" />
+* '''Setting driver memory in code in client mode.''' In client mode, <code>spark.driver.memory</code> set on a <code>SparkConf</code> inside the application has no effect, because the driver JVM is already running; use <code>--driver-memory</code> or the defaults file.<ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+* '''Several properties in one <code>--conf</code>.''' Each property needs its own <code>--conf</code> flag, and a value containing spaces must be quoted as <code>"key=value"</code>.<ref name="submit" />
+* '''Local paths in cluster mode.''' The application JAR URL must be visible from inside the cluster, for example an <code>hdfs://</code> path or a <code>file://</code> path present on every node.<ref name="submit" />
+* '''Bundling Spark into the application JAR.''' When building an assembly JAR, Spark and Hadoop should be <code>provided</code> dependencies, because the cluster supplies them at runtime.<ref name="submit" />
+* '''<code>--properties-file</code> dropping the defaults.''' Since Spark 4.0.0 the <code>--load-spark-defaults</code> flag is needed to keep <code>spark-defaults.conf</code> when a properties file is given.<ref name="submit" /><ref>{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-48392 |title=SPARK-48392: Load spark-defaults.conf when passing configurations to spark-submit through --properties-file |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref>
+* '''Unused JAR copies on standalone workers.''' Files and JARs are copied to each executor's working directory; YARN cleans them up automatically, while standalone workers need <code>spark.worker.cleanup.appDataTtl</code>.<ref name="submit" />
+
+== Is spark-submit still needed with Spark Connect? ==
+A [[Spark Connect]] client does not need <code>spark-submit</code>: it connects to a running Spark Connect server with a connection string such as <code>sc://localhost:15002</code>.<ref name="connect">{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-connect-overview.html |title=Spark Connect Overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> <code>spark-submit</code> still launches classic applications and the servers themselves; <code>sbin/start-connect-server.sh</code> starts a Spark Connect server.<ref name="standalone">{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-standalone.html |title=Spark Standalone Mode (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> <code>spark-submit</code> also has a <code>--remote</code> option for running an application as a Spark Connect client.<ref name="ssargs" /> On Kubernetes, the [[Kubernetes Operator for Apache Spark]] submits applications from a <code>SparkApplication</code> resource instead of a manual <code>spark-submit</code> call.
+
+== See also ==
+* [[Spark configuration precedence]]
+* [[Spark on YARN]]
+* [[Spark on Kubernetes]]
+* [[Spark standalone cluster manager]]
+* [[Kubernetes Operator for Apache Spark]]
+* [[Driver (Apache Spark)]]
+* [[Executor]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

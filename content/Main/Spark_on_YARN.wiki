@@ -1,0 +1,93 @@
+{{Infobox concept
+| name            = Spark on YARN
+| also_known_as   = Running Spark on Hadoop YARN
+| field           = Cluster resource management
+| key_parts       = YARN ResourceManager, NodeManagers, containers, the Spark application master, queues
+| implementations = [[Apache Spark]] with Apache Hadoop YARN
+| related         = [[Spark standalone cluster manager]], [[Spark on Kubernetes]], [[Spark-submit|spark-submit]], [[Executor]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/running-on-yarn.md, docs/submitting-applications.md, docs/configuration.md, docs/job-scheduling.md, docs/cluster-overview.md, docs/core-migration-guide.md) and the Spark 0.6.0 release notes}}
+
+'''Spark on YARN''' is the deployment of [[Apache Spark]] applications on Apache Hadoop YARN (Yet Another Resource Negotiator), where the YARN ResourceManager grants containers on cluster nodes and Spark runs its application master, its driver (in cluster mode) and its [[Executor|executors]] inside those containers.<ref name="yarn">{{Cite web |url=https://spark.apache.org/docs/4.3.0/running-on-yarn.html |title=Running Spark on YARN (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> It lets Spark share a Hadoop cluster with other YARN workloads under the same queues and Kerberos security.<ref name="yarn" /> YARN is one of the three cluster managers supported in Spark 4.3.0, with the [[Spark standalone cluster manager|standalone manager]] and [[Spark on Kubernetes|Kubernetes]].<ref name="overview">{{Cite web |url=https://spark.apache.org/docs/4.3.0/cluster-overview.html |title=Cluster Mode Overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Is Spark on YARN deprecated? ==
+No. YARN support is not deprecated in Spark 4.3.0; the cluster mode overview lists Hadoop YARN as a supported cluster manager.<ref name="overview" /> Individual YARN settings have been deprecated: since Spark 3.5, <code>spark.yarn.max.executor.failures</code> and <code>spark.yarn.executor.failuresValidityInterval</code> are replaced by <code>spark.executor.maxNumFailures</code> and <code>spark.executor.failuresValidityInterval</code>.<ref name="coremig">{{Cite web |url=https://spark.apache.org/docs/4.3.0/core-migration-guide.html |title=Migration Guide: Spark Core (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== History ==
+Spark 0.6.0 added experimental support for running on YARN, then in a separate branch; the Spark documentation dates YARN support to that release.<ref>{{Cite web |url=https://spark.apache.org/releases/spark-release-0-6-0.html |title=Spark Release 0.6.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="yarn" />
+
+== How does Spark run on YARN? ==
+Every Spark application on YARN has an '''application master''' (AM), a process managed by YARN that requests executor containers from the ResourceManager; in cluster mode the driver also runs inside it. In YARN terminology, both executors and the AM run inside '''containers'''.<ref name="yarn" />
+
+Spark does not take the ResourceManager address from <code>--master</code>. The master URL is simply <code>yarn</code>, and Spark reads the cluster location from the Hadoop configuration directory given by <code>HADOOP_CONF_DIR</code> or <code>YARN_CONF_DIR</code>; that configuration is also shipped to every container.<ref name="yarn" />
+
+== What is the difference between client and cluster mode on YARN? ==
+{| class="wikitable"
+! !! Cluster mode !! Client mode
+|-
+! Where the driver runs
+| Inside the YARN application master container || In the client process that ran <code>spark-submit</code>
+|-
+! Role of the AM
+| Runs the driver and requests executors || Only requests executors
+|-
+! Can the client exit?
+| Yes, after the application starts || No, the driver lives in it
+|-
+! AM sizing
+| <code>spark.driver.memory</code>, <code>spark.driver.cores</code> || <code>spark.yarn.am.memory</code> (default <code>512m</code>), <code>spark.yarn.am.cores</code> (default 1)
+|-
+! Local directories of the driver
+| YARN's <code>yarn.nodemanager.local-dirs</code> || <code>spark.local.dir</code>
+|}
+Source: Running Spark on YARN (Spark 4.3.0).<ref name="yarn" />
+
+The Spark documentation runs interactive shells such as <code>spark-shell</code> in client mode, where the console stays attached to the driver. In cluster mode, local files that the driver needs must be shipped with <code>--jars</code>, <code>--files</code> or <code>--archives</code>, because the driver runs on another machine.<ref name="yarn" />
+
+<syntaxhighlight lang="bash">
+export HADOOP_CONF_DIR=/etc/hadoop/conf
+./bin/spark-submit \
+  --master yarn \
+  --deploy-mode cluster \
+  --queue analytics \
+  --driver-memory 4g \
+  --executor-memory 8g \
+  --executor-cores 4 \
+  --num-executors 20 \
+  etl_job.py
+</syntaxhighlight>
+
+== How do queues work? ==
+YARN schedules applications into queues defined by the cluster's YARN scheduler configuration. A Spark application chooses its queue with <code>--queue</code> or <code>spark.yarn.queue</code>, which defaults to <code>default</code>.<ref name="yarn" /> Whether YARN honors the number of cores requested when placing containers depends on which YARN scheduler is in use and how it is configured.<ref name="yarn" /> <code>spark.yarn.tags</code> attaches YARN application tags that can be used to filter applications.<ref name="yarn" />
+
+== How is container memory sized? ==
+Each executor container on YARN holds the executor heap (<code>spark.executor.memory</code>) plus non-heap overhead (<code>spark.executor.memoryOverhead</code>), which defaults to the executor memory times <code>spark.executor.memoryOverheadFactor</code> with a minimum of <code>spark.executor.minMemoryOverhead</code>. The overhead covers JVM overheads, interned strings and other native memory, and includes PySpark worker memory unless <code>spark.executor.pyspark.memory</code> is set.<ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> In client mode the AM has its own overhead, <code>spark.yarn.am.memoryOverhead</code>, which defaults to 10% of the AM memory with a minimum of 384 MiB.<ref name="yarn" /> The [[Executor]] article covers the memory layout inside the heap.
+
+On YARN, <code>spark.executor.cores</code> defaults to 1 and <code>spark.executor.instances</code> (<code>--num-executors</code>) to 2.<ref name="config" /><ref name="yarn" />
+
+== What still matters when running Spark on YARN? ==
+* '''Java version.''' Spark 4.0.0 and later need at least Java 17, and Hadoop supports Java 17 from 3.5.0. On a YARN cluster with an older Hadoop, the Spark documentation says to configure a separate JDK for Spark by setting <code>JAVA_HOME</code> for the AM (<code>spark.yarn.appMasterEnv.JAVA_HOME</code>) and executors (<code>spark.executorEnv.JAVA_HOME</code>).<ref name="yarn" />
+* '''Spark JARs.''' Unless <code>spark.yarn.archive</code> or <code>spark.yarn.jars</code> points to a prepared copy, Spark zips every JAR under <code>$SPARK_HOME/jars</code> and uploads it to the distributed cache for each application.<ref name="yarn" />
+* '''Hadoop classpath.''' A Spark distribution built with Hadoop does not add YARN's classpath to the application by default (since Spark 3.1), to avoid dependency conflicts; <code>spark.yarn.populateHadoopClasspath=true</code> changes this.<ref name="yarn" /><ref name="coremig" />
+* '''Dynamic allocation and shuffle files.''' To remove executors without losing their shuffle files, Spark needs an external shuffle service, shuffle tracking, shuffle block migration on decommission, or a reliable shuffle storage plugin.<ref name="jobsched">{{Cite web |url=https://spark.apache.org/docs/4.3.0/job-scheduling.html |title=Job Scheduling (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> On YARN the external shuffle service runs inside each NodeManager as the auxiliary service <code>spark_shuffle</code>, implemented by <code>org.apache.spark.network.yarn.YarnShuffleService</code> from the <code>spark-&lt;version&gt;-yarn-shuffle.jar</code>.<ref name="yarn" />
+* '''Kerberos.''' On YARN, Spark obtains delegation tokens for the default Hadoop file system and for the service that hosts the application's staging directory; an application can log in to the Kerberos KDC with <code>--principal</code> and <code>--keytab</code>.<ref name="yarn" /><ref name="ssargs">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/SparkSubmitArguments.scala |title=SparkSubmitArguments.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+* '''Logs.''' With YARN log aggregation (<code>yarn.log-aggregation-enable</code>), container logs are copied to HDFS after the application ends and can be read with <code>yarn logs -applicationId &lt;app ID&gt;</code>.<ref name="yarn" />
+* '''Retries.''' <code>spark.yarn.maxAppAttempts</code> sets how many times YARN attempts the application, and must not exceed YARN's own <code>yarn.resourcemanager.am.max-attempts</code>.<ref name="yarn" />
+
+== See also ==
+* [[Spark-submit|spark-submit]]
+* [[Spark on Kubernetes]]
+* [[Spark standalone cluster manager]]
+* [[Spark configuration precedence]]
+* [[Executor]]
+* [[Driver (Apache Spark)]]
+* [[Hive on Spark]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
