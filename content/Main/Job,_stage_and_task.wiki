@@ -1,0 +1,109 @@
+{{Infobox concept
+| name            = Job, stage and task
+| also_known_as   = Spark job, Spark stage, Spark task
+| field           = Distributed data processing
+| key_parts       = Action, job, <code>ShuffleMapStage</code>, <code>ResultStage</code>, task, stage attempt
+| implementations = [[Apache Spark]]
+| related         = [[Directed acyclic graph (Spark)]], [[Shuffle]], [[Narrow and wide transformations]], [[Executor]], [[Adaptive Query Execution]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/cluster-overview.md, docs/web-ui.md, docs/configuration.md, docs/sql-performance-tuning.md, core DAGScheduler.scala), a PySpark 4.3.0 run with SparkStatusTracker, and the Trino 484 concepts page}}
+
+In [[Apache Spark]], a '''job''' is the parallel computation that one action (such as <code>collect</code> or <code>save</code>) starts; Spark divides each job into '''stages''' at [[shuffle]] boundaries, and each stage into '''tasks''', one per [[partition]], which run on [[executor]]s.<ref name="cluster">{{Cite web |url=https://spark.apache.org/docs/4.3.0/cluster-overview.html |title=Cluster Mode Overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="dag">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala |title=DAGScheduler.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> These three terms are the units in which the Spark web UI, the driver logs and the scheduler describe work. Knowing how they map to code explains why one line of PySpark can show up as several jobs and hundreds of tasks.
+
+== What are a job, a stage and a task? ==
+{| class="wikitable"
+! Term !! Definition in Spark !! Created when !! Seen in the UI as
+|-
+! Job
+| A parallel computation of many tasks, spawned in response to an action<ref name="cluster" />
+| An action runs; the DAG scheduler receives it through <code>submitJob</code><ref name="dag" />
+| A row in the Jobs tab
+|-
+! Stage
+| A set of tasks that compute the same function on different partitions of the same data; stages are separated at shuffle boundaries<ref name="dag" />
+| The DAG scheduler cuts the job's graph at each shuffle dependency<ref name="dag" />
+| A row in the Stages tab, and a box in the job's DAG visualization<ref name="webui">{{Cite web |url=https://spark.apache.org/docs/4.3.0/web-ui.html |title=Web UI (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+! Task
+| A unit of work sent to one executor<ref name="cluster" />, which processes one partition
+| A stage is submitted as a TaskSet with one task per partition to compute<ref name="dag" />
+| A row in the task table of the stage detail page<ref name="webui" />
+|}
+
+Spark has two kinds of stage. A '''ShuffleMapStage''' writes map output files for a shuffle, and a '''ResultStage''' is the final stage that runs the action.<ref name="dag" /> A stage can be shared by several jobs if they reuse the same data.
+
+== How does one action become jobs, stages and tasks? ==
+The [[Driver (Apache Spark)|driver]] builds the plan, and the action hands it to the DAG scheduler as a job. Operations with narrow dependencies, such as <code>map</code> and <code>filter</code>, are pipelined together into one set of tasks per stage; operations with shuffle dependencies need one stage to write map output files and another to read them after a barrier.<ref name="dag" /> See [[Narrow and wide transformations]].
+
+The number of tasks in a stage is the number of partitions it computes. A stage that reads files has one task per input partition, and file partitions hold at most <code>spark.sql.files.maxPartitionBytes</code> (default 128 MB) each; a stage after a shuffle has one task per shuffle partition, which for DataFrame and SQL queries is <code>spark.sql.shuffle.partitions</code> (default 200) unless [[Adaptive Query Execution]] changes it.<ref name="perf">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html |title=Performance Tuning (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> An executor runs at most <code>spark.executor.cores</code> divided by <code>spark.task.cpus</code> tasks at once, so the tasks of a large stage queue for free slots.<ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Example ==
+This PySpark aggregation needs one shuffle, because rows with the same key must meet in one task:
+
+<syntaxhighlight lang="python">
+df = spark.range(1_000_000)
+df.groupBy((df.id % 10).alias("m")).count().collect()
+</syntaxhighlight>
+
+Run with <code>local[2]</code> on PySpark 4.3.0 and read back through <code>SparkContext.statusTracker()</code>, the same action produced these units:
+
+{| class="wikitable"
+! Setting !! Jobs !! Stages and tasks
+|-
+| <code>spark.sql.adaptive.enabled=false</code>
+| 1 job
+| Stage 0: 2 tasks (read the range and write shuffle files); stage 1: 200 tasks (read the shuffle and finish the count)
+|-
+| <code>spark.sql.adaptive.enabled=true</code> (default)
+| 2 jobs
+| Job 1: one stage of 2 tasks (the map side). Job 2: a reference to the same map stage, whose shuffle output already existed, and a result stage of 1 task, after AQE coalesced the 200 shuffle partitions into one
+|}
+
+The second row shows why job counts in the UI do not always match actions. AQE re-optimizes the plan during execution from runtime statistics,<ref name="perf" /> and in this run it started the map side as its own job before planning the final stage. The DAG scheduler remembers which shuffle map stages have already produced output files and does not redo them;<ref name="dag" /> the web UI lists such stages under "skipped".<ref name="webui" />
+
+== Reading the Spark UI with these terms ==
+The Spark web UI follows the same hierarchy:<ref name="webui" />
+
+* The '''Jobs''' tab lists each job with its description, duration, a stage summary and a task progress bar. A job's detail page shows the DAG visualization and the job's stages grouped as active, pending, completed, skipped and failed.
+* The '''Stages''' tab lists all stages. Each stage shows input and output bytes, '''shuffle read''' (bytes read from earlier stages) and '''shuffle write''' (bytes written for later stages).
+* A '''stage detail''' page shows summary metrics over all tasks (duration, GC time, scheduler delay, peak execution memory, shuffle read fetch wait time, shuffle spill to memory and disk) and a table with one row per task.
+* The '''SQL / DataFrame''' tab has a detail page per query that lists the jobs and stages associated with it and shows its parsed, analyzed and optimized logical plans and physical plan. The stage DAG groups nodes by operation scope, such as <code>WholeStageCodegen</code> and <code>Exchange</code>, and annotates code generation IDs, so a stage can be traced back to operators in the [[Logical plan and physical plan|physical plan]].
+
+== Failures and retries ==
+A task that fails is retried by the task scheduler; <code>spark.task.maxFailures</code> (default 4) is the number of continuous failures of one particular task before Spark gives up on the job, so the default allows three retries.<ref name="config" /> If a task fails because shuffle output from an earlier stage was lost, for example because an executor died, the DAG scheduler resubmits the earlier stage. Each run of a stage is called an attempt.<ref name="dag" />
+
+== Spark terms compared with Trino ==
+[[Trino]] uses the words "stage" and "task" for related but different things.
+
+{| class="wikitable"
+! !! Apache Spark !! Trino
+|-
+! Stage
+| A set of tasks that actually run on executors, between two shuffle boundaries<ref name="dag" />
+| A model of part of the distributed query plan used by the coordinator; stages themselves do not run on workers<ref name="trino">{{Cite web |url=https://trino.io/docs/current/overview/concepts.html |title=Trino concepts (Trino 484) |publisher=Trino Software Foundation |access-date=2026-11-23}}</ref>
+|-
+! Task
+| One unit of work on one partition, sent to one executor<ref name="cluster" />
+| The implementation of a stage on a worker; tasks operate on splits<ref name="trino" />
+|-
+! Job
+| The work started by one action
+| No equivalent term; the unit is the query
+|}
+
+== See also ==
+* [[Directed acyclic graph (Spark)]]
+* [[Narrow and wide transformations]]
+* [[Shuffle]]
+* [[Executor]]
+* [[Adaptive Query Execution]]
+* [[Lazy evaluation]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

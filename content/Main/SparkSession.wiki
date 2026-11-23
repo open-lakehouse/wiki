@@ -1,0 +1,95 @@
+{{Infobox concept
+| name            = SparkSession
+| also_known_as   = Spark session, <code>spark</code> (the variable name in shells and notebooks)
+| field           = Distributed data processing
+| introduced      = Apache Spark 2.0.0
+| key_parts       = Builder (<code>master</code>, <code>remote</code>, <code>appName</code>, <code>config</code>, <code>getOrCreate</code>), runtime configuration (<code>spark.conf</code>), catalog, DataFrame readers, SQL
+| implementations = [[Apache Spark]] (Spark Classic and [[Spark Connect]])
+| related         = [[SparkContext]], [[Driver (Apache Spark)]], [[Spark Connect]], [[Lazy evaluation]]
+}}
+{{Verified|2026-11-23|the Spark 2.0.0 release notes, the v4.3.0 tag of apache/spark (python/pyspark/sql/session.py, python/pyspark/sql/connect/session.py, python/pyspark/shell.py, sql/api SparkSession.scala, docs/configuration.md, docs/spark-connect-overview.md, docs/spark-connect-gotchas.md) and a PySpark 4.3.0 run}}
+
+In [[Apache Spark]], a '''SparkSession''' is the entry point for programming with the DataFrame and Dataset API: it reads data, runs SQL, holds session configuration and temporary views, and gives access to the catalog.<ref name="pysession">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/session.py |title=session.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> SparkSession was added in Spark 2.0.0 to replace <code>SQLContext</code> and <code>HiveContext</code>, which were kept for backward compatibility.<ref name="r200">{{Cite web |url=https://spark.apache.org/releases/spark-release-2-0-0.html |title=Spark Release 2.0.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> In Spark 4 the same SparkSession API exists in two forms: a classic session that runs inside the [[Driver (Apache Spark)|driver]] next to a [[SparkContext]], and a [[Spark Connect]] session that is a thin client sending plans to a remote server.
+
+== How is a SparkSession created? ==
+Code creates or reuses a SparkSession through its builder. In PySpark the main builder methods are:
+
+* <code>master(url)</code>: the cluster manager URL for a classic session, for example <code>local[*]</code>.
+* <code>remote(url)</code>: the Spark Connect server URL, for example <code>sc://localhost:15002</code>; this makes the session a Connect session.
+* <code>appName(name)</code>: the application name shown in the web UI.
+* <code>config(key, value)</code>: any Spark setting; values are passed to both the <code>SparkConf</code> and the session's own configuration.
+* <code>enableHiveSupport()</code>: connect to a [[Hive Metastore]] for persistent tables (not implemented for Connect sessions).
+* <code>getOrCreate()</code>: return the existing global default session, applying the builder's options to it, or create a new one.<ref name="pysession" /><ref name="connsession">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py |title=connect/session.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+<syntaxhighlight lang="python">
+from pyspark.sql import SparkSession
+
+spark = (
+    SparkSession.builder
+    .master("local[*]")
+    .appName("orders-report")
+    .config("spark.sql.shuffle.partitions", "64")
+    .getOrCreate()
+)
+spark.sql("SELECT 1 AS x").show()
+</syntaxhighlight>
+
+Interactive tools usually create the session in advance. The PySpark shell creates it at startup and prints "SparkSession available as 'spark'."; in such environments the API documentation says to use the builder to get the existing session.<ref name="pyshell">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/shell.py |title=shell.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="scalasession">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/SparkSession.scala |title=SparkSession.scala, sql/api (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+Settings fall into two kinds. Runtime SQL settings such as <code>spark.sql.shuffle.partitions</code> can be changed at any time with <code>spark.conf.set</code>. Settings that shape the driver or executors, such as <code>spark.driver.memory</code> or <code>spark.executor.cores</code>, take effect only when the application starts; in client mode, driver memory must even be passed on the <code>spark-submit</code> command line.<ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== How does SparkSession relate to SparkContext? ==
+A classic SparkSession wraps a [[SparkContext]]. The SparkContext is the connection to the cluster and owns the executors, the schedulers and the RDD API; only one SparkContext may be active per JVM.<ref name="sc">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/SparkContext.scala |title=SparkContext.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Several SparkSessions can share that one SparkContext: <code>newSession()</code> returns a session with its own SQL configuration, temporary views and UDFs, but the same SparkContext and table cache.<ref name="pysession" /> Spark Connect sessions gained <code>newSession()</code> in PySpark 4.3.0; the new Connect session starts empty against the same server.<ref name="connsession" />
+
+In classic mode, <code>spark.sparkContext</code> returns the underlying SparkContext. In the Spark 4.3.0 Scala API, the <code>sparkContext</code> member is marked <code>@ClassicOnly</code>, and in a PySpark Connect session, reading <code>spark.sparkContext</code> raises the error <code>JVM_ATTRIBUTE_NOT_SUPPORTED</code>.<ref name="scalasession" /><ref name="connsession" />
+
+== Spark Connect sessions vs classic sessions ==
+A [[Spark Connect]] SparkSession offers the same DataFrame and SQL API, but the client and the Spark driver are separate processes. The client builds unresolved logical plans and sends them over gRPC to a Spark Connect server, which analyzes and runs them.<ref name="connect">{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-connect-overview.html |title=Spark Connect Overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+{| class="wikitable"
+! !! Classic SparkSession !! Spark Connect SparkSession
+|-
+! Where it runs
+| In the driver JVM (PySpark talks to it through Py4J)
+| In the client process; the driver runs on the Connect server<ref name="connect" />
+|-
+! How it is created
+| <code>SparkSession.builder.master(...)</code>
+| <code>SparkSession.builder.remote("sc://host:port")</code>, or the <code>SPARK_REMOTE</code> environment variable<ref name="pysession" />
+|-
+! Access to <code>SparkContext</code> and RDDs
+| Yes
+| No; SparkContext and the RDD API are not supported<ref name="connect" />
+|-
+! When a query is analyzed
+| Eagerly, when each transformation is defined
+| Lazily, when the plan is needed: schema access, <code>explain</code>, persisting or an action<ref name="gotchas">{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-connect-gotchas.html |title=Eager vs Lazy: Spark Connect vs Spark Classic (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+! Static Spark configuration
+| Set by the application
+| Not accessible to the client<ref name="connect" />
+|-
+! Client package for Python
+| <code>pyspark</code>
+| <code>pyspark</code>, or the lighter <code>pyspark-client</code><ref name="connect" />
+|}
+
+Spark 4.0.0 added the <code>spark.api.mode</code> setting (default <code>classic</code>). Set to <code>connect</code>, it makes a Spark Classic application start a local Spark Connect server and use a Connect session automatically.<ref name="config" />
+
+Spark Connect introduced session-scoped methods that cover tasks once done through the SparkContext: <code>addArtifacts</code> adds local files, Python files or archives to the session, and <code>addTag</code> with <code>interruptTag</code> or <code>interruptAll</code> cancels running operations. They were added in PySpark 3.5.0 for Connect and work in Spark Classic since 4.0.0.<ref name="pysession" />
+
+== See also ==
+* [[SparkContext]]
+* [[Spark Connect]]
+* [[Driver (Apache Spark)]]
+* [[Lazy evaluation]]
+* [[Catalyst optimizer]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
