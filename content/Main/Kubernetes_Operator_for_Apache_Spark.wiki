@@ -1,0 +1,112 @@
+{{Infobox software
+| name                = Apache Spark Kubernetes Operator
+| developer           = [[Apache Software Foundation]] ([[Apache Spark]] subproject)
+| initial_release     = 0.1.0 (May 2025)
+| latest_release      = 1.1.0
+| latest_release_date = 2026-11-12
+| written_in          = Java
+| type                = Kubernetes operator for Spark applications and clusters
+| license             = Apache License 2.0
+| website             = [https://github.com/apache/spark-kubernetes-operator/tree/1.1.0/docs Operator documentation]
+| repo                = [https://github.com/apache/spark-kubernetes-operator github.com/apache/spark-kubernetes-operator]
+| related             = [[Spark on Kubernetes]], [[Spark-submit|spark-submit]], [[Spark standalone cluster manager]]
+}}
+{{Verified|2026-11-23|the 1.1.0 tag of apache/spark-kubernetes-operator (README, docs/architecture.md, docs/spark_custom_resources.md, docs/operations.md, docs/migration_guide.md, SparkAppSubmissionWorker.java), its GitHub releases, SPARK-45923, docs/running-on-kubernetes.md at Spark v4.3.0, the kubeflow/spark-operator README and v2.6.0 release, and the Kubeflow announcement of April 2024}}
+
+The '''Kubernetes Operator for Apache Spark''' is software that runs Spark workloads on Kubernetes through the operator pattern: users describe a Spark application or cluster as a Kubernetes custom resource, and a controller creates and watches the driver, executor and other pods until the workload ends. The name covers two projects. The '''Apache Spark Kubernetes Operator''' is an official subproject of [[Apache Spark]] with the custom resources <code>SparkApplication</code> and <code>SparkCluster</code>.<ref name="readme">{{Cite web |url=https://github.com/apache/spark-kubernetes-operator/blob/1.1.0/README.md |title=Apache Spark K8s Operator README (tag 1.1.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="k8sdoc">{{Cite web |url=https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html |title=Running Spark on Kubernetes (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The older '''Kubeflow Spark Operator''', started by Google Cloud as <code>GoogleCloudPlatform/spark-on-k8s-operator</code>, moved to the Kubeflow community in 2024.<ref name="kfblog">{{Cite web |url=https://blog.kubeflow.org/operators/2024/04/15/kubeflow-spark-operator.html |title=Announcing the Kubeflow Spark Operator: Building a Stronger Spark on Kubernetes Community |publisher=Kubeflow |date=2024-04-15 |access-date=2026-11-23}}</ref>
+
+== What does the Apache Spark Kubernetes Operator do? ==
+The Apache Spark Kubernetes Operator acts as a control plane for the deployment lifecycle of Spark applications and clusters. It is installed with Helm, usually in its own namespace, and watches Spark custom resources in one or more workload namespaces.<ref name="arch">{{Cite web |url=https://github.com/apache/spark-kubernetes-operator/blob/1.1.0/docs/architecture.md |title=Design & Architecture (docs/architecture.md at 1.1.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> It is built with the Java Operator SDK and talks to the Kubernetes API server with the fabric8 client.<ref name="arch" />
+
+For a <code>SparkApplication</code>, the operator launches the driver, observes it and the executors it spawns, records their status until the application ends, and then releases the resources the application owned.<ref name="arch" /> It builds the driver with Spark's own Kubernetes driver builder in-process, instead of starting a separate spark-submit process.<ref name="worker">{{Cite web |url=https://github.com/apache/spark-kubernetes-operator/blob/1.1.0/spark-submission-worker/src/main/java/org/apache/spark/k8s/operator/SparkAppSubmissionWorker.java |title=SparkAppSubmissionWorker.java (tag 1.1.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The Spark documentation describes the operator and spark-submit as complementary, because both use the same native Kubernetes scheduler backend; see [[Spark on Kubernetes]].<ref name="k8sdoc" />
+
+For a <code>SparkCluster</code>, the operator deploys a [[Spark standalone cluster manager|Spark standalone]] master and workers as StatefulSets exposed through Kubernetes services, and garbage-collects them when the resource is deleted.<ref name="crd">{{Cite web |url=https://github.com/apache/spark-kubernetes-operator/blob/1.1.0/docs/spark_custom_resources.md |title=Spark Operator API (docs/spark_custom_resources.md at 1.1.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== What does a SparkApplication look like? ==
+A <code>SparkApplication</code> in API group <code>spark.apache.org/v1</code> names the entry point (<code>mainClass</code> and <code>jars</code> for JVM applications, <code>pyFiles</code> for Python), the Spark configuration in <code>sparkConf</code>, and the Spark version in <code>runtimeVersions</code>.<ref name="crd" /> This example, adapted from the operator's Python example, runs the PySpark Pi program:<ref>{{Cite web |url=https://github.com/apache/spark-kubernetes-operator/blob/1.1.0/examples/pi-python.yaml |title=examples/pi-python.yaml (tag 1.1.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+<syntaxhighlight lang="yaml">
+apiVersion: spark.apache.org/v1
+kind: SparkApplication
+metadata:
+  name: pi-python
+spec:
+  pyFiles: "local:///opt/spark/examples/src/main/python/pi.py"
+  sparkConf:
+    spark.kubernetes.authenticate.driver.serviceAccountName: "spark"
+    spark.kubernetes.container.image: "apache/spark:4.3.0-python3"
+  runtimeVersions:
+    sparkVersion: "4.3.0"
+</syntaxhighlight>
+
+<code>kubectl get sparkapp</code> lists applications with their current state. Pod details that Spark configuration cannot set go in <code>spec.driverSpec.podTemplateSpec</code> and <code>spec.executorSpec.podTemplateSpec</code>, which take precedence over <code>spark.kubernetes.[driver|executor].podTemplateFile</code>.<ref name="readme" /><ref name="crd" />
+
+== What is the SparkApplication lifecycle? ==
+The operator moves each <code>SparkApplication</code> through a state machine. A typical successful run goes <code>Submitted</code>, <code>DriverRequested</code>, <code>DriverStarted</code>, <code>DriverReady</code>, <code>RunningHealthy</code>, <code>Succeeded</code> and finally <code>ResourceReleased</code>.<ref name="arch" /> While running, an application can also be in <code>RunningWithBelowThresholdExecutors</code> or <code>RunningWithPartialCapacity</code> when fewer executors are available than requested.<ref name="arch" />
+
+The failure states are <code>SchedulingFailure</code>, <code>DriverStartTimedOut</code>, <code>DriverReadyTimedOut</code>, <code>ExecutorsStartTimedOut</code>, <code>DriverEvicted</code> and <code>Failed</code>. From a failure the application moves to <code>ScheduledToRestart</code> if a retry is configured, or to <code>ResourceReleased</code>; a retain policy can hold it in <code>TerminatedWithoutReleaseResources</code> first.<ref name="arch" /> The operator treats <code>DriverStartTimedOut</code>, <code>ExecutorsStartTimedOut</code> and <code>SchedulingFailure</code> as likely infrastructure failures on a best-effort basis, and <code>restartConfig.restartPolicy</code> accepts <code>Never</code>, <code>Always</code>, <code>OnFailure</code> and <code>OnInfrastructureFailure</code>.<ref name="crd" />
+
+Since 1.1.0, both custom resources have <code>spec.suspend</code> and a <code>Suspended</code> state, and the operator can queue workloads through Kueue when <code>spark.kubernetes.operator.kueue.enabled</code> is set.<ref name="migration">{{Cite web |url=https://github.com/apache/spark-kubernetes-operator/blob/1.1.0/docs/migration_guide.md |title=Migration Guide (docs/migration_guide.md at 1.1.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="arch" />
+
+== Which versions does it support? ==
+The 1.1.0 release, published on 12 November 2026, supports Kubernetes 1.35 to 1.37 and Apache Spark 4.0 to 4.3, is built with Spark 4.3.0, and deprecates the <code>v1beta1</code> custom resource definitions.<ref name="r110">{{Cite web |url=https://github.com/apache/spark-kubernetes-operator/releases/tag/1.1.0 |title=Release 1.1.0 |publisher=apache/spark-kubernetes-operator on GitHub |date=2026-11-12 |access-date=2026-11-23}}</ref> The migration guide says <code>spark.apache.org/v1beta1</code> is scheduled for removal in 2.0.0 and that <code>spark.apache.org/v1</code> should be used.<ref name="migration" /> The operations guide lists Java 21 or newer and Spark 4.0 or above as requirements.<ref>{{Cite web |url=https://github.com/apache/spark-kubernetes-operator/blob/1.1.0/docs/operations.md |title=Operations (docs/operations.md at 1.1.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== History ==
+The Apache Spark Kubernetes Operator was proposed in SPARK-45923, opened in November 2023, and the ticket was resolved with the operator's 0.1.0 release.<ref>{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-45923 |title=SPARK-45923: Spark Kubernetes Operator |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref> Release v0.1.0 was published on GitHub on 8 May 2025 and 1.0.0 on 26 July 2026.<ref>{{Cite web |url=https://github.com/apache/spark-kubernetes-operator/releases |title=Releases |publisher=apache/spark-kubernetes-operator on GitHub |access-date=2026-11-23}}</ref>
+
+The Kubeflow Spark Operator began at Google Cloud. In April 2024 the Kubeflow project announced that Google's Spark Operator had moved to Kubeflow, under the repository <code>kubeflow/spark-operator</code>, to be governed by an open community.<ref name="kfblog" />
+
+== Apache Spark Kubernetes Operator vs Kubeflow Spark Operator ==
+{| class="wikitable"
+! !! Apache Spark Kubernetes Operator !! Kubeflow Spark Operator
+|-
+! Home
+| Apache Spark subproject<ref name="readme" /> || Kubeflow community; formerly <code>GoogleCloudPlatform/spark-on-k8s-operator</code><ref name="kfblog" />
+|-
+! API group
+| <code>spark.apache.org/v1</code> (<code>v1beta1</code> deprecated)<ref name="migration" /> || <code>sparkoperator.k8s.io</code> (<code>v1beta2</code>, <code>v1alpha1</code>)<ref name="kfcrd">{{Cite web |url=https://github.com/kubeflow/spark-operator/tree/v2.6.0/config/crd/bases |title=config/crd/bases (tag v2.6.0) |publisher=kubeflow/spark-operator on GitHub |access-date=2026-11-23}}</ref>
+|-
+! Custom resources
+| <code>SparkApplication</code>, <code>SparkCluster</code><ref name="crd" /> || <code>SparkApplication</code>, <code>ScheduledSparkApplication</code>, <code>SparkConnect</code><ref name="kfcrd" />
+|-
+! How the driver is created
+| In-process with Spark's Kubernetes driver builder, no spark-submit process<ref name="worker" /> || Runs spark-submit on behalf of the user; v2.6.0 adds a REST-based submitter as an option<ref name="kfreadme">{{Cite web |url=https://github.com/kubeflow/spark-operator/blob/v2.6.0/README.md |title=Kubeflow Spark Operator README (tag v2.6.0) |publisher=kubeflow/spark-operator on GitHub |access-date=2026-11-23}}</ref><ref name="kf260">{{Cite web |url=https://github.com/kubeflow/spark-operator/releases/tag/v2.6.0 |title=Release v2.6.0 |publisher=kubeflow/spark-operator on GitHub |date=2026-11-11 |access-date=2026-11-23}}</ref>
+|-
+! Spark versions
+| 4.0 to 4.3 (1.1.0)<ref name="r110" /> || 2.3 and up<ref name="kfreadme" />
+|-
+! Scheduled (cron) runs
+| No dedicated resource; the examples use a Kubernetes <code>CronJob</code><ref>{{Cite web |url=https://github.com/apache/spark-kubernetes-operator/blob/1.1.0/examples/job/cron-pi-swift.yaml |title=examples/job/cron-pi-swift.yaml (tag 1.1.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> || <code>ScheduledSparkApplication</code> with cron schedules<ref name="kfreadme" />
+|-
+! Standalone clusters
+| Yes, <code>SparkCluster</code><ref name="crd" /> || No standalone cluster resource<ref name="kfcrd" />
+|-
+! Pod customization
+| Pod template specs in the resource<ref name="crd" /> || A mutating admission webhook, for example for volumes and affinity<ref name="kfreadme" />
+|-
+! Queueing
+| Kueue integration since 1.1.0<ref name="r110" /> || Kueue integration (referenced by the Apache operator documentation)<ref name="crd" />
+|-
+! Latest release (checked 2026-11-23)
+| 1.1.0, 12 November 2026<ref name="r110" /> || v2.6.0, 11 November 2026<ref name="kf260" />
+|-
+! License
+| Apache License 2.0 || Apache License 2.0
+|}
+
+== Is either operator deprecated? ==
+Neither operator is deprecated. The Apache Spark Kubernetes Operator 1.1.0 deprecates only its <code>v1beta1</code> API version.<ref name="migration" /> The Kubeflow Spark Operator v2.6.0 deprecates the client deploy mode (<code>spec.mode: client</code>) for <code>SparkApplication</code>, which still works but returns a warning.<ref name="kf260" />
+
+== See also ==
+* [[Spark on Kubernetes]]
+* [[Spark-submit|spark-submit]]
+* [[Spark standalone cluster manager]]
+* [[Spark Connect]]
+* [[Executor]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Apache Spark]]
