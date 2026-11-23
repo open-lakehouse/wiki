@@ -1,0 +1,72 @@
+{{Infobox concept
+| name            = Project Tungsten
+| also_known_as   = Tungsten, Tungsten execution engine
+| field           = Query execution performance
+| introduced      = Spark 1.4.0 (first pieces); phase 1 completed in Spark 1.5.0
+| key_parts       = Explicit (on-heap or off-heap) memory management, <code>UnsafeRow</code> binary row format, cache-aware sorting and hashing, code generation including whole-stage code generation
+| implementations = [[Apache Spark]]
+| related         = [[Catalyst optimizer]], [[Whole-stage code generation]], [[Executor]], [[Shuffle]], [[Native execution engine (Spark)]]
+}}
+{{Verified|2026-11-22|SPARK-7075, SPARK-7081, SPARK-9697, SPARK-10708 and SPARK-12795, the Spark 1.4.0, 1.5.0 and 2.0.0 release notes, the v1.5.0, v1.6.0, v2.0.0 and v4.3.0 tags of apache/spark (SQLConf, SetCommand, SparkEnv, ShuffleManager, MemoryManager, TaskMemoryManager, UnsafeRow, WholeStageCodegenExec, docs/configuration.md) and EXPLAIN output from a Spark 4.3 build}}
+{{Status|active |note=Project Tungsten is not deprecated in any Spark release. It was a performance initiative, not a feature with an on/off switch; its code is the default execution path in Spark 4.3.0. Only its old configuration flag, <code>spark.sql.tungsten.enabled</code>, was deprecated (Spark 1.6.0) and later dropped. |ref=<ref name="mm430">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/memory/MemoryManager.scala |title=MemoryManager.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>}}
+
+'''Project Tungsten''' is the name of an [[Apache Spark]] engineering initiative, started in 2015, to make Spark's execution more efficient in CPU and memory by managing memory explicitly, storing rows in a compact binary format, using CPU caches better and generating code at run time.<ref name="jira7075">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-7075 |title=SPARK-7075: Project Tungsten (Spark 1.5 Phase 1) |publisher=Apache Software Foundation JIRA |access-date=2026-11-22}}</ref> Tungsten is not a separate engine or a module that can be installed or turned off: its results (for example the <code>UnsafeRow</code> format, Tungsten-managed memory pages and whole-stage code generation) are part of how Spark SQL and DataFrame queries run in every current release. The name survives mostly in source code, configuration aliases and older documentation.
+
+== What the name referred to ==
+The umbrella ticket SPARK-7075, "Project Tungsten (Spark 1.5 Phase 1)", states the premise: most Spark workloads observed by its authors were bottlenecked by CPU and memory rather than by I/O or network. It names three areas of work:<ref name="jira7075" /><ref name="blog2015">{{Cite web |url=https://www.databricks.com/blog/2015/04/28/project-tungsten-bringing-spark-closer-to-bare-metal.html |title=Project Tungsten: Bringing Apache Spark Closer to Bare Metal |publisher=Databricks |date=2015-04-28 |access-date=2026-11-22}}</ref>
+
+* '''Memory management and binary processing.''' Keep data in a binary format instead of as Java objects, to reduce garbage collection overhead and memory use; account for memory in bytes; and let operators that know the data types work directly on the binary data without serialization.
+* '''Cache-aware computation.''' Algorithms and data structures, such as sorting and hashing, laid out to make better use of CPU caches.
+* '''Code generation.''' Generate code at run time for expression evaluation and serialization, to use modern compilers and CPUs better.
+
+The work arrived over several releases. The Spark 1.4.0 release notes list SPARK-7081, a faster sort-based shuffle path, as "Initial performance improvements in project Tungsten".<ref name="r140">{{Cite web |url=https://spark.apache.org/releases/spark-release-1-4-0.html |title=Spark Release 1.4.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref>{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-7081 |title=SPARK-7081: Faster sort-based shuffle path using binary processing cache-aware sort |publisher=Apache Software Foundation JIRA |access-date=2026-11-22}}</ref> Phase 1 (SPARK-7075) has fix version 1.5.0, and the 1.5.0 release notes say that optimized execution with manually managed memory (Tungsten) was now on by default, together with code generation for expression evaluation.<ref name="jira7075" /><ref name="r150">{{Cite web |url=https://spark.apache.org/releases/spark-release-1-5-0.html |title=Spark Release 1.5.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> A phase 2 umbrella followed (SPARK-9697).<ref>{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-9697 |title=SPARK-9697: Project Tungsten (Phase 2) |publisher=Apache Software Foundation JIRA |access-date=2026-11-22}}</ref> Whole-stage code generation (SPARK-12795) shipped in Spark 2.0.0, and a 2016 Databricks post by Spark developers presented it as the core of a "second generation Tungsten engine".<ref name="jira12795">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-12795 |title=SPARK-12795: Whole stage codegen |publisher=Apache Software Foundation JIRA |access-date=2026-11-22}}</ref><ref name="blog2016">{{Cite web |url=https://www.databricks.com/blog/2016/05/23/apache-spark-as-a-compiler-joining-a-billion-rows-per-second-on-a-laptop.html |title=Apache Spark as a Compiler: Joining a Billion Rows per Second on a Laptop |publisher=Databricks |date=2016-05-23 |access-date=2026-11-22}}</ref> The Spark 2.0.0 release notes describe whole-stage code generation without using the Tungsten name.<ref>{{Cite web |url=https://spark.apache.org/releases/spark-release-2-0-0.html |title=Spark Release 2.0.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== What remains in Spark 4 ==
+Project Tungsten has no deprecation or removal in any Spark release. Its pieces are ordinary parts of the engine:
+
+* '''Tungsten memory.''' Spark's memory manager still allocates "Tungsten" memory pages for sorting, hashing and shuffle, on the JVM heap by default or off-heap through <code>sun.misc.Unsafe</code> when <code>spark.memory.offHeap.enabled</code> is true (default false, available since 1.6.0).<ref name="mm430" /><ref name="tmm430">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/java/org/apache/spark/memory/TaskMemoryManager.java |title=TaskMemoryManager.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref name="conf430">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md |title=Spark Configuration (docs/configuration.md at v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> See [[Spark memory management]].
+* '''The <code>UnsafeRow</code> format.''' Spark SQL's internal row format is backed by raw memory instead of Java objects: a null-tracking bit set, one 8-byte word per field, and a variable-length region for strings and other variable-length values.<ref name="unsaferow">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/catalyst/expressions/UnsafeRow.java |title=UnsafeRow.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+* '''Whole-stage code generation.''' Enabled by default through the internal setting <code>spark.sql.codegen.wholeStage</code> (default true, since 2.0.0). In <code>EXPLAIN</code> output, an operator compiled into a generated stage is prefixed with <code>*(n)</code>, where n is the code generation stage ID.<ref name="sqlconf430">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala |title=SQLConf.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref name="wscg430">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala |title=WholeStageCodegenExec.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> See [[Whole-stage code generation]].
+* '''The <code>tungsten-sort</code> shuffle alias.''' Spark 1.5.0 mapped <code>spark.shuffle.manager=tungsten-sort</code> to a separate <code>UnsafeShuffleManager</code>. SPARK-10708 merged it into the sort shuffle manager in 1.6.0, and since then <code>tungsten-sort</code> is an alias for <code>SortShuffleManager</code>, as it still is in 4.3.0.<ref name="env150">{{Cite web |url=https://github.com/apache/spark/blob/v1.5.0/core/src/main/scala/org/apache/spark/SparkEnv.scala |title=SparkEnv.scala (v1.5.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref>{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-10708 |title=SPARK-10708: Consolidate SortShuffleManager and UnsafeShuffleManager |publisher=Apache Software Foundation JIRA |access-date=2026-11-22}}</ref><ref name="sm430">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/shuffle/ShuffleManager.scala |title=ShuffleManager.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+=== The <code>spark.sql.tungsten.enabled</code> flag ===
+The one Tungsten item that was deprecated is a configuration flag. In Spark 1.5.0, <code>spark.sql.tungsten.enabled</code> (default true) switched the Tungsten execution backend and code generation on or off.<ref name="r150" /><ref>{{Cite web |url=https://github.com/apache/spark/blob/v1.5.0/sql/core/src/main/scala/org/apache/spark/sql/SQLConf.scala |title=SQLConf.scala (v1.5.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Spark 1.6.0 removed the option to turn off the unsafe (Tungsten) and code generation paths (SPARK-11644)<ref>{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-11644 |title=SPARK-11644: Remove the option to turn off unsafe and codegen |publisher=Apache Software Foundation JIRA |access-date=2026-11-22}}</ref> and moved the flag to a list of deprecated keys: setting it logged a warning that the property "is deprecated and will be ignored. Tungsten will continue to be used."<ref>{{Cite web |url=https://github.com/apache/spark/blob/v1.6.0/sql/core/src/main/scala/org/apache/spark/sql/execution/commands.scala |title=commands.scala (v1.6.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> By Spark 2.0.0 the <code>SET</code> command no longer has any special handling for it.<ref>{{Cite web |url=https://github.com/apache/spark/blob/v2.0.0/sql/core/src/main/scala/org/apache/spark/sql/execution/command/SetCommand.scala |title=SetCommand.scala (v2.0.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> There has been no way to turn Tungsten off as a whole since 1.6.0.
+
+== Example ==
+This PySpark query runs a filter and an aggregation. After the query has run, <code>explain()</code> shows the final adaptive plan, where the <code>*(1)</code> prefix marks the three operators that were compiled together into one generated function.
+
+<syntaxhighlight lang="python">
+df = spark.range(1000).filter("id % 2 = 0").selectExpr("sum(id)")
+df.collect()
+df.explain()
+</syntaxhighlight>
+
+Part of the output from a Spark 4.3 build:
+
+<syntaxhighlight lang="text">
+   ResultQueryStage 0
+   +- *(1) HashAggregate(keys=[], functions=[sum(id#0L)])
+      +- *(1) Filter ((id#0L % 2) = 0)
+         +- *(1) Range (0, 1000, step=1, splits=1)
+</syntaxhighlight>
+
+== What Tungsten is not ==
+* '''Not the optimizer.''' The [[Catalyst optimizer]] decides what plan to run; Tungsten work concerns how the chosen physical operators use memory and CPU. The MLlib guide, for example, lists "Tungsten and Catalyst optimizations" as benefits of DataFrames.<ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/docs/ml-guide.md |title=Machine Learning Library (MLlib) Guide (docs/ml-guide.md at v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+* '''Not a native engine.''' Tungsten code runs in the JVM and generates Java code. Native execution engines for Spark, such as Apache Gluten (with Velox) and Apache DataFusion Comet, replace JVM operators with native code; Photon is a proprietary Databricks engine. See [[Native execution engine (Spark)]].
+* '''Not available to RDD code.''' The binary row format and generated code apply to DataFrame, Dataset and SQL operators, which know the data types. Programs that use the [[RDD]] API with arbitrary JVM objects do not get these benefits.<ref name="jira7075" />
+
+== See also ==
+* [[Catalyst optimizer]]
+* [[Whole-stage code generation]]
+* [[Spark memory management]]
+* [[Shuffle]]
+* [[Native execution engine (Spark)]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

@@ -1,0 +1,90 @@
+{{Infobox concept
+| name            = Iceberg position delete
+| also_known_as   = Position delete file; positional delete
+| field           = Table formats
+| introduced      = [[Apache Iceberg]] format version 2
+| key_parts       = Data file path, row position, optional deleted row values
+| implementations = [[Apache Iceberg]]
+| related         = [[Deletion vector]], [[Copy-on-write and merge-on-read]], [[Small files problem]]
+}}
+{{Verified|2026-11-22|the Apache Iceberg table spec at tags apache-iceberg-1.8.0, apache-iceberg-1.11.0 and apache-iceberg-1.12.0, the Iceberg 1.8.0, 1.9.0, 1.11.0 and 1.12.0 release notes, TableMetadata.java and the configuration, Spark queries and Spark procedures documentation at apache-iceberg-1.12.0}}
+{{Status|deprecated |since=Iceberg format version 3 |replacement=[[Deletion vector|deletion vectors]] |note=Writers must not add position delete files to v3 tables; existing ones in tables upgraded from v2 stay valid. Position delete files remain the normal merge-on-read output for v2 tables, and v2 is still the default format version in Iceberg 1.12.0. |ref=<ref name="spec">{{Cite web |url=https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md |title=Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>}}
+
+In [[Apache Iceberg]], a '''position delete''' marks one row as deleted by naming the data file that holds it and the row's position in that file, counting from zero. In format version 2, position deletes are stored in '''position delete files''', which are separate data files of (file path, position) pairs that readers apply when they scan the table.<ref name="spec" /> Format version 3 deprecates position delete files and stores position deletes as [[deletion vector]]s instead, one bitmap per data file.<ref name="spec" /> Position delete files are one of the ways Iceberg implements [[Copy-on-write and merge-on-read|merge-on-read]].
+
+== Status ==
+The Iceberg table spec marks position delete files as deprecated in format version 3. Its section on position delete files says that existing position deletes must be written to deletion vectors when the deletes for a data file are next updated, and the row-level delete section says that position delete files must not be added to v3 tables, but existing position delete files are valid.<ref name="spec" /> The same rules are in the spec at the apache-iceberg-1.8.0 tag, the first release that could write deletion vectors.<ref name="spec180">{{Cite web |url=https://github.com/apache/iceberg/blob/apache-iceberg-1.8.0/format/spec.md |title=Iceberg Table Spec (format/spec.md at apache-iceberg-1.8.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref name="releases">{{Cite web |url=https://iceberg.apache.org/releases/ |title=Apache Iceberg Releases |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+The deprecation applies to the format version, not to the Iceberg library. Iceberg 1.12.0 still creates new tables with format version 2 unless <code>format-version</code> is set, and in a v2 table a merge-on-read <code>DELETE</code>, <code>UPDATE</code> or <code>MERGE</code> still writes position delete files.<ref name="tablemeta">{{Cite web |url=https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableMetadata.java |title=TableMetadata.java (apache-iceberg-1.12.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref name="config">{{Cite web |url=https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md |title=Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Position delete files are deprecated only for tables that have moved to format version 3 or later.
+
+One part of the v2 design has been deprecated and removed in the Java library. The v2 spec allows a position delete file to also store the deleted row's values, but the spec notes that no implementation writes them; the Java implementation deprecated reading and writing that column in 1.11.0, and the 1.12.0 release notes list the removal of position delete files with row data.<ref name="spec" /><ref name="releases" />
+
+== How it works ==
+A position delete file stores rows of a struct called <code>file_position_delete</code>. Each row has a <code>file_path</code>, the full URI of the target data file, and a <code>pos</code>, the ordinal position of the deleted row in that file. A third, optional column, <code>row</code>, can hold the deleted row's values.<ref name="spec" /> The rows must be sorted by <code>file_path</code> and then <code>pos</code>, so that a columnar reader can skip entries for other files and can apply deletes while it streams through a data file instead of holding them in memory.<ref name="spec" />
+
+At read time, a position delete file applies to a data file in the same partition whose data sequence number is less than or equal to the delete file's, unless a deletion vector already covers that data file. Because the comparison includes equal sequence numbers, a delete can remove rows added in the same commit.<ref name="spec" /> One position delete file can hold deletes for many data files. When all its deletes are for one data file, the manifest entry can record that file in <code>referenced_data_file</code>, which lets planners skip the delete file for every other data file.<ref name="spec" />
+
+Each delete operation adds new delete files, so a table that takes many small row-level changes collects many small position delete files. Iceberg provides the <code>rewrite_position_delete_files</code> Spark procedure to compact them and to drop entries that point to data files that are no longer live.<ref name="procs">{{Cite web |url=https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md |title=Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> This is one form of the [[small files problem]].
+
+== Position delete file compared with related mechanisms ==
+{| class="wikitable"
+! !! Position delete file !! Deletion vector !! Equality delete file
+|-
+! Format versions
+| v2; deprecated in v3, not allowed for new writes<ref name="spec" />
+| v3 and later<ref name="spec" />
+| v2 and later<ref name="spec" />
+|-
+! Identifies rows by
+| Data file path and row position
+| Row position, as a bitmap tied to one data file
+| Values of one or more columns, such as <code>id = 5</code>
+|-
+! Files per data file
+| Many; any number of delete files can cover a data file
+| At most one per data file in a snapshot
+| Many
+|-
+! Stored as
+| A Parquet, Avro or ORC file; the spec recommends the table's default file format
+| A blob in a Puffin file
+| A Parquet, Avro or ORC file
+|}
+<ref name="spec" />
+
+Equality deletes are not affected by the v3 change. They delete rows by value rather than by position, and v3 tables can still add them.<ref name="spec" />
+
+== Upgrading to format version 3 ==
+When a v2 table is upgraded to v3, its existing position delete files stay in table metadata and still apply. The first time a writer adds a deletion vector for a data file, it must merge that file's existing position deletes into the vector, and from then on readers can ignore position delete files that match a data file with a vector.<ref name="spec" /> A position delete file that covers several data files has to stay in metadata until every data file it covers has a deletion vector.<ref name="spec" /> Iceberg 1.9.0 added a Spark action to rewrite v2 position deletes as v3 deletion vectors.<ref name="releases" />
+
+== Example ==
+In Spark with an Iceberg catalog, a merge-on-read <code>DELETE</code> on a v2 table writes a position delete file, which the <code>position_deletes</code> metadata table shows:<ref name="queries">{{Cite web |url=https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md |title=Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref name="config" />
+
+<syntaxhighlight lang="sql">
+CREATE TABLE demo.db.orders (id BIGINT, status STRING)
+USING iceberg
+TBLPROPERTIES ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+
+INSERT INTO demo.db.orders VALUES (1, 'open'), (2, 'open'), (3, 'closed');
+DELETE FROM demo.db.orders WHERE id = 2;
+
+SELECT file_path, pos, delete_file_path FROM demo.db.orders.position_deletes;
+</syntaxhighlight>
+
+With <code>'format-version' = '3'</code>, the same <code>DELETE</code> writes a deletion vector instead; Iceberg 1.8.0 added support for showing deletion vectors in the <code>position_deletes</code> table.<ref name="releases" />
+
+== See also ==
+* [[Deletion vector]]
+* [[Copy-on-write and merge-on-read]]
+* [[Apache Iceberg]]
+* [[Small files problem]]
+* [[Open table format]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Table formats]]
