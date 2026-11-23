@@ -1,0 +1,159 @@
+{{Infobox concept
+| name            = Logical plan and physical plan
+| also_known_as   = Query plan, execution plan, EXPLAIN output
+| field           = Query optimization
+| key_parts       = Parsed (unresolved) logical plan, analyzed logical plan, optimized logical plan, physical plan, <code>EXPLAIN</code> modes
+| implementations = [[Apache Spark]]
+| related         = [[Catalyst optimizer]], [[Whole-stage code generation]], [[Adaptive Query Execution]], [[Cost-based optimizer (Spark)]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/sql-ref-syntax-qry-explain.md, docs/web-ui.md, python/pyspark/sql/dataframe.py, WholeStageCodegenExec.scala), the SIGMOD 2015 Spark SQL paper and EXPLAIN output from a PySpark 4.3.0 run}}
+
+In [[Apache Spark]], a '''logical plan''' is a tree that describes what a query computes (which tables, filters, joins and aggregates) without saying how, and a '''physical plan''' is the tree of executable operators, such as <code>SortMergeJoin</code> or <code>HashAggregate</code>, that Spark actually runs on the cluster.<ref name="explain">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-ref-syntax-qry-explain.html |title=EXPLAIN (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="paper">{{Cite web |url=https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf |title=Spark SQL: Relational Data Processing in Spark (SIGMOD 2015) |publisher=Armbrust et al., Databricks, MIT CSAIL and AMPLab UC Berkeley |access-date=2026-11-23}}</ref> The [[Catalyst optimizer]] produces three logical plans and one physical plan for every SQL query or DataFrame. <code>EXPLAIN</code> in SQL and <code>DataFrame.explain()</code> in PySpark print them, and reading them is the main way to find out why a query is slow.
+
+== What are the four plans? ==
+{| class="wikitable"
+! Plan !! Produced by !! What it contains !! Marker in EXPLAIN EXTENDED
+|-
+| Parsed logical plan || The SQL parser or the DataFrame API || The query as written; table and column names are not yet checked. Unresolved names start with an apostrophe, for example <code>'sum('id)</code> || <code>== Parsed Logical Plan ==</code>
+|-
+| Analyzed logical plan || The analyzer || Names resolved against the catalog and turned into typed attributes with IDs, such as <code>id#0L</code>; the output schema is printed first || <code>== Analyzed Logical Plan ==</code>
+|-
+| Optimized logical plan || The logical optimizer || The analyzed plan after optimization rules: constants folded, filters pushed down, columns pruned || <code>== Optimized Logical Plan ==</code>
+|-
+| Physical plan || The planner, then [[Adaptive Query Execution]] at run time || Concrete operators, exchanges (shuffles) and code generation stages || <code>== Physical Plan ==</code>
+|}
+
+The Spark documentation describes the steps in the same terms: the parsed logical plan is an unresolved plan extracted from the query; analysis translates unresolved attributes and relations into fully typed objects; and the optimized logical plan goes through a set of optimization rules, resulting in the physical plan.<ref name="explain" />
+
+== How do you read EXPLAIN EXTENDED? ==
+This PySpark 4.3.0 example filters and sums a range of numbers:
+
+<syntaxhighlight lang="python">
+df = spark.range(1000).filter("id % 2 = 0").selectExpr("sum(id)")
+df.explain(mode="extended")
+</syntaxhighlight>
+
+<syntaxhighlight lang="text">
+== Parsed Logical Plan ==
+'Project [unresolvedalias('sum('id))]
++- Filter ((id#0L % cast(2 as bigint)) = cast(0 as bigint))
+   +- Range (0, 1000, step=1, splits=Some(2))
+
+== Analyzed Logical Plan ==
+sum(id): bigint
+Aggregate [sum(id#0L) AS sum(id)#5L]
++- Filter ((id#0L % cast(2 as bigint)) = cast(0 as bigint))
+   +- Range (0, 1000, step=1, splits=Some(2))
+
+== Optimized Logical Plan ==
+Aggregate [sum(id#0L) AS sum(id)#5L]
++- Filter ((id#0L % 2) = 0)
+   +- Range (0, 1000, step=1, splits=Some(2))
+
+== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- HashAggregate(keys=[], functions=[sum(id#0L)], output=[sum(id)#5L])
+   +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=15]
+      +- HashAggregate(keys=[], functions=[partial_sum(id#0L)], output=[sum#7L])
+         +- Filter ((id#0L % 2) = 0)
+            +- Range (0, 1000, step=1, splits=2)
+</syntaxhighlight>
+
+Plans are trees printed with the root at the top; data flows from the bottom (the scan) up. Each line is one operator, and <code>+-</code> and <code>:-</code> mark its children. The differences between sections show Catalyst's work:
+
+* '''Parsed to analyzed.''' <code>'sum('id)</code> became <code>sum(id#0L)</code> of type <code>bigint</code>, and the projection with an aggregate became an <code>Aggregate</code> node. The number after <code>#</code> is the attribute ID that the analyzer assigned.
+* '''Analyzed to optimized.''' <code>cast(2 as bigint)</code> was folded into the literal <code>2</code>; this is the <code>ConstantFolding</code> rule.
+* '''Optimized to physical.''' The single logical <code>Aggregate</code> became two <code>HashAggregate</code> operators around an <code>Exchange</code>: a <code>partial_sum</code> in each task, a shuffle into one partition, then the final <code>sum</code>.
+
+The physical plan starts with <code>AdaptiveSparkPlan isFinalPlan=false</code> because [[Adaptive Query Execution]] is on by default; the plan printed before the query runs is the initial plan, and AQE may change it during execution. Calling <code>explain()</code> after an action prints both a <code>Final Plan</code> and the <code>Initial Plan</code>, with the final plan showing query stages and nodes such as <code>AQEShuffleRead coalesced</code>.
+
+== EXPLAIN modes ==
+<code>EXPLAIN</code> takes one optional mode; <code>df.explain(mode=...)</code> accepts the same names in lowercase.<ref name="explain" /><ref name="pydf">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py |title=dataframe.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+{| class="wikitable"
+! SQL !! PySpark <code>mode</code> !! Output
+|-
+| <code>EXPLAIN</code> || <code>"simple"</code> (default) || Physical plan only
+|-
+| <code>EXPLAIN EXTENDED</code> || <code>"extended"</code> || Parsed, analyzed and optimized logical plans and the physical plan
+|-
+| <code>EXPLAIN FORMATTED</code> || <code>"formatted"</code> || Two sections: a short physical plan outline and the details of each node
+|-
+| <code>EXPLAIN CODEGEN</code> || <code>"codegen"</code> || Physical plan and the generated Java code, if any (see [[Whole-stage code generation]])
+|-
+| <code>EXPLAIN COST</code> || <code>"cost"</code> || Optimized logical plan with statistics, if available (see [[Cost-based optimizer (Spark)]])
+|}
+
+== How do you read EXPLAIN FORMATTED? ==
+<code>EXPLAIN FORMATTED</code> prints the physical plan as a short outline with a number in brackets for each node, followed by one block of details per number. Operators inside a [[Whole-stage code generation|whole-stage code generation]] stage are marked with <code>*</code> in the outline and with <code>[codegen id : n]</code> in their block.<ref name="explain" /> This PySpark 4.3.0 example reads a Parquet file, filters it and counts rows per group, with [[Adaptive Query Execution]] turned off:
+
+<syntaxhighlight lang="python">
+df = spark.read.parquet("/data/pf").filter("id > 10").groupBy("g").count()
+df.explain(mode="formatted")
+</syntaxhighlight>
+
+<syntaxhighlight lang="text">
+== Physical Plan ==
+* HashAggregate (7)
++- Exchange (6)
+   +- * HashAggregate (5)
+      +- * Project (4)
+         +- * Filter (3)
+            +- * ColumnarToRow (2)
+               +- Scan parquet  (1)
+
+(1) Scan parquet
+Output [2]: [id#2L, g#3L]
+Batched: true
+Location: InMemoryFileIndex [file:/data/pf]
+PushedFilters: [IsNotNull(id), GreaterThan(id,10)]
+ReadSchema: struct<id:bigint,g:bigint>
+
+(3) Filter [codegen id : 1]
+Input [2]: [id#2L, g#3L]
+Condition : (isnotnull(id#2L) AND (id#2L > 10))
+
+(6) Exchange
+Input [2]: [g#3L, count#10L]
+Arguments: hashpartitioning(g#3L, 200), ENSURE_REQUIREMENTS, [plan_id=48]
+</syntaxhighlight>
+
+Blocks (2), (4), (5) and (7) are left out above, and the file path is shortened. The outline shows the shape at a glance: two code generation stages (1 and 2) separated by one shuffle. The detail blocks hold the long argument lists, such as the filters pushed to the Parquet reader (see [[Predicate pushdown]]) and the schema actually read, which would make a single-line tree hard to read.
+
+== Physical plan operators worth recognizing ==
+{| class="wikitable"
+! Operator !! Meaning
+|-
+| <code>Exchange hashpartitioning(...)</code>, <code>rangepartitioning</code>, <code>SinglePartition</code> || A [[shuffle]], and therefore a stage boundary (see [[Narrow and wide transformations]])
+|-
+| <code>BroadcastExchange</code> || The small side of a [[broadcast join]], collected and sent to every executor
+|-
+| <code>BroadcastHashJoin</code>, <code>SortMergeJoin</code>, <code>ShuffledHashJoin</code> || The join strategy chosen (see [[Broadcast join]], [[Sort-merge join]], [[Shuffle hash join]])
+|-
+| <code>HashAggregate</code> with <code>partial_</code> functions || The map-side half of a two-phase aggregation
+|-
+| <code>FileScan parquet</code> with <code>PushedFilters</code> || A Parquet scan and the filters handed to the reader (see [[Predicate pushdown]])
+|-
+| <code>*(n)</code> prefix || The operator is compiled into whole-stage code generation stage ''n''<ref name="wscg">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala |title=WholeStageCodegenExec.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| <code>ReusedExchange</code> || The output of an identical exchange elsewhere in the plan is reused instead of being computed twice
+|}
+
+The Spark web UI shows the same plans. On the SQL / DataFrame tab, each query's detail page draws the physical plan as a graph with runtime metrics, and a "Details" link expands the parsed, analyzed and optimized logical plans and the physical plan.<ref name="webui">{{Cite web |url=https://spark.apache.org/docs/4.3.0/web-ui.html |title=Web UI (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== See also ==
+* [[Catalyst optimizer]]
+* [[Whole-stage code generation]]
+* [[Adaptive Query Execution]]
+* [[Cost-based optimizer (Spark)]]
+* [[Narrow and wide transformations]]
+* [[Predicate pushdown]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
