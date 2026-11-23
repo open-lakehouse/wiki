@@ -6,18 +6,20 @@
 | implementations = Applies to any shuffle-based engine; usually written by hand in [[Apache Spark]]
 | related         = [[Data skew]], [[Shuffle]], [[Adaptive Query Execution]], [[Join strategy hints]]
 }}
-{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/sql-performance-tuning.md, adaptive/OptimizeSkewedJoin.scala, python/pyspark/sql/functions) and SPARK-29544}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/sql-performance-tuning.md, adaptive/OptimizeSkewedJoin.scala, python/pyspark/sql/functions, docs/rdd-programming-guide.md), SPARK-29544 and the Databricks skew and spill guide}}
 
 '''Salting''' is a manual technique for [[data skew]] in which a random number, the salt, is added to a hot join or grouping key so that the rows for that key are spread over several tasks instead of one. In [[Apache Spark]] before 3.0 the engine had no automatic skew join handling, so salting was done by hand; since Spark 3.0, [[Adaptive Query Execution]] (AQE) splits most skewed joins automatically, and salting is kept for the cases AQE does not cover.<ref name="perf">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html |title=Performance Tuning (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="spark29544">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-29544 |title=SPARK-29544: Optimize skewed join at runtime with new Adaptive Execution |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref>
 
 == How salting works ==
-A [[shuffle]] sends all rows with the same key to the same partition. If one key holds most of the rows, one task does most of the work. Salting changes the shuffle key from <code>key</code> to <code>(key, salt)</code>, where <code>salt</code> is an integer from 0 to N - 1:
+A [[shuffle]] sends all rows with the same key to the same partition. If one key holds most of the rows, one task does most of the work.<ref name="shuffle">{{Cite web |url=https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html#shuffle-operations |title=RDD Programming Guide: Shuffle operations (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The Databricks guide to skew describes the remedy as appending a random bucket suffix to the skewed keys, and, for an aggregation, grouping and aggregating in two stages.<ref name="dbxskew">{{Cite web |url=https://docs.databricks.com/aws/en/optimizations/spark-ui-guide/long-spark-stage-page |title=Skew and spill |publisher=Databricks |access-date=2026-11-23}}</ref> For a join, salting changes the shuffle key from <code>key</code> to <code>(key, salt)</code>, where <code>salt</code> is an integer from 0 to N - 1:
 
 # On the large, skewed side, add a column with a random salt for each row.
-# On the other side, replicate each row N times, once per salt value (for example with <code>explode</code> over a sequence).
+# On the other side, replicate each row N times, once per salt value (for example with <code>explode</code> over a sequence, which returns one row per array element).<ref name="pyfuncs" />
 # Join on both the original key and the salt.
 
-Each hot key is now split across N shuffle partitions, and every row still meets every matching row from the other side, so the join result is the same. The cost is that the other side grows N times, so N is kept as small as the skew allows.
+Each hot key is now split across N shuffle partitions. Because each salted row carries exactly one salt value and the other side has a copy for every value, each salted row still meets every matching row from the other side exactly once. The cost is that the other side grows N times, so N is kept as small as the skew allows.
+
+The result is unchanged only when no row of the replicated side has to appear on its own. That holds for an inner join, a left outer join that preserves the salted side, and a left semi or left anti join with the salted side on the left. It does not hold when the join must keep unmatched rows of the replicated side, as a right outer join that preserves the replicated side or a full outer join does: an unmatched replicated row then appears once per salt value, N times instead of once.
 
 == Example in PySpark ==
 <syntaxhighlight lang="python">
@@ -36,8 +38,20 @@ joined = orders_salted.join(customers_salted, ["customer_id", "salt"]).drop("sal
 
 <code>rand()</code>, <code>sequence()</code> and <code>explode()</code> are built-in functions of <code>pyspark.sql.functions</code>.<ref name="pyfuncs">{{Cite web |url=https://spark.apache.org/docs/4.3.0/api/python/reference/pyspark.sql/functions.html |title=Functions (PySpark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> A variant salts only the known hot keys and leaves other keys unsalted, which keeps the replicated side small.
 
+=== Salting a full outer join ===
+A full outer join can be rebuilt from parts that salt correctly: a salted left outer join that keeps every row of the skewed side, plus the rows of the other side that have no match, found with an unsalted left anti join against the distinct keys of the skewed side.
+
+<syntaxhighlight lang="python">
+matched_or_left = orders_salted.join(customers_salted, ["customer_id", "salt"], "left").drop("salt")
+
+order_keys = orders.select("customer_id").distinct()
+right_only = customers.join(order_keys, "customer_id", "left_anti")
+
+full = matched_or_left.unionByName(right_only, allowMissingColumns=True)
+</syntaxhighlight>
+
 === Salting an aggregation ===
-For a skewed <code>GROUP BY</code>, salting runs the aggregation in two steps: first group by <code>(key, salt)</code>, then group the partial results by <code>key</code>. This works for aggregates that can be combined, such as <code>sum</code>, <code>count</code>, <code>min</code> and <code>max</code>; an average is computed from a salted sum and a salted count.
+For a skewed <code>GROUP BY</code>, salting runs the aggregation in two steps: first group by <code>(key, salt)</code>, then group the partial results by <code>key</code>.<ref name="dbxskew" /> This works for aggregates that can be combined, such as <code>sum</code>, <code>count</code>, <code>min</code> and <code>max</code>; an average is computed from a salted sum and a salted count.
 
 == When does AQE make salting unnecessary? ==
 AQE skew join handling, added in Spark 3.0.0 and on by default whenever AQE is on (the default since Spark 3.2.0), detects a skewed shuffle partition at runtime and splits it into smaller tasks, replicating the matching partition of the other side. That is the same idea as salting, done by the engine and only for the partitions that need it.<ref name="perf" /><ref name="spark29544" /> A partition counts as skewed when it is over 5 times the median size and over 256 MB, by default.<ref name="perf" />
@@ -66,7 +80,7 @@ For an inner join, a left or right outer join on the side that can be split, or 
 | Salting
 | The user, in the query
 | Replicates the whole other side N times
-| Any join; also aggregations
+| Inner joins; left outer, left semi and left anti joins with the salted side on the left; full outer joins only when rebuilt as above; also aggregations
 |}
 
 == See also ==
