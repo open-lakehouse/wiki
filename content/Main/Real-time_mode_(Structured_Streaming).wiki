@@ -1,0 +1,107 @@
+{{Infobox concept
+| name            = Real-time mode
+| also_known_as   = Real-time Mode (RTM), real-time trigger
+| field           = [[Stream processing]]
+| introduced      = Apache Spark 4.1.0 (2025)
+| key_parts       = Real-time trigger, long-running tasks, pipelined shuffle, checkpoint interval, update output mode
+| implementations = [[Structured Streaming]] in [[Apache Spark]] 4.1.0 and later
+| related         = [[Trigger (Structured Streaming)]], [[Structured Streaming]], [[transformWithState]], [[Exactly-once semantics]]
+}}
+{{Verified|2026-11-23|docs/streaming/real-time-mode.md and Trigger.java at tag v4.3.0, Trigger.java at v4.1.0 and v4.2.0, python/pyspark/sql/streaming/readwriter.py at v4.1.0 and v4.3.0, SQLConf.scala at v4.3.0, the Spark 4.1.0, 4.2.0 and 4.3.0 release notes, and SPARK-53736, SPARK-53737, SPARK-54660 and SPARK-57281}}
+{{Status|active |since=Apache Spark 4.1.0 |note=The <code>Trigger.RealTime</code> methods carried the <code>@Experimental</code> annotation in Spark 4.1.0; SPARK-57281, listed in the Spark 4.3.0 release notes, removed it, and the Spark 4.3.0 documentation does not label Real-time mode experimental. |ref=<ref name="jira57281">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-57281 |title=SPARK-57281: Remove @Experimental annotation from Real-time Mode trigger APIs |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref>}}
+
+In [[Apache Spark]] [[Structured Streaming]], '''real-time mode''' (Real-time Mode, RTM) is a streaming execution mode that runs long-lived tasks which process and emit each record as it arrives, instead of running a new short job for every micro-batch, to reach millisecond-scale end-to-end latency with the same DataFrame APIs and exactly-once processing guarantees.<ref name="rtm">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/real-time-mode.html |title=Real-time Mode (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> It was introduced in Spark 4.1.0 for stateless Scala queries and is enabled with a real-time [[Trigger (Structured Streaming)|trigger]] on the streaming write.<ref name="r410">{{Cite web |url=https://spark.apache.org/releases/spark-release-4.1.0.html |title=Spark Release 4.1.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark 4.3.0 added a first set of stateful operations: deduplication, streaming aggregation and the Scala and Java [[transformWithState]] API.<ref name="r430">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-3-0.html |title=Spark Release 4.3.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== What is real-time mode? ==
+Real-time mode is an alternative to the default micro-batch engine of Structured Streaming. The Spark 4.3.0 documentation describes it as aimed at operational workloads that must react to data as soon as it arrives, and gives fraud detection, real-time alerting and live personalization as examples.<ref name="rtm" /> The query code is the same as for a micro-batch query; only the trigger changes.<ref name="rtm" />
+
+Real-time mode is not the same as continuous processing, the older low-latency mode started with <code>Trigger.Continuous</code>. The documentation calls continuous processing experimental and legacy, notes that it supports only map-like operations with at-least-once guarantees, and recommends real-time mode for new low-latency workloads.<ref name="rtm" />
+
+== How does real-time mode work? ==
+In micro-batch execution, the driver plans each batch and launches a fresh set of short tasks, and that fixed per-batch overhead sets a latency floor of about 100 milliseconds. Real-time mode instead launches one long-running task per input partition for the duration of a long batch, so records flow from source through transformations to sink without waiting for a batch boundary. The documentation puts the resulting latency at roughly the time to process and ship one record, often a few milliseconds.<ref name="rtm" />
+
+In real-time mode the trigger duration is mainly a '''checkpoint interval''', not a latency target. With the default duration of 5 minutes, results can still be emitted within milliseconds; the duration controls how often the query commits progress and starts the next batch. Batch-scoped work, such as advancing the [[watermark]] and firing processing-time timers on idle partitions, can wait for the boundary.<ref name="rtm" /> A shorter duration gives finer-grained recovery but adds more commit gaps, which can raise tail latency.<ref name="rtm" />
+
+Stateful operators need records grouped by key, which normally requires a [[shuffle]] whose producer stage finishes before the consumer stage starts. Because a real-time task never finishes its batch, Spark 4.3.0 runs these shuffles as a '''pipelined shuffle''': producer and consumer stages are scheduled at the same time, and shuffle data is streamed over the network record by record rather than written to files. This is enabled automatically.<ref name="rtm" /> The Spark 4.3.0 release notes describe stateful real-time queries as reaching end-to-end latency on the order of 100 milliseconds.<ref name="r430" />
+
+== How is real-time mode enabled? ==
+Real-time mode is enabled by setting a real-time trigger. In Scala and Java the trigger is <code>Trigger.RealTime()</code>, with forms that take a duration string, milliseconds, a value and <code>TimeUnit</code>, or a Scala <code>Duration</code>; with no argument the duration is 5 minutes.<ref name="trig430">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/java/org/apache/spark/sql/streaming/Trigger.java |title=sql/api/src/main/java/org/apache/spark/sql/streaming/Trigger.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> In PySpark the trigger is the <code>realTime</code> keyword of <code>DataStreamWriter.trigger()</code>, and a duration string is required.<ref name="rtm" /> The PySpark keyword was added in Spark 4.2.0 (SPARK-54660); it is not in the 4.1.0 PySpark API.<ref name="r420">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-2-0.html |title=Spark Release 4.2.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.1.0/python/pyspark/sql/streaming/readwriter.py |title=python/pyspark/sql/streaming/readwriter.py (v4.1.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The [[Spark Connect]] Python client also accepts <code>realTime</code> at v4.3.0.<ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/streaming/readwriter.py |title=python/pyspark/sql/connect/streaming/readwriter.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+The following PySpark query (Spark 4.2.0 or later) reads a Kafka topic, drops duplicate keys and writes to another Kafka topic in real-time mode. Deduplication needs Spark 4.3.0.<ref name="rtm" />
+
+<syntaxhighlight lang="python">
+query = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "host1:9092")
+    .option("subscribe", "input-topic")
+    .load()
+    .selectExpr("CAST(key AS STRING) AS key", "CAST(value AS STRING) AS value")
+    .dropDuplicates(["key"])
+    .writeStream.format("kafka")
+    .option("kafka.bootstrap.servers", "host1:9092")
+    .option("topic", "output-topic")
+    .option("checkpointLocation", "/tmp/checkpoints/rtm-dedup")
+    .outputMode("update")
+    .trigger(realTime="5 minutes")
+    .start()
+)
+</syntaxhighlight>
+
+== What are the requirements and limits? ==
+A real-time query is checked when it starts. The Spark 4.3.0 documentation lists these requirements:<ref name="rtm" />
+* The output mode must be <code>update</code>; other modes fail with <code>STREAMING_REAL_TIME_MODE.OUTPUT_MODE_NOT_SUPPORTED</code>.
+* A <code>checkpointLocation</code> is required.
+* The trigger duration must be at least <code>spark.sql.streaming.realTimeMode.minBatchDuration</code>, which defaults to 5000 milliseconds; month-based intervals are not accepted.
+* Stateful queries do not support asynchronous progress tracking.
+
+Operators and sinks are checked against an allowlist before the query starts, controlled by <code>spark.sql.streaming.realTimeMode.allowlistCheck</code> (default <code>true</code>). Both settings were added in Spark 4.1.0.<ref name="sqlconf">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala |title=SQLConf.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+For stateful real-time queries, Spark 4.3.0 applies soft defaults at query start: the RocksDB [[state store]] provider, state store checkpoint format version 2, and RocksDB changelog checkpointing. Format version 1 is rejected unless <code>spark.sql.streaming.realTimeMode.dangerouslyAllowCheckpointV1.enabled</code> is set to <code>true</code>, which the documentation describes as unsafe for stateful queries.<ref name="rtm" />
+
+=== Which sources, sinks and operations are supported? ===
+{| class="wikitable"
+! Area !! Supported in Spark 4.3.0 !! Not supported
+|-
+| Sources || Kafka || Other sources, including the built-in <code>rate</code> source
+|-
+| Sinks || Kafka, <code>foreach</code> (<code>ForeachWriter</code>), console, memory || <code>foreachBatch</code> and other sinks
+|-
+| Stateless operations (since 4.1.0) || Projections, filters, UDFs, <code>explode</code>, unions of distinct sources, stream-static joins with a broadcast static side || Unions that read the same source twice
+|-
+| Stateful operations (since 4.3.0) || <code>dropDuplicates</code>, streaming aggregation including windowed aggregation, Scala and Java <code>transformWithState</code>, <code>withWatermark</code> || Stream-stream joins, <code>flatMapGroupsWithState</code>, session windows, <code>dropDuplicatesWithinWatermark</code>, PySpark <code>transformWithState</code> and <code>transformWithStateInPandas</code>, range partitioning
+|}
+All rows are from the Spark 4.3.0 Real-time Mode documentation.<ref name="rtm" />
+
+== What delivery guarantees does real-time mode give? ==
+Real-time mode gives the same exactly-once processing guarantee as the micro-batch engine: each input record affects engine-managed state once, across failures and restarts. End-to-end delivery depends on the sink. Offsets are committed at the end of each batch, after records have reached the sink, so a failure can cause records to be written again; the built-in Kafka sink is at-least-once, and Spark does not yet ship an exactly-once sink for real-time mode.<ref name="rtm" /> See [[Exactly-once semantics]].
+
+== History ==
+Real-time mode was developed under the umbrella issue SPARK-53736, "Real-time Mode in Structured Streaming (Scala stateless support)", created on 27 September 2025, with fix version 4.1.0; SPARK-53737 added the trigger.<ref name="jira53736">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-53736 |title=SPARK-53736: Real-time Mode in Structured Streaming (Scala stateless support) |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref><ref>{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-53737 |title=SPARK-53737: Add Real-time Mode trigger |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref> The Spark 4.1.0 release notes call it the first official support for Structured Streaming queries in real-time mode.<ref name="r410" />
+
+{| class="wikitable"
+! Spark release !! Real-time mode change
+|-
+| 4.1.0 || Real-time trigger and stateless Scala and Java queries; <code>Trigger.RealTime</code> marked <code>@Experimental</code><ref name="r410" /><ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.1.0/sql/api/src/main/java/org/apache/spark/sql/streaming/Trigger.java |title=sql/api/src/main/java/org/apache/spark/sql/streaming/Trigger.java (v4.1.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| 4.2.0 || PySpark <code>realTime</code> trigger keyword (SPARK-54660)<ref name="r420" />
+|-
+| 4.3.0 || Stateful queries on pipelined shuffles (SPARK-58508, SPARK-58635, SPARK-57228); async progress tracking (SPARK-58131); <code>@Experimental</code> removed (SPARK-57281)<ref name="r430" /><ref name="jira57281" />
+|}
+
+== See also ==
+* [[Trigger (Structured Streaming)]]
+* [[Structured Streaming]]
+* [[transformWithState]]
+* [[Exactly-once semantics]]
+* [[Stream processing]]
+* [[Streaming lakehouse]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Pipelines and orchestration]]
+[[Category:Apache Spark]]
