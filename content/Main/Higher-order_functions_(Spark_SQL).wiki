@@ -1,0 +1,125 @@
+{{Infobox concept
+| name            = Higher-order functions (Spark SQL)
+| also_known_as   = Lambda functions, HOFs
+| field           = Query languages, nested data processing
+| introduced      = Apache Spark 2.4.0 (SQL); 3.1.0 (PySpark functions)
+| key_parts       = Lambda expressions (<code>x -> expr</code>), array functions (<code>transform</code>, <code>filter</code>, <code>aggregate</code>, <code>exists</code>, <code>forall</code>, <code>zip_with</code>), map functions (<code>transform_keys</code>, <code>transform_values</code>, <code>map_filter</code>, <code>map_zip_with</code>)
+| implementations = [[Apache Spark]]
+| related         = [[Spark SQL]], [[Delta Lake]], [[Parameterized queries (Spark SQL)]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (higherOrderFunctions.scala, FunctionRegistry.scala, python/pyspark/sql/functions/builtin.py, error-conditions.json, the PySpark Arrow guide) and the Spark 2.4.0, 3.1.1, 4.0.0 and 4.3.0 release notes}}
+
+In [[Apache Spark]] SQL, a '''higher-order function''' is a built-in function that takes a lambda function as an argument and applies it to the elements of an array or the entries of a map, such as <code>transform</code>, <code>filter</code> and <code>aggregate</code>.<ref name="hof">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/higherOrderFunctions.scala |title=higherOrderFunctions.scala (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref> Higher-order functions let a query work on nested collections in place, without exploding them into rows and grouping them back, and without a user-defined function. Spark 2.4.0 introduced them in SQL, and Spark 3.1 added them to the PySpark functions API.<ref name="r240">{{Cite web |url=https://spark.apache.org/releases/spark-release-2-4-0.html |title=Spark Release 2.4.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="r311">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-1-1.html |title=Spark Release 3.1.1 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== What is a lambda function in Spark SQL? ==
+A Spark SQL lambda function is written as parameters, an arrow and a body: <code>x -> x + 1</code> for one parameter, or <code>(acc, x) -> acc + x</code> for several. Spark allows a lambda only as an argument of a higher-order function; using one elsewhere raises an error that says a lambda function should only be used in a higher order function.<ref name="errors">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json |title=error-conditions.json (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref> In the Spark source, the built-in higher-order functions are documented in the function group <code>lambda_funcs</code>.<ref name="hof" />
+
+Subqueries are not allowed inside higher-order functions. Spark 4.0.0 blocked them for correctness (SPARK-47509), and the error message asks the user to remove all subquery expressions from higher-order functions.<ref name="r400">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-0-0.html |title=Spark Release 4.0.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="errors" />
+
+== Which higher-order functions does Spark SQL have? ==
+The following table lists the built-in higher-order functions registered in Spark 4.3, with the version given in each function's documentation:<ref name="hof" /><ref name="registry">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/FunctionRegistry.scala |title=FunctionRegistry.scala (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref>
+
+{| class="wikitable"
+! Function !! Works on !! Lambda !! What it returns !! Since
+|-
+| <code>transform(arr, f)</code> || Array || <code>x -> ...</code> or <code>(x, i) -> ...</code> (i is the index) || A new array with <code>f</code> applied to each element || 2.4.0
+|-
+| <code>filter(arr, f)</code> || Array || <code>x -> bool</code> or <code>(x, i) -> bool</code> || The elements for which <code>f</code> is true; the index argument is available since 3.0.0 || 2.4.0
+|-
+| <code>aggregate(arr, start, merge [, finish])</code> || Array || <code>(acc, x) -> ...</code>, optional <code>acc -> ...</code> || One value, folded from <code>start</code> over all elements || 2.4.0
+|-
+| <code>reduce(arr, start, merge [, finish])</code> || Array || As <code>aggregate</code> || Alias of <code>aggregate</code>, registered since 3.4.0 || 3.4.0
+|-
+| <code>exists(arr, f)</code> || Array || <code>x -> bool</code> || True if <code>f</code> holds for at least one element || 2.4.0
+|-
+| <code>forall(arr, f)</code> || Array || <code>x -> bool</code> || True if <code>f</code> holds for every element || 3.0.0
+|-
+| <code>zip_with(a, b, f)</code> || Two arrays || <code>(x, y) -> ...</code> || An element-wise merge; the shorter array is padded with nulls || 2.4.0
+|-
+| <code>array_sort(arr, f)</code> || Array || <code>(left, right) -> int</code> || The array sorted with a comparator; the comparator form exists since 3.0.0 || 2.4.0
+|-
+| <code>transform_keys(m, f)</code> || Map || <code>(k, v) -> newKey</code> || A map with new keys and unchanged values || 3.0.0
+|-
+| <code>transform_values(m, f)</code> || Map || <code>(k, v) -> newValue</code> || A map with unchanged keys and new values || 3.0.0
+|-
+| <code>map_filter(m, f)</code> || Map || <code>(k, v) -> bool</code> || The entries for which <code>f</code> is true || 3.0.0
+|-
+| <code>map_zip_with(m1, m2, f)</code> || Two maps || <code>(k, v1, v2) -> ...</code> || A merged map; a value is NULL when its key is missing from one map || 3.0.0
+|}
+
+Null handling follows three-valued logic. For example, <code>exists(array(1, null, 3), x -> x % 2 == 0)</code> returns NULL, while <code>forall(array(1, null, 3), x -> x % 2 == 0)</code> returns false, because the element 1 already fails the predicate.<ref name="hof" />
+
+== How do transform, filter and aggregate work? ==
+The following Spark SQL query applies the three most used array functions and one map function to a single row:<ref name="hof" />
+
+<syntaxhighlight lang="sql">
+SELECT
+  transform(amounts, x -> x * 2)             AS doubled,      -- [20,50,80]
+  filter(amounts, x -> x > 15)               AS large,        -- [25,40]
+  aggregate(amounts, 0, (acc, x) -> acc + x) AS total,        -- 75
+  exists(amounts, x -> x > 30)               AS any_over_30,  -- true
+  transform_values(tags, (k, v) -> v * 10)   AS tags_x10      -- {"a":10,"b":20}
+FROM VALUES (array(10, 25, 40), map('a', 1, 'b', 2)) AS t(amounts, tags);
+</syntaxhighlight>
+
+<code>aggregate</code> starts from the initial state, applies <code>merge</code> to the state and each element in order, and then applies <code>finish</code> to the final state; without <code>finish</code>, the identity function is used.<ref name="hof" /> The result type of <code>merge</code> must match the type of the start value. If it does not, Spark fails the query with a <code>DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE</code> error that names the type required by the start value.<ref name="hof" /> This is a common mistake when the start value is the integer literal <code>0</code> and the elements are <code>BIGINT</code>, <code>DOUBLE</code> or <code>DECIMAL</code>; the fix is to cast the start value, for example <code>CAST(0 AS BIGINT)</code>.
+
+== How are higher-order functions used from PySpark? ==
+PySpark exposes the same functions in <code>pyspark.sql.functions</code>, where the lambda is a Python function that takes and returns <code>Column</code> objects. The functions were added in PySpark 3.1.0 and support [[Spark Connect]] since 3.4.0.<ref name="builtin">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/functions/builtin.py |title=builtin.py (pyspark.sql.functions, tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref> The Python function is not run per element. PySpark calls it once with placeholder columns to build a Spark expression, so the body may use <code>Column</code> methods, functions from <code>pyspark.sql.functions</code> and Scala user-defined functions, but not Python user-defined functions (SPARK-27052).<ref name="builtin" />
+
+<syntaxhighlight lang="python">
+from pyspark.sql import functions as F
+
+df = spark.createDataFrame([(1, [10, 25, 40])], ["id", "amounts"])  # array<bigint>
+
+df.select(
+    F.transform("amounts", lambda x: x * 2).alias("doubled"),
+    F.filter("amounts", lambda x, i: (x > 15) & (i > 0)).alias("large_after_first"),
+    # The start value is cast to bigint to match the element type.
+    F.aggregate("amounts", F.lit(0).cast("bigint"), lambda acc, x: acc + x).alias("total"),
+).show()
+</syntaxhighlight>
+
+PySpark also provides <code>reduce</code>, added in 3.5.0, with the same arguments as <code>aggregate</code>.<ref name="builtin" />
+
+== Higher-order functions vs explode and user-defined functions ==
+Before Spark 2.4.0, the usual ways to compute over an array column were to explode it into rows and aggregate them back, or to write a user-defined function (UDF). Spark 2.4.0 added higher-order functions to make complex data types easier to process (SPARK-23899).<ref name="r240" />
+
+{| class="wikitable"
+! !! Higher-order function !! <code>explode</code> then <code>GROUP BY</code> !! Python UDF
+|-
+! Stays within one row
+| Yes
+| No; one row per element, then a regrouping step
+| Yes
+|-
+! Runs in the JVM as a Catalyst expression
+| Yes<ref name="hof" />
+| Yes
+| No; data is transferred between the JVM and Python worker processes<ref name="arrow">{{Cite web |url=https://spark.apache.org/docs/4.3.0/api/python/tutorial/sql/arrow_pandas.html |title=Apache Arrow in PySpark (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+! Element order and index
+| Available (<code>(x, i) -> ...</code> in <code>transform</code> and <code>filter</code>)<ref name="hof" />
+| <code>posexplode</code> returns the position with each element<ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/generators.scala |title=generators.scala (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref>
+| Available
+|}
+
+Spark 4.3.0 added code generation for array higher-order functions (SPARK-37019) and fixed wrong results from semantic equality checks of higher-order functions that capture lambda variables (SPARK-60508).<ref name="r430">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-3-0.html |title=Spark Release 4.3.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Use in an open lakehouse ==
+Tables in [[Delta Lake]] and [[Apache Iceberg]] often store nested arrays, maps and structs, for example line items in an order or attributes in an event. Higher-order functions let Spark SQL clean, filter and summarize these nested values in a single <code>SELECT</code> or in a <code>MERGE</code> source query, without changing the table's row granularity.
+
+== See also ==
+* [[Spark SQL]]
+* [[Parameterized queries (Spark SQL)]]
+* [[Delta Lake]]
+* [[Apache Spark]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

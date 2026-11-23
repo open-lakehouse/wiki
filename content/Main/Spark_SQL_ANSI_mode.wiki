@@ -1,0 +1,84 @@
+{{Infobox concept
+| name            = Spark SQL ANSI mode
+| also_known_as   = ANSI SQL mode, ANSI dialect
+| field           = SQL query engines
+| key_parts       = <code>spark.sql.ansi.enabled</code>, <code>spark.sql.storeAssignmentPolicy</code>, runtime errors on overflow and invalid casts, <code>try_*</code> functions
+| implementations = [[Apache Spark]]
+| related         = [[Spark error classes]], [[Spark 3 to Spark 4 migration]], [[Spark SQL scripting]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/sql-ref-ansi-compliance.md, docs/sql-migration-guide.md, SQLConf.scala, error-conditions.json) and the Spark 4.0.0, 4.1.0 and 4.3.0 release notes}}
+
+In [[Apache Spark]], '''ANSI mode''' is the Spark SQL dialect, controlled by <code>spark.sql.ansi.enabled</code>, in which invalid operations such as integer overflow, division by zero and malformed casts raise runtime errors instead of returning null or a wrapped value, and type coercion follows rules aligned with the ANSI SQL standard.<ref name="ansi">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-ref-ansi-compliance.html |title=ANSI Compliance (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> ANSI mode has been the default since Spark 4.0.<ref name="migration">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-migration-guide.html |title=Migration Guide: SQL, Datasets and DataFrame (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> With ANSI mode off, Spark SQL uses a Hive-compatible dialect that returns null for many invalid operations.<ref name="ansi" /> The change matters most when moving workloads from Spark 3 to Spark 4.
+
+== What is ANSI mode in Spark SQL? ==
+Spark SQL has two settings that bring it closer to the SQL standard. <code>spark.sql.ansi.enabled</code> switches the dialect: with it on, Spark throws runtime exceptions on invalid operations and uses type coercion rules based on a data type precedence list. <code>spark.sql.storeAssignmentPolicy</code> separately controls implicit casts when rows are inserted into a table. Both settings exist since Spark 3.0.0; in Spark 4.3.0 their defaults are <code>true</code> and <code>ANSI</code>.<ref name="ansi" />
+
+The Spark documentation notes that some ANSI-mode behaviours do not come from the ANSI SQL standard itself but follow its style.<ref name="ansi" /> ANSI mode is therefore a Spark dialect, not a certification of full standard compliance.
+
+== Is ANSI mode on by default in Spark 4? ==
+Yes. SPARK-44444, listed in the Spark 4.0.0 release notes, made ANSI mode the default.<ref name="r400">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-0-0.html |title=Spark Release 4.0.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The migration guide says that since Spark 4.0 <code>spark.sql.ansi.enabled</code> is on by default, and that the previous behaviour returns when either the configuration or the environment variable <code>SPARK_ANSI_SQL_MODE</code> is set to <code>false</code>.<ref name="migration" /> In the v4.3.0 source the default is computed as true unless <code>SPARK_ANSI_SQL_MODE</code> equals <code>false</code>.<ref name="sqlconf">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala |title=SQLConf.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The [[Spark 3 to Spark 4 migration]] page covers the upgrade work around this change.
+
+Spark 4.1.0 added two related changes: views now always persist the ANSI setting in force when they were created (SPARK-53348), and ANSI mode became the default for the pandas API on Spark (SPARK-53295).<ref name="r410">{{Cite web |url=https://spark.apache.org/releases/spark-release-4.1.0.html |title=Spark Release 4.1.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark 4.3.0 made <code>ceil</code> and <code>floor</code> throw overflow errors in ANSI mode (SPARK-58052).<ref name="r430">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-3-0.html |title=Spark Release 4.3.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== What does ANSI mode change? ==
+=== Arithmetic overflow ===
+With ANSI mode on, Spark throws an arithmetic exception when a numeric or interval operation overflows. With it off, decimal overflow produces null and other numeric types wrap around as they do in Java or Scala, so <code>2147483647 + 1</code> returns <code>-2147483648</code>.<ref name="ansi" /> In ANSI mode the same query fails with the error condition <code>ARITHMETIC_OVERFLOW</code>, whose SQLSTATE is <code>22003</code>; division by zero fails with <code>DIVIDE_BY_ZERO</code> (SQLSTATE <code>22012</code>).<ref name="errjson">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json |title=error-conditions.json (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+=== Casts ===
+In ANSI mode an explicit <code>CAST</code> that cannot succeed raises an error: a string that does not parse as the target type, or a numeric value out of the target type's range. ANSI mode also forbids some conversions that the non-ANSI dialect allows: numeric to and from binary, date to and from boolean, timestamp to and from boolean, and date to numeric.<ref name="ansi" /> <code>CAST('a' AS INT)</code> fails with <code>CAST_INVALID_INPUT</code> (SQLSTATE <code>22018</code>) and <code>CAST(2147483648L AS INT)</code> with <code>CAST_OVERFLOW</code> (SQLSTATE <code>22003</code>); with ANSI mode off both return a value (null and <code>-2147483648</code>).<ref name="ansi" /><ref name="errjson" />
+
+=== Table inserts ===
+Under the default <code>ANSI</code> store assignment policy, inserting a value of an incompatible type, such as a string into an <code>INT</code> column, fails at analysis time, and inserting an out-of-range number fails with <code>CAST_OVERFLOW_IN_TABLE_INSERT</code>. The <code>LEGACY</code> policy allows any valid cast, as Spark 2.x did, and the <code>STRICT</code> policy forbids any cast that could lose precision.<ref name="ansi" />
+
+=== Functions and operators ===
+Several functions behave differently under ANSI mode. <code>element_at</code>, <code>elt</code> and the <code>array[index]</code> operator throw on an invalid index; <code>to_date</code>, <code>to_timestamp</code>, <code>unix_timestamp</code> and <code>make_date</code> throw when input cannot be parsed or the result is invalid.<ref name="ansi" />
+
+=== Keywords ===
+ANSI mode does not by itself reserve SQL keywords. Spark uses the ANSI keyword parser, which forbids reserved keywords as identifiers, only when both <code>spark.sql.ansi.enabled</code> and <code>spark.sql.ansi.enforceReservedKeywords</code> are true, and the second defaults to false.<ref name="ansi" />
+
+== Summary of ANSI and non-ANSI behaviour ==
+{| class="wikitable"
+! Expression !! ANSI mode on (Spark 4 default) !! ANSI mode off
+|-
+| <code>2147483647 + 1</code> || Error <code>ARITHMETIC_OVERFLOW</code> || <code>-2147483648</code>
+|-
+| <code>1 / 0</code> || Error <code>DIVIDE_BY_ZERO</code> || <code>NULL</code><ref>The non-ANSI divide behaves like <code>try_divide</code>, per a comment in {{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/arithmetic.scala |title=arithmetic.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| <code>CAST('a' AS INT)</code> || Error <code>CAST_INVALID_INPUT</code> || <code>NULL</code>
+|-
+| <code>CAST(2147483648L AS INT)</code> || Error <code>CAST_OVERFLOW</code> || <code>-2147483648</code>
+|-
+| <code>CAST(DATE'2020-01-01' AS INT)</code> || Analysis error || <code>NULL</code>
+|}
+Sources: Spark ANSI compliance documentation and error condition list.<ref name="ansi" /><ref name="errjson" />
+
+== How to tolerate bad data in ANSI mode ==
+Spark provides <code>try_*</code> variants that return <code>NULL</code> instead of raising an error. They include <code>try_cast</code>, <code>try_add</code>, <code>try_subtract</code>, <code>try_multiply</code>, <code>try_divide</code>, <code>try_mod</code>, <code>try_sum</code>, <code>try_avg</code>, <code>try_element_at</code>, <code>try_to_timestamp</code>, <code>try_to_date</code> and <code>try_parse_url</code>.<ref name="ansi" /> Using these functions on the columns that may hold bad values keeps the rest of a query strict, which is narrower than turning ANSI mode off for a whole session.
+
+<syntaxhighlight lang="sql">
+-- Spark 4.3 default: spark.sql.ansi.enabled = true
+SELECT CAST('a' AS INT);             -- fails with CAST_INVALID_INPUT
+SELECT try_cast('a' AS INT);         -- NULL
+SELECT try_add(2147483647, 1);       -- NULL
+SELECT try_divide(10, 0);            -- NULL
+
+-- Restore the Spark 3 behaviour for one session only
+SET spark.sql.ansi.enabled = false;
+SELECT CAST('a' AS INT);             -- NULL
+</syntaxhighlight>
+
+== See also ==
+* [[Apache Spark]]
+* [[Spark 3 to Spark 4 migration]]
+* [[Spark error classes]]
+* [[Spark SQL scripting]]
+* [[Variant type]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

@@ -1,0 +1,107 @@
+{{Infobox concept
+| name            = Parameterized queries (Spark SQL)
+| also_known_as   = Parameter markers, parameterized SQL, bind parameters
+| field           = Query languages, application security
+| introduced      = Apache Spark 3.4.0 (named parameters); 3.5.0 (positional parameters)
+| key_parts       = Named markers (<code>:name</code>), unnamed markers (<code>?</code>), <code>args</code> of <code>SparkSession.sql()</code>, <code>EXECUTE IMMEDIATE ... USING</code>, <code>IDENTIFIER</code> clause
+| implementations = [[Apache Spark]]
+| related         = [[Spark SQL]], [[Spark Connect]], [[SQL injection]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/sql-ref-parameter-markers.md, docs/sql-ref-syntax-aux-exec-imm.md, docs/sql-ref-identifier-clause.md, python/pyspark/sql/session.py, python/pyspark/sql/sql_formatter.py, SQLConf.scala, ParameterHandler.scala, SparkSqlParser.scala, error-conditions.json) and the Spark 3.4.0, 3.5.0, 4.0.0 and 4.1.0 release notes}}
+
+In [[Apache Spark]] SQL, a '''parameterized query''' is a SQL statement that contains typed placeholders, called parameter markers, whose values are supplied separately by the calling API instead of being written into the SQL text.<ref name="markers">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-ref-parameter-markers.html |title=Parameter markers (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark supports named markers (<code>:name</code>) and unnamed, positional markers (<code>?</code>). Because the values never become part of the statement text, the Spark documentation states that parameter markers protect code from SQL injection attacks.<ref name="markers" />
+
+== What are parameter markers in Spark SQL? ==
+A Spark SQL parameter marker stands for a value that the caller binds when the statement runs. The Spark documentation describes two kinds:<ref name="markers" />
+
+* '''Named parameter markers''' are written as a colon followed by an unqualified identifier, for example <code>:min_amount</code>. The caller passes name-value pairs. The same name can appear several times in one statement, and the caller may pass names that the statement does not use. The colon keeps parameter names apart from column names and SQL variables.
+* '''Unnamed parameter markers''' are written as <code>?</code>. The caller passes an ordered list, and each <code>?</code> consumes the next value. Extra values are allowed.
+
+A statement cannot mix named and unnamed markers.<ref name="markers" /> Spark raises the error <code>INVALID_QUERY_MIXED_QUERY_PARAMETERS</code> (SQLSTATE 42613) when it does, and <code>UNBOUND_SQL_PARAMETER</code> (SQLSTATE 42P02) when a marker has no value.<ref name="errors">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json |title=error-conditions.json (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref>
+
+== How do parameterized queries prevent SQL injection? ==
+A Spark SQL parameter marker always receives a value as a typed literal, never as SQL text written by the caller, so the value cannot change the structure of the statement. The Spark documentation gives this separation of values from SQL text as the reason that parameter markers protect against SQL injection.<ref name="markers" /> A string such as <code>' OR 1=1 --</code> passed as a parameter is treated as a string value, not as SQL.
+
+In Spark 4.3 the binding happens in one of two ways. By default, a pre-parser finds the markers and replaces each one with the SQL form of a resolved <code>Literal</code> expression, which quotes and escapes string values; the parameter handler rejects any value that is not a resolved literal. With the legacy setting described below, the markers are kept in the parsed plan and substitution is deferred to the analysis phase.<ref name="handler">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/parser/ParameterHandler.scala |title=ParameterHandler.scala (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref><ref name="parser">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkSqlParser.scala |title=SparkSqlParser.scala (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref>
+
+Parameter markers replace literal values only. Table names, column names and other identifiers cannot be passed as plain markers. For those, Spark SQL provides the <code>IDENTIFIER</code> clause, which turns a constant string, which can be built from string literals and parameter markers, into an object name. The Spark documentation states that the clause exists to allow templating of identifiers without opening up the risk of SQL injection, and that the string must be a valid, possibly qualified, identifier.<ref name="identifier">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-ref-identifier-clause.html |title=IDENTIFIER clause (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== How are parameters passed from PySpark? ==
+In PySpark, <code>SparkSession.sql(sqlQuery, args=None, **kwargs)</code> takes the parameters in its <code>args</code> argument: a dictionary for named markers or a list for positional markers.<ref name="session">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/session.py |title=session.py (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref> Each value is a Python object that Spark converts to a SQL literal, or a <code>Column</code> made with a literal or with a collection constructor such as <code>array()</code>, <code>map()</code> or <code>struct()</code>.<ref name="session" /> The method docstring marks parameterized SQL and Spark Connect support as added in 3.4.0 and positional parameters as added in 3.5.0.<ref name="session" /> Scala and Java use the <code>args</code> parameter of <code>SparkSession.sql()</code> with a <code>Map</code> or an array.<ref name="markers" />
+
+The following PySpark example runs on Spark 4.3, in classic mode or through [[Spark Connect]]. The first query uses named markers, the second positional markers, and the third an <code>IDENTIFIER</code> clause for the view name:
+
+<syntaxhighlight lang="python">
+spark.range(10).createOrReplaceTempView("numbers")
+
+# Named markers: a dictionary
+spark.sql(
+    "SELECT id FROM numbers WHERE id > :lo AND id < :hi",
+    args={"lo": 3, "hi": 7},
+).show()
+
+# Positional markers: a list, consumed in order
+spark.sql("SELECT id FROM numbers WHERE id BETWEEN ? AND ?", args=[2, 4]).show()
+
+# A table name passed safely through IDENTIFIER
+spark.sql("SELECT count(*) AS n FROM IDENTIFIER(:tbl)", args={"tbl": "numbers"}).show()
+</syntaxhighlight>
+
+== How are parameters passed in pure SQL? ==
+Spark SQL binds parameters without a host language through <code>EXECUTE IMMEDIATE</code>, which runs a SQL statement given as a string. Its <code>USING</code> clause supplies constant expressions that bind to the markers, by position for unnamed markers and by name or alias for named markers. An optional <code>INTO</code> clause stores the result of a single-row query in SQL variables.<ref name="execimm">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-ref-syntax-aux-exec-imm.html |title=EXECUTE IMMEDIATE (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+<syntaxhighlight lang="sql">
+DECLARE lo = 3;
+EXECUTE IMMEDIATE 'SELECT id FROM range(10) WHERE id > :lo AND id < :hi'
+  USING lo AS lo, 7 AS hi;
+</syntaxhighlight>
+
+== Where can parameter markers appear? ==
+The Spark 4.3 documentation states that parameter markers can be used wherever literal values are allowed in SQL syntax.<ref name="markers" /> Spark 4.1.0 extended this with SPARK-53573, which allows parameter markers everywhere through a pre-parser.<ref name="r410">{{Cite web |url=https://spark.apache.org/releases/spark-release-4.1.0.html |title=Spark Release 4.1.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The internal configuration <code>spark.sql.legacy.parameterSubstitution.constantsOnly</code> (default <code>false</code>, added in 4.1.0) restores the older behavior, in which markers are allowed only where constant literals are expected in queries and data manipulation statements.<ref name="sqlconf">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala |title=SQLConf.scala (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref> The <code>EXECUTE IMMEDIATE</code> reference shows markers used inside a type definition, <code>DECIMAL(:p, :s)</code>, and in a column alias through <code>IDENTIFIER(:col)</code>.<ref name="execimm" />
+
+== Parameter markers vs Python string formatting ==
+PySpark's <code>SparkSession.sql()</code> also accepts keyword arguments (<code>**kwargs</code>) that it substitutes into the SQL text with the Python standard string formatter, using <code>{name}</code> placeholders. The docstring marks this as added in 3.3.0 and describes it as experimental and unstable.<ref name="session" /> The two mechanisms differ:
+
+{| class="wikitable"
+! !! Parameter markers (<code>args</code>) !! Formatter placeholders (<code>**kwargs</code>)
+|-
+! Syntax in SQL
+| <code>:name</code> or <code>?</code><ref name="markers" />
+| <code>{name}</code><ref name="session" />
+|-
+! When the value is applied
+| Bound as a typed literal by Spark, separately from the SQL text the caller writes<ref name="markers" /><ref name="handler" />
+| Rendered into the SQL text before parsing<ref name="session" />
+|-
+! Handling of values
+| Python values converted to SQL literals; <code>Column</code> literals and collection constructors accepted<ref name="session" />
+| A <code>DataFrame</code> becomes a temporary view name, a <code>Column</code> must be a plain column reference, a Python string becomes an escaped string literal, and other values are inserted as formatted by Python<ref name="formatter">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/sql_formatter.py |title=sql_formatter.py (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref>
+|-
+! Available in
+| PySpark, Scala, Java, and SQL through <code>EXECUTE IMMEDIATE</code><ref name="markers" />
+| PySpark only
+|}
+
+Both can be used in one call; the PySpark docstring includes an example that references a DataFrame with <code>{df}</code> and binds a value with <code>:minB</code>.<ref name="session" /> For values that come from users, the parameter markers are the mechanism that the Spark documentation describes as injection-safe.<ref name="markers" />
+
+== History ==
+* '''Spark 3.4.0''' added parameterized SQL (SPARK-41271, SPARK-42702) and PySpark support for it (SPARK-41666).<ref name="r340">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-4-0.html |title=Spark Release 3.4.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+* '''Spark 3.5.0''' added positional parameters in Scala and Java (SPARK-44066) and in Python (SPARK-44140), and the <code>IDENTIFIER</code> clause (SPARK-43205).<ref name="r350">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-5-0.html |title=Spark Release 3.5.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+* '''Spark 4.0.0''' added <code>EXECUTE IMMEDIATE</code> (SPARK-46246), and its release notes list support for map and array parameters in parameterized <code>sql()</code> (SPARK-45137, SPARK-45235).<ref name="r400">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-0-0.html |title=Spark Release 4.0.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+* '''Spark 4.1.0''' allowed parameter markers everywhere through a pre-parser (SPARK-53573).<ref name="r410" />
+
+== See also ==
+* [[Spark SQL]]
+* [[Spark Connect]]
+* [[Higher-order functions (Spark SQL)]]
+* [[SQL injection]]
+* [[Apache Spark]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

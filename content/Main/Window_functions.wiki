@@ -1,0 +1,124 @@
+{{Infobox concept
+| name            = Window functions
+| also_known_as   = Analytic functions, OVER clause
+| field           = SQL query processing
+| key_parts       = Partitioning, ordering, window frame (ROWS or RANGE), ranking, offset and aggregate functions
+| implementations = [[Apache Spark]], PostgreSQL, [[Trino]], [[DuckDB]], Snowflake
+| related         = [[Shuffle]], [[Partition]], [[Lateral column alias]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/sql-ref-syntax-qry-select-window.md, docs/sql-ref-syntax-qry-select-qualify.md, docs/sql-ref-syntax-qry-select.md, SqlBaseParser.g4, python/pyspark/sql/window.py, WindowExecBase.scala, sql-tests/inputs/window.sql), the Spark 4.2.0 release notes, PostgreSQL 19 documentation, Trino 484 documentation, DuckDB 2.0 documentation and Snowflake documentation}}
+
+A '''window function''' is a SQL function that computes a value for each row from a group of related rows, called the window, without collapsing those rows into one as <code>GROUP BY</code> does; in [[Apache Spark]] it is written as a function followed by an <code>OVER</code> clause that names the partitioning, the ordering and an optional frame.<ref name="sparkwin">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-ref-syntax-qry-select-window.html |title=Window Functions (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Window functions are used for rankings, running totals, moving averages and comparisons with the previous or next row. Most SQL engines support them, but they differ in frame types, null handling and the filtering clause <code>QUALIFY</code>, which the comparison table below sets out.
+
+== How does a window function work? ==
+The <code>OVER</code> clause has three parts. <code>PARTITION BY</code> splits rows into independent groups; <code>ORDER BY</code> orders rows inside each group; and the frame clause picks which rows around the current row the function sees. In Spark SQL the frame is written <code>{ RANGE | ROWS } { frame_start | BETWEEN frame_start AND frame_end }</code>, with bounds <code>UNBOUNDED PRECEDING</code>, <code>offset PRECEDING</code>, <code>CURRENT ROW</code>, <code>offset FOLLOWING</code> or <code>UNBOUNDED FOLLOWING</code>; an omitted <code>frame_end</code> means <code>CURRENT ROW</code>.<ref name="sparkwin" />
+
+A <code>ROWS</code> frame counts physical rows. A <code>RANGE</code> frame uses value distance on the ordering column, so rows with equal ordering values (peers) are in or out of the frame together. Spark accepts numeric, date and interval offsets in <code>RANGE</code> frames, for example <code>RANGE BETWEEN CURRENT ROW AND INTERVAL 23 DAYS 4 HOURS FOLLOWING</code>.<ref name="wintests">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/test/resources/sql-tests/inputs/window.sql |title=sql-tests/inputs/window.sql (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== What is the default frame? ==
+In Spark, when a window has no ordering, the frame is the whole partition (<code>ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING</code>). When ordering is defined, the default is a growing frame, <code>RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW</code>.<ref name="pywin">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/window.py |title=window.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> This is why <code>last_value(x) OVER (ORDER BY t)</code> returns the current row's value (or that of its last peer) unless the frame is extended to <code>UNBOUNDED FOLLOWING</code>.
+
+== Which kinds of window functions are there? ==
+Spark groups window functions into three kinds.<ref name="sparkwin" />
+* '''Ranking functions:''' <code>ROW_NUMBER</code>, <code>RANK</code>, <code>DENSE_RANK</code>, <code>PERCENT_RANK</code>, <code>NTILE</code>.
+* '''Analytic (offset and value) functions:''' <code>LAG</code>, <code>LEAD</code>, <code>NTH_VALUE</code>, <code>FIRST_VALUE</code>, <code>LAST_VALUE</code>, <code>CUME_DIST</code>.
+* '''Aggregate functions''' used with <code>OVER</code>, such as <code>SUM</code>, <code>AVG</code>, <code>MIN</code>, <code>MAX</code> and <code>COUNT</code>.
+
+<code>LAG</code>, <code>LEAD</code>, <code>NTH_VALUE</code>, <code>FIRST_VALUE</code> and <code>LAST_VALUE</code> accept <code>IGNORE NULLS</code> in Spark; the default is <code>RESPECT NULLS</code>.<ref name="sparkwin" /> <code>RANK</code> leaves gaps after ties and <code>DENSE_RANK</code> does not.<ref name="sparkwin" />
+
+== How do you filter on a window function? ==
+Spark SQL has a <code>QUALIFY</code> clause that filters rows after window functions are evaluated, either by referring to a window function's alias in the <code>SELECT</code> list or by writing the window function in the condition itself; it was added in Spark 4.2.0 (SPARK-31561).<ref name="qualify">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-ref-syntax-qry-select-qualify.html |title=QUALIFY Clause (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="r420">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-2-0.html |title=Spark Release 4.2.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Without <code>QUALIFY</code>, the same result needs a subquery or common table expression with a <code>WHERE</code> on the computed column. A named window can be declared once with the <code>WINDOW</code> clause and reused.<ref name="select">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-ref-syntax-qry-select.html |title=SELECT (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Example ==
+PySpark, with a rank, the previous salary and a three-row moving average per department:<ref name="pywin" />
+
+<syntaxhighlight lang="python">
+from pyspark.sql import Window, functions as F
+
+w = Window.partitionBy("dept").orderBy("salary")
+
+df.select(
+    "name", "dept", "salary",
+    F.rank().over(w).alias("rank"),
+    F.lag("salary").over(w).alias("prev_salary"),
+    F.avg("salary").over(w.rowsBetween(-1, 1)).alias("moving_avg"),
+).show()
+</syntaxhighlight>
+
+Spark SQL, keeping the highest-paid employee of each department with <code>QUALIFY</code>:<ref name="qualify" />
+
+<syntaxhighlight lang="sql">
+SELECT name, dept, salary
+FROM employees
+QUALIFY ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) = 1;
+</syntaxhighlight>
+
+== How do window functions run in Spark? ==
+Spark's physical window operator requires its input to be clustered by the <code>PARTITION BY</code> columns and sorted by the partition and <code>ORDER BY</code> columns, so the planner usually adds a [[shuffle]] and a sort before it. A window with no <code>PARTITION BY</code> requires all rows in one partition, and Spark logs a warning that this "can cause serious performance degradation".<ref name="winexec">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala |title=WindowExecBase.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Engine differences ==
+{| class="wikitable"
+! Feature !! Apache Spark 4.3 !! PostgreSQL 19 !! Trino 484 !! DuckDB 2.0 !! Snowflake
+|-
+! Frame types
+| <code>ROWS</code>, <code>RANGE</code><ref name="sparkwin" />
+| <code>ROWS</code>, <code>RANGE</code>, <code>GROUPS</code><ref name="pgexpr">{{Cite web |url=https://www.postgresql.org/docs/current/sql-expressions.html |title=Value Expressions: Window Function Calls (PostgreSQL 19) |publisher=PostgreSQL Global Development Group |access-date=2026-11-23}}</ref>
+| <code>ROWS</code>, <code>RANGE</code>, <code>GROUPS</code><ref name="trinomr">{{Cite web |url=https://trino.io/docs/current/sql/pattern-recognition-in-window.html |title=Row pattern recognition in window structures (Trino 484) |publisher=Trino Software Foundation |access-date=2026-11-23}}</ref>
+| <code>ROWS</code>, <code>RANGE</code>, <code>GROUPS</code><ref name="duck">{{Cite web |url=https://duckdb.org/docs/2.0/sql/functions/window_functions |title=Window Functions (DuckDB 2.0) |publisher=DuckDB Foundation |access-date=2026-11-23}}</ref>
+| <code>ROWS</code>, <code>RANGE</code><ref name="snowwin">{{Cite web |url=https://docs.snowflake.com/en/sql-reference/functions-window-syntax |title=Window function syntax and usage |publisher=Snowflake |access-date=2026-11-23}}</ref>
+|-
+! Frame exclusion (<code>EXCLUDE</code>)
+| Not in the frame grammar<ref name="grammar">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4 |title=SqlBaseParser.g4 (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+| Yes<ref name="pgexpr" />
+| Yes<ref name="trinoselect">{{Cite web |url=https://trino.io/docs/current/sql/select.html |title=SELECT (Trino 484) |publisher=Trino Software Foundation |access-date=2026-11-23}}</ref>
+| Yes<ref name="duck" />
+| Not documented<ref name="snowwin" />
+|-
+! Default frame with <code>ORDER BY</code>
+| <code>RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW</code><ref name="pywin" />
+| Same<ref name="pgexpr" />
+| Same<ref name="trinoselect" />
+| Same<ref name="duck" />
+| Same for aggregates; <code>ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING</code> for <code>FIRST_VALUE</code>, <code>LAST_VALUE</code>, <code>NTH_VALUE</code><ref name="snowwin" />
+|-
+! <code>IGNORE NULLS</code> on offset and value functions
+| Yes<ref name="sparkwin" />
+| Yes<ref name="pgfunc">{{Cite web |url=https://www.postgresql.org/docs/current/functions-window.html |title=Window Functions (PostgreSQL 19) |publisher=PostgreSQL Global Development Group |access-date=2026-11-23}}</ref>
+| Yes<ref name="trinowin">{{Cite web |url=https://trino.io/docs/current/functions/window.html |title=Window functions (Trino 484) |publisher=Trino Software Foundation |access-date=2026-11-23}}</ref>
+| Yes<ref name="duck" />
+| Yes (for example <code>LAG</code>)<ref>{{Cite web |url=https://docs.snowflake.com/en/sql-reference/functions/lag |title=LAG |publisher=Snowflake |access-date=2026-11-23}}</ref>
+|-
+! <code>QUALIFY</code>
+| Yes, since 4.2.0<ref name="r420" />
+| Not documented<ref name="pgselect">{{Cite web |url=https://www.postgresql.org/docs/current/sql-select.html |title=SELECT (PostgreSQL 19) |publisher=PostgreSQL Global Development Group |access-date=2026-11-23}}</ref>
+| Not documented<ref name="trinoselect" />
+| Yes<ref name="duck" />
+| Yes<ref>{{Cite web |url=https://docs.snowflake.com/en/sql-reference/constructs/qualify |title=QUALIFY |publisher=Snowflake |access-date=2026-11-23}}</ref>
+|-
+! Named <code>WINDOW</code> clause
+| Yes<ref name="select" />
+| Yes<ref name="pgselect" />
+| Yes<ref name="trinowin" />
+| Yes<ref name="duck" />
+| Not documented<ref name="snowwin" />
+|}
+
+"Not documented" means the cited documentation page for that engine does not describe the feature.
+
+== See also ==
+* [[Lateral column alias]]
+* [[Shuffle]]
+* [[Partition]]
+* [[Apache Spark]]
+* [[DuckDB]]
+* [[Trino]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
+[[Category:Query engines]]
