@@ -1,0 +1,106 @@
+{{Infobox concept
+| name            = Streaming checkpoint
+| also_known_as   = Checkpoint location, <code>checkpointLocation</code>
+| field           = [[Stream processing]]
+| key_parts       = Offset log (<code>offsets/</code>), commit log (<code>commits/</code>), state (<code>state/</code>), query metadata (<code>metadata</code>)
+| implementations = [[Structured Streaming]] in [[Apache Spark]]
+| related         = [[Checkpointing (Spark)]], [[State store]], [[Exactly-once semantics]], [[Flink checkpoint and savepoint]]
+}}
+{{Verified|2026-11-23|the Spark 4.3.0 Structured Streaming programming guide (recovering from failures, recovery semantics after changes) and miscellaneous notes, and <code>StreamingCheckpointConstants.scala</code>, <code>StreamingQueryCheckpointMetadata.scala</code>, <code>StreamMetadata.scala</code>, <code>CommitLog.scala</code>, <code>OffsetSeq.scala</code> and <code>SQLConf.scala</code> at tag v4.3.0 of apache/spark, the Delta Lake table streaming documentation and the Apache Flink 2.3 "Checkpoints vs. Savepoints" page}}
+
+In [[Apache Spark]] [[Structured Streaming]], a '''streaming checkpoint''' is the directory, set with the <code>checkpointLocation</code> option, where a streaming query records which input offsets each micro-batch covered, which batches finished, and the state of its stateful operators, so that after a failure or a restart the query continues exactly where it stopped.<ref name="ss-ckpt">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#recovering-from-failures-with-checkpointing |title=Structured Streaming: Recovering from Failures with Checkpointing (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> A checkpoint belongs to one query. Some changes to the query can be made between restarts from the same checkpoint and others cannot. Lineage checkpoints of RDDs and DataFrames are a different feature; see [[Checkpointing (Spark)]].
+
+== What is inside a streaming checkpoint? ==
+At tag v4.3.0, Spark names four entries under the checkpoint root: <code>offsets</code>, <code>commits</code>, <code>state</code> and <code>metadata</code>.<ref name="consts">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/runtime/StreamingCheckpointConstants.scala |title=StreamingCheckpointConstants.scala (Apache Spark v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+{| class="wikitable"
+! Entry !! Contents !! Written
+|-
+| <code>offsets/</code>
+| The offset log: one file per batch with the offsets of every source for that batch, plus a set of session configurations that must stay fixed for the query<ref name="offsetseq">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/checkpointing/OffsetSeq.scala |title=OffsetSeq.scala (Apache Spark v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+| Before the batch is processed<ref name="commitlog">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/checkpointing/CommitLog.scala |title=CommitLog.scala (Apache Spark v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| <code>commits/</code>
+| The commit log: one file per batch that marks the batch as complete<ref name="commitlog" />
+| After the batch succeeds, before the next batch starts<ref name="commitlog" />
+|-
+| <code>state/</code>
+| Versioned files of the [[state store]], per stateful operator and partition
+| At the end of each batch of a stateful query
+|-
+| <code>metadata</code>
+| The query's unique id, which stays the same across restarts<ref name="streammeta">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/runtime/StreamMetadata.scala |title=StreamMetadata.scala (Apache Spark v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+| When the query first starts
+|}
+
+The order of writes is what makes recovery work. For each batch, Spark writes the batch's offsets to the offset log, processes the batch, and then writes the batch to the commit log.<ref name="commitlog" /> On restart, a batch that has an offset entry but no commit entry is run again with exactly the same offsets. Combined with a replayable source and an idempotent or transactional sink, this gives the end-to-end guarantee described in [[Exactly-once semantics]].
+
+Spark keeps a bounded history. <code>spark.sql.streaming.minBatchesToRetain</code> (default 100, since 2.1.1) is the minimum number of batches that stay recoverable; state, offset and commit log files older than that are eligible for cleanup.<ref name="sqlconf">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala |title=SQLConf.scala (Apache Spark v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+The checkpoint location must be a path in an HDFS-compatible, fault-tolerant file system, such as HDFS or an object store.<ref name="ss-ckpt" /> <code>spark.sql.streaming.checkpointLocation</code> sets a default parent directory for queries that do not set the option.<ref name="sqlconf" />
+
+== What is safe to change between restarts? ==
+The Spark guide lists which query changes are allowed when restarting from the same checkpoint. "Allowed" means the query starts, but whether the result is well defined depends on the change; "not allowed" means the restart is likely to fail with unpredictable errors.<ref name="ss-changes">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#recovery-semantics-after-changes-in-a-streaming-query |title=Structured Streaming: Recovery Semantics after Changes in a Streaming Query (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+{| class="wikitable"
+! Change !! Verdict !! Example
+|-
+| Number or type of input sources || Not allowed || Adding a second Kafka source
+|-
+| Source rate limits || Allowed || Adding <code>maxOffsetsPerTrigger</code>
+|-
+| Subscribed topics or input files || Generally not allowed || <code>subscribe</code> from <code>topic</code> to <code>newTopic</code>
+|-
+| Sink type || Some combinations || File sink to Kafka sink is allowed; Kafka sink to file sink is not
+|-
+| File sink output directory || Not allowed || Changing <code>path</code>
+|-
+| Kafka sink topic || Allowed || Changing <code>topic</code>
+|-
+| Filters and projections || Allowed; a different output schema only if the sink accepts it || Adding a <code>where</code>
+|-
+| Stateful operators (aggregation keys or aggregates, deduplication columns, stream-stream join type or keys, user state schema) || Not allowed || Adding a grouping column
+|}
+
+Some configurations are also fixed for the life of a checkpoint. The Spark notes name <code>spark.sql.shuffle.partitions</code> (state is hash-partitioned by key, so the number of state partitions cannot change), <code>spark.sql.streaming.stateStore.providerClass</code> and <code>spark.sql.streaming.multipleWatermarkPolicy</code>; to change them, start a new query with a new checkpoint.<ref name="misc">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/additional-information.html |title=Structured Streaming: Miscellaneous Notes (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark stores the values of these and other state-related configurations in the offset log and reuses them on restart, whatever the session sets.<ref name="offsetseq" />
+
+[[transformWithState]] is an exception for user state: state variables can be added and removed between runs, and with <code>spark.sql.streaming.stateStore.encodingFormat</code> set to <code>avro</code>, fields of a state variable's value can be added, removed, widened or reordered.<ref name="tws">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-transform-with-state.html#state-schema-evolution |title=Structured Streaming: transformWithState, State Schema Evolution (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== What happens if the checkpoint is deleted? ==
+Without its checkpoint, a query starts as a new query: sources start from their configured starting position, state is empty, and batch ids start again from 0. Sinks that deduplicate by batch id must be told. The [[Delta Lake]] documentation warns that a query restarted with a new checkpoint must use a different <code>txnAppId</code> in [[foreachBatch]] writes; otherwise its writes are ignored as duplicates.<ref name="delta">{{Cite web |url=https://docs.delta.io/latest/delta-streaming.html |title=Table streaming reads and writes |publisher=Delta Lake (Linux Foundation) |access-date=2026-11-23}}</ref>
+
+Delta Lake's <code>VACUUM</code> skips directories whose names begin with an underscore, so a checkpoint can be kept next to the table it writes, for example in <code>&lt;table&gt;/_checkpoints</code>.<ref name="delta" />
+
+== Example ==
+<syntaxhighlight lang="python">
+(spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "broker:9092")
+    .option("subscribe", "orders")
+    .option("maxOffsetsPerTrigger", 100000)   # safe to change between restarts
+    .load()
+    .writeStream
+    .option("checkpointLocation", "s3a://lake/checkpoints/orders_bronze")
+    .toTable("main.sales.orders_bronze"))
+</syntaxhighlight>
+
+== Comparison with Flink checkpoints ==
+[[Apache Flink]] also uses the word checkpoint. A Flink checkpoint is a recovery mechanism for unexpected job failures; Flink creates, owns and releases it without user action, and deletes it when the user terminates the job unless retention is configured. A Flink '''savepoint''' is created with the same mechanism but is owned by the user and designed for portability, for example for upgrades and redeployment; the Flink documentation compares the two to backups and recovery logs in a database.<ref name="flink-cvs">{{Cite web |url=https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpoints_vs_savepoints/ |title=Checkpoints vs. Savepoints (Apache Flink 2.3) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> See [[Flink checkpoint and savepoint]].
+
+A Spark streaming checkpoint is closer to a retained Flink checkpoint: it is a directory the user names, it stays after the query stops, and a restarted or changed query reads it, within the limits listed above.<ref name="ss-ckpt" /><ref name="ss-changes" />
+
+== See also ==
+* [[Checkpointing (Spark)]]
+* [[State store]]
+* [[Exactly-once semantics]]
+* [[Structured Streaming]]
+* [[Trigger (Structured Streaming)]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
+[[Category:Pipelines and orchestration]]
