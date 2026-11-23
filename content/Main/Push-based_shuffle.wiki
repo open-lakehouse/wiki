@@ -1,0 +1,91 @@
+{{Infobox concept
+| name            = Push-based shuffle
+| also_known_as   = Push-based shuffle merge, <code>spark.shuffle.push</code>
+| field           = Distributed data processing
+| introduced      = Apache Spark 3.2.0 (SPARK-30602)
+| key_parts       = Block pushing from map tasks, merger locations on external shuffle services, merged shuffle partitions, merge finalization
+| implementations = [[Apache Spark]] on YARN with the [[external shuffle service]]
+| related         = [[Shuffle]], [[External shuffle service]], [[Dynamic allocation]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/configuration.md, push-based shuffle section and spark.shuffle.push.* settings) and SPARK-30602}}
+
+'''Push-based shuffle''' is an [[Apache Spark]] [[shuffle]] mode in which map tasks push their shuffle blocks to remote [[external shuffle service]]s, which merge the blocks for each shuffle partition, so that reduce tasks can read a few large merged files instead of many small blocks. It was added in Spark 3.2.0 through the SPIP in SPARK-30602.<ref name="spark30602">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-30602 |title=SPARK-30602: SPIP: Support push-based shuffle to improve shuffle efficiency |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref> It is off by default and, in Spark 4.3.0, supported only for Spark on YARN with the external shuffle service.<ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html#push-based-shuffle-overview |title=Spark Configuration: Push-based shuffle overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The Spark 4.3.0 documentation describes it without a deprecated or experimental label.
+
+== What problem does push-based shuffle solve? ==
+In a regular Spark shuffle, every reduce task fetches one block from every map task's output. The number of blocks therefore grows with the number of map tasks times the number of reduce tasks, and each block can be small. The SPIP describes large Spark-on-YARN deployments where the external shuffle service stores shuffle files on hard disks, and where these many small, random reads make the shuffle a scaling bottleneck and a source of inefficiency.<ref name="spark30602" />
+
+== What does push-based shuffle change? ==
+* '''Map side.''' After a map task writes its shuffle output as usual, Spark pushes the blocks, on a best-effort basis, to a set of external shuffle services chosen as '''merger locations''' for the shuffle.<ref name="config" />
+* '''Merge.''' Each merger appends the pushed blocks for a partition into one merged shuffle file. After all map tasks are done, the driver waits <code>spark.shuffle.push.finalize.timeout</code> (default 10s) and then asks the mergers to finalize the merge.<ref name="config" />
+* '''Reduce side.''' Reduce tasks read a combination of merged shuffle partitions and original shuffle blocks. Blocks that were not pushed or not merged are still fetched the normal way, which is why the push can be best effort.<ref name="config" />
+
+The result, according to the Spark docs, is that small random disk reads by the external shuffle services become large sequential reads, and that reduce tasks may also get better data locality, which reduces network I/O.<ref name="config" /> The docs describe the goal as improving both the reliability and the performance of the shuffle.<ref name="config" />
+
+== Which cluster managers support push-based shuffle? ==
+{| class="wikitable"
+! Cluster manager !! Push-based shuffle
+|-
+| YARN, with the external shuffle service
+| Supported<ref name="config" />
+|-
+| Standalone
+| Not supported<ref name="config" />
+|-
+| Kubernetes
+| Not supported; Spark on Kubernetes has no external shuffle service<ref name="config" /><ref name="jobsched">{{Cite web |url=https://spark.apache.org/docs/4.3.0/job-scheduling.html |title=Job Scheduling (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|}
+
+The Spark docs state that push-based shuffle helps long-running jobs and queries with large disk I/O during shuffle, and is currently not well suited to jobs that run quickly on a small amount of shuffle data.<ref name="config" />
+
+== How to enable push-based shuffle ==
+Push-based shuffle needs a setting on both sides. On the server side, the external shuffle service in each NodeManager must use the merging implementation; on the client side, the application turns pushing on.<ref name="config" />
+
+<syntaxhighlight lang="text">
+# External shuffle service (server side), for example in the YARN shuffle service configuration
+spark.shuffle.push.server.mergedShuffleFileManagerImpl  org.apache.spark.network.shuffle.RemoteBlockPushResolver
+
+# Application (client side)
+spark.shuffle.service.enabled   true
+spark.shuffle.push.enabled      true
+</syntaxhighlight>
+
+The server-side default, <code>NoOpMergedShuffleFileManager</code>, disables push-based shuffle.<ref name="config" />
+
+== Main settings ==
+{| class="wikitable"
+! Setting !! Default !! Meaning
+|-
+| <code>spark.shuffle.push.enabled</code> || false || Turn on pushing on the client side
+|-
+| <code>spark.shuffle.push.finalize.timeout</code> || 10s || Time the driver waits after all map tasks finish before finalizing the merge
+|-
+| <code>spark.shuffle.push.maxBlockSizeToPush</code> || 1m || Larger blocks are not pushed and are fetched the normal way
+|-
+| <code>spark.shuffle.push.maxBlockBatchSize</code> || 3m || Maximum size of a batch of blocks in one push request
+|-
+| <code>spark.shuffle.push.minShuffleSizeToWait</code> || 500m || Below this total shuffle size, the driver finalizes at once without waiting
+|-
+| <code>spark.shuffle.push.minCompletedPushRatio</code> || 1.0 || Fraction of map partitions that must finish pushing before finalization starts
+|-
+| <code>spark.shuffle.push.mergersMinStaticThreshold</code> || 5 || Minimum number of merger locations needed to use push-based shuffle for a stage
+|-
+| <code>spark.shuffle.push.mergersMinThresholdRatio</code> || 0.05 || Minimum merger locations as a ratio of the reduce stage's partitions; the larger of the two minimums applies
+|}
+<small>Source: Spark 4.3.0 configuration reference.<ref name="config" /></small>
+
+If a stage cannot get enough merger locations, it does not use push-based shuffle. For example, a reduce stage with 100 partitions needs at least 5 merger locations with the default ratio.<ref name="config" />
+
+== See also ==
+* [[Shuffle]]
+* [[External shuffle service]]
+* [[Dynamic allocation]]
+* [[Executor]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
