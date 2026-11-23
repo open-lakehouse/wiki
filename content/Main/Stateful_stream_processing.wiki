@@ -1,0 +1,91 @@
+{{Infobox concept
+| name            = Stateful stream processing
+| also_known_as   = Stateful streaming
+| field           = [[Stream processing]]
+| key_parts       = Keyed state, timers, time-to-live (TTL), [[watermark]], fault-tolerant state storage
+| implementations = [[Structured Streaming]] (built-in stateful operators, [[transformWithState]]), [[Apache Flink]] (keyed state, <code>KeyedProcessFunction</code>), Kafka Streams
+| related         = [[State store]], [[RocksDB state store]], [[Streaming checkpoint]], [[mapGroupsWithState and flatMapGroupsWithState]]
+}}
+{{Verified|2026-11-23|the Spark 4.3.0 Structured Streaming programming guide (arbitrary stateful operations, unsupported operations) and transformWithState guide, <code>SQLConf.scala</code> at tag v4.3.0 of apache/spark, SPARK-40925, the Databricks "What is stateful streaming?" page, and the Apache Flink 2.3 "Working with State", "Process Function", "State Backends" and "State Schema Evolution" pages}}
+
+'''Stateful stream processing''' is stream processing in which the result for a record depends on information kept from earlier records, such as a running count, the last value seen for a key, or rows waiting for a join partner. The engine stores this '''state''', usually partitioned by key, saves it to durable storage so it survives failures, and removes it when it is no longer needed. In [[Apache Spark]] [[Structured Streaming]], state is held in a [[state store]] and used by built-in operators (aggregations, deduplication, stream-stream joins) and by the [[transformWithState]] operator for custom logic.<ref name="ss-store">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#state-store |title=Structured Streaming: State Store (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="tws">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-transform-with-state.html |title=Structured Streaming: transformWithState (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== What is the difference between stateless and stateful streaming? ==
+A stateless query handles each record on its own: filters, projections, parsing, and joins with a static table. The only thing a stateless Structured Streaming query tracks is which input has been processed. A stateful query updates intermediate state in every batch.<ref name="db-stateful">{{Cite web |url=https://docs.databricks.com/aws/en/structured-streaming/stateful-streaming |title=What is stateful streaming? |publisher=Databricks |access-date=2026-11-23}}</ref> State makes results possible that depend on history, but it costs memory and storage, adds checkpointing time, and fixes parts of the query for the life of its checkpoint.
+
+== What are state, timers and TTL? ==
+'''State''' is data kept per key between records. In Spark's built-in operators, the engine decides what to keep: partial aggregates per group and window, the keys already seen for deduplication, or buffered rows for a join.<ref name="ss-store" />
+
+A '''timer''' is a callback that the application registers for a future time, so that it can act when nothing arrives, for example to close a session or raise an alert after silence. An event-time timer fires when the [[watermark]] passes its time; a processing-time timer fires when the wall clock does.<ref name="flink-pf">{{Cite web |url=https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/operators/process_function/ |title=Process Function (Apache Flink 2.3) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+'''Time-to-live (TTL)''' makes state expire a set time after it was written, so that state for keys that go quiet does not stay forever. Both Spark and Flink measure state TTL in processing time.<ref name="tws" /><ref name="flink-state">{{Cite web |url=https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/fault-tolerance/state/ |title=Working with State (Apache Flink 2.3) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== How does Structured Streaming handle state? ==
+Most stateful Spark queries use built-in operators, and Spark manages their state. Streaming aggregations, <code>dropDuplicates</code> and stream-stream joins keep state per key in the state store and use the watermark to drop state that can no longer change; see [[Watermark]], [[Streaming deduplication]] and [[Stream-stream join]].<ref name="ss-store" />
+
+For logic that does not fit them, Spark has arbitrary stateful operators. <code>mapGroupsWithState</code> and <code>flatMapGroupsWithState</code> date from Spark 2.2 and are now called legacy; since Spark 4.0, the guide encourages <code>transformWithState</code> instead.<ref name="ss-arb">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#arbitrary-stateful-operations |title=Structured Streaming: Arbitrary Stateful Operations (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> In transformWithState, a stateful processor class declares named state variables of three types, '''ValueState''', '''ListState''' and '''MapState''', registers timers, sets optional TTL per variable and can be seeded with an initial state DataFrame. It is available in Scala, Java and Python.<ref name="tws" />
+
+transformWithState timers can be listed, added and removed; a key can have several; and timers are checkpointed, so they can fire after a restart. TTL works only with <code>TimeMode.ProcessingTime</code>.<ref name="tws" /> The operator requires the [[RocksDB state store]].
+
+Since Spark 3.4.0, a query can chain several stateful operators, for example an aggregation followed by a stream-stream join, in append mode. Late records are then filtered against the watermark of the previous micro-batch; <code>spark.sql.streaming.statefulOperator.allowMultiple=false</code> restores the earlier behavior with a single stateful operator.<ref name="jira40925">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-40925 |title=SPARK-40925: Fix late record filtering to support chaining of stateful operators |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref><ref name="sqlconf">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala |title=SQLConf.scala (Apache Spark v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Chaining stateful operators is not supported in update or complete [[output mode]].<ref name="ss-unsup">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#unsupported-operations |title=Structured Streaming: Unsupported Operations (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== How does Flink handle state? ==
+[[Apache Flink]]'s '''keyed state''' is scoped to the key of the current record and is available only on a <code>KeyedStream</code>, created with <code>keyBy</code>. The state primitives are <code>ValueState</code>, <code>ListState</code>, <code>ReducingState</code>, <code>AggregatingState</code> and <code>MapState</code>, each created from a state descriptor.<ref name="flink-state" />
+
+Flink timers are registered through the <code>TimerService</code> of a <code>KeyedProcessFunction</code>. When a timer fires, <code>onTimer</code> runs with state scoped to the key that set the timer.<ref name="flink-pf" />
+
+Flink TTL is configured with a <code>StateTtlConfig</code> on any keyed state type, with per-entry TTL for list elements and map entries. The update type (by default <code>OnCreateAndWrite</code>) decides when the TTL is refreshed, and the visibility setting decides whether expired values that have not been cleaned up yet can still be read. Only processing-time TTL is supported.<ref name="flink-state" /> Flink keeps state in a state backend: the heap-based <code>HashMapStateBackend</code> by default, or the <code>EmbeddedRocksDBStateBackend</code>.<ref name="flink-sb">{{Cite web |url=https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/state_backends/ |title=State Backends (Apache Flink 2.3) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== transformWithState vs Flink keyed state ==
+{| class="wikitable"
+! !! Spark <code>transformWithState</code> !! Flink keyed state with <code>KeyedProcessFunction</code>
+|-
+! Programming model
+| A <code>StatefulProcessor</code> class with <code>init</code>, <code>handleInputRows</code>, <code>handleExpiredTimer</code>, <code>handleInitialState</code> and <code>close</code><ref name="tws" />
+| A <code>KeyedProcessFunction</code> with <code>processElement</code> and <code>onTimer</code><ref name="flink-pf" />
+|-
+! Input per call
+| All rows of a key in the micro-batch (one row in Real-time Mode)<ref name="tws" />
+| One record<ref name="flink-pf" />
+|-
+! State types
+| ValueState, ListState, MapState<ref name="tws" />
+| ValueState, ListState, ReducingState, AggregatingState, MapState<ref name="flink-state" />
+|-
+! Timers
+| Processing-time and event-time, several per key, checkpointed<ref name="tws" />
+| Processing-time and event-time through the <code>TimerService</code><ref name="flink-pf" />
+|-
+! TTL
+| Per state variable, processing time only<ref name="tws" />
+| Per state descriptor with <code>StateTtlConfig</code>, processing time only, per entry for collections<ref name="flink-state" />
+|-
+! Storage
+| RocksDB state store, required<ref name="tws" />
+| Heap (<code>HashMapStateBackend</code>, default) or RocksDB<ref name="flink-sb" />
+|-
+! State schema changes
+| State variables can be added or removed; value fields can evolve with Avro encoding<ref name="tws" />
+| Migrated automatically when a job is restored from a savepoint with changed state types, for serializers that support it<ref name="flink-se">{{Cite web |url=https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/fault-tolerance/serialization/schema_evolution/ |title=State Schema Evolution (Apache Flink 2.3) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|}
+
+== What does state cost? ==
+State has to be stored, checkpointed and restored. Databricks advises setting the number of shuffle partitions to one to two times the number of cluster cores for stateful queries, and notes that the partition count is fixed when the checkpoint is created.<ref name="db-stateful" /> In open source Spark, <code>spark.sql.shuffle.partitions</code> and the state store provider cannot change between restarts from the same checkpoint.<ref name="misc">{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming/additional-information.html |title=Structured Streaming: Miscellaneous Notes (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> See [[Streaming checkpoint]] for what else is fixed.
+
+== See also ==
+* [[transformWithState]]
+* [[State store]]
+* [[RocksDB state store]]
+* [[Watermark]]
+* [[Stream-stream join]]
+* [[Streaming deduplication]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Pipelines and orchestration]]
+[[Category:Apache Spark]]
