@@ -1,0 +1,86 @@
+{{Infobox concept
+| name            = Accumulator
+| also_known_as   = Spark accumulator, <code>AccumulatorV2</code>
+| field           = Distributed data processing
+| key_parts       = Add-only updates from tasks, driver-only reads, merge of per-task updates, named accumulators in the UI
+| implementations = [[Apache Spark]]
+| related         = [[Broadcast variable]], [[Speculative execution]], [[Spark Connect]], [[RDD]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/rdd-programming-guide.md, docs/web-ui.md, docs/spark-connect-overview.md, core util/AccumulatorV2.scala, sql metric/SQLMetrics.scala, python/pyspark/sql/observation.py, python/pyspark/sql/dataframe.py)}}
+
+In [[Apache Spark]], an '''accumulator''' is a shared variable that tasks can only add to, through an associative and commutative operation, and whose total only the driver can read. Accumulators are used for counters and sums across a job, such as counting bad records while parsing.<ref name="rddguide">{{Cite web |url=https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html#accumulators |title=RDD Programming Guide: Accumulators (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark guarantees that each task's update is applied once only for updates made inside actions; updates made in transformations can be counted more than once.<ref name="rddguide" /> Accumulators are part of the <code>SparkContext</code> API, which [[Spark Connect]] clients do not have.<ref name="connect">{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-connect-overview.html |title=Spark Connect Overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== How accumulators work ==
+Tasks running on the cluster add to an accumulator with <code>add</code> (or <code>+=</code>) but cannot read it. Only the driver reads the value, with <code>value</code>.<ref name="rddguide" /> Each task keeps its own local copy; when the task finishes, Spark merges the task's updates into the driver's accumulator. If the merge fails, Spark ignores the failure and still marks the task successful, so a faulty accumulator can be wrong even when the job succeeds.<ref name="rddguide" />
+
+Spark has built-in long and double accumulators (<code>SparkContext.longAccumulator()</code> and <code>doubleAccumulator()</code> in Scala and Java, <code>SparkContext.accumulator()</code> in Python). Custom types subclass <code>AccumulatorV2</code> in Scala and Java, overriding <code>reset</code>, <code>add</code> and <code>merge</code>, or <code>AccumulatorParam</code> in Python, with <code>zero</code> and <code>addInPlace</code>.<ref name="rddguide" /> A named accumulator appears in the Spark UI for each stage that modifies it, with per-task values in the tasks table; the docs note that this is not yet supported in Python.<ref name="rddguide" /><ref name="webui">{{Cite web |url=https://spark.apache.org/docs/4.3.0/web-ui.html |title=Web UI (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+Spark uses the same mechanism internally. The metrics in the SQL tab, such as rows output or spill size, are implemented as <code>SQLMetric</code>, a subclass of <code>AccumulatorV2</code>.<ref name="sqlmetrics">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/metric/SQLMetrics.scala |title=SQLMetrics.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Example ==
+<syntaxhighlight lang="python">
+bad = spark.sparkContext.accumulator(0)
+
+def check(line):
+    if not line.strip():
+        bad.add(1)
+
+lines = spark.sparkContext.textFile("s3a://bucket/raw/events.txt")
+lines.foreach(check)       # foreach is an action: each task's update is applied once
+print(bad.value)
+</syntaxhighlight>
+
+== Why can accumulators in transformations double count? ==
+The Spark docs give two rules.<ref name="rddguide" />
+
+* '''Inside actions''' such as <code>foreach</code>, Spark guarantees that each task's update to an accumulator is applied only once; restarted tasks do not update the value again.
+* '''Inside transformations''' such as <code>map</code> or <code>filter</code>, each task's update may be applied more than once if tasks or stages are re-executed.
+
+Several things re-execute the work of a transformation:
+
+* '''Recomputation.''' A DataFrame or RDD that is not cached is recomputed by every action that uses it, so an accumulator in a <code>map</code> counts once per action.
+* '''Retries and stage recomputation.''' A failed task is retried, and a lost [[shuffle]] output makes Spark rerun the stage that produced it.
+* '''[[Speculative execution]].''' With <code>spark.speculation</code> enabled, Spark launches a second copy of a slow task.<ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+Accumulators also follow lazy evaluation. An update inside <code>map()</code> does not happen until an action computes the RDD, so reading the value before any action returns the initial value.<ref name="rddguide" />
+
+<syntaxhighlight lang="python">
+seen = spark.sparkContext.accumulator(0)
+mapped = lines.map(lambda l: (seen.add(1), l)[1])
+
+seen.value      # 0: no action has run yet
+mapped.count()
+mapped.count()  # not cached, so map runs again
+seen.value      # twice the number of lines
+</syntaxhighlight>
+
+== What replaces accumulators in DataFrame code and Spark Connect? ==
+Spark Connect has no <code>SparkContext</code>, so <code>SparkContext.accumulator</code> is not available to Connect clients.<ref name="connect" /> For DataFrames, <code>DataFrame.observe()</code> with an <code>Observation</code> computes named aggregate metrics, such as <code>count</code> or <code>max</code>, on the data that flows through the DataFrame during an action, and reports them when the action ends.<ref name="observation">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/observation.py |title=observation.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> <code>Observation</code> was added to PySpark in 3.3.0, and <code>observe()</code> supports Spark Connect since 3.5.0.<ref name="observation" /><ref name="pydf">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py |title=dataframe.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+<syntaxhighlight lang="python">
+from pyspark.sql import Observation
+from pyspark.sql import functions as F
+
+obs = Observation("quality")
+clean = raw.observe(obs, F.count(F.lit(1)).alias("rows"),
+                    F.sum(F.when(F.col("id").isNull(), 1).otherwise(0)).alias("null_ids"))
+clean.write.mode("append").saveAsTable("main.bronze.events")
+print(obs.get)   # {'rows': ..., 'null_ids': ...}
+</syntaxhighlight>
+
+An <code>Observation</code> collects its metrics during the first action only; later actions do not change the result. The class does not support streaming DataFrames.<ref name="observation" />
+
+== See also ==
+* [[Broadcast variable]]
+* [[Speculative execution]]
+* [[Spark Connect]]
+* [[RDD]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
