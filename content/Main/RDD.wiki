@@ -1,0 +1,99 @@
+{{Infobox concept
+| name            = RDD
+| also_known_as   = Resilient distributed dataset
+| field           = Distributed data processing
+| key_parts       = Partitions, lineage of transformations, lazy transformations and actions, storage levels for persistence
+| implementations = [[Apache Spark]]
+| related         = [[DataFrame]], [[Dataset (Spark)]], [[Partition]], [[Spark Connect]], [[GraphX]], [[Spark Streaming (DStreams)]]
+}}
+{{Verified|2026-11-22|the v4.3.0 tag of apache/spark (docs/rdd-programming-guide.md, docs/quick-start.md, docs/spark-connect-overview.md, core/src/main/scala/org/apache/spark/rdd/RDD.scala, python/pyspark/core/rdd.py, python/pyspark/sql/connect/dataframe.py), the Spark 4.0.0 to 4.3.0 release notes and the NSDI 2012 RDD paper}}
+{{Status|active |note=The RDD API is not deprecated in any Spark release up to 4.3.0; only some individual methods are. It is not supported by [[Spark Connect]]. |ref=<ref name="connect">{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-connect-overview.html |title=Spark Connect Overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>}}
+
+In [[Apache Spark]], a '''resilient distributed dataset''' ('''RDD''') is an immutable collection of elements split into partitions across the nodes of a cluster, which can be processed in parallel and is rebuilt from its lineage when a partition is lost.<ref name="guide">{{Cite web |url=https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html |title=RDD Programming Guide (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> The RDD was Spark's main programming interface before Spark 2.0; since then the Spark documentation recommends the [[Dataset (Spark)|Dataset]] and [[DataFrame]] APIs, which run through the Catalyst optimizer, while stating that the RDD interface is still supported.<ref name="quick">{{Cite web |url=https://spark.apache.org/docs/4.3.0/quick-start.html |title=Quick Start (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> RDDs still underlie older libraries such as [[GraphX]] and [[Spark Streaming (DStreams)]], but they are not available to [[Spark Connect]] clients.<ref name="connect" />
+
+== Status ==
+The RDD API is not deprecated. The <code>RDD</code> class at the v4.3.0 tag of Spark carries no deprecation annotation, and the Spark 4.0.0 to 4.3.0 release notes list no deprecation of the RDD API.<ref name="rddscala">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/rdd/RDD.scala |title=RDD.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref name="r400">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-0-0.html |title=Spark Release 4.0.0 |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Only single methods are deprecated; for example, PySpark's <code>mapPartitionsWithSplit</code> is deprecated in favor of <code>mapPartitionsWithIndex</code>.<ref name="pyrdd">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/core/rdd.py |title=python/pyspark/core/rdd.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+The practical limit is Spark Connect. The Spark Connect documentation lists <code>SparkContext</code> and RDD as unsupported for both Python and Scala clients.<ref name="connect" /> In the PySpark Connect client, <code>DataFrame.rdd</code> raises a not-implemented error.<ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/dataframe.py |title=python/pyspark/sql/connect/dataframe.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> Code that uses RDDs therefore needs a classic Spark application, which is the default: <code>spark.api.mode</code> defaults to <code>classic</code> in Spark 4.3.0.<ref>{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== How it works ==
+An RDD is created from a file in a Hadoop-supported file system, from a collection in the driver program, or by transforming another RDD.<ref name="guide" /> The design was described in the 2012 paper ''Resilient Distributed Datasets: A Fault-Tolerant Abstraction for In-Memory Cluster Computing'' by Matei Zaharia and others at the University of California, Berkeley.<ref name="paper">{{Cite web |url=https://www.usenix.org/conference/nsdi12/technical-sessions/presentation/zaharia |title=Resilient Distributed Datasets: A Fault-Tolerant Abstraction for In-Memory Cluster Computing |publisher=USENIX (NSDI 2012) |access-date=2026-11-22}}</ref>
+
+RDDs support two kinds of operations. '''Transformations''', such as <code>map</code> and <code>filter</code>, return a new RDD. '''Actions''', such as <code>reduce</code> and <code>collect</code>, return a value to the driver. Transformations are lazy: Spark records them and computes nothing until an action needs a result.<ref name="guide" /> Each RDD is divided into [[partition]]s, and the executors process one partition per task.
+
+Fault tolerance comes from '''lineage''', the record of the transformations that built an RDD. If a partition is lost, Spark recomputes it from that record instead of restoring a replica.<ref name="guide" /><ref name="paper" /> An RDD can be kept for reuse with <code>persist()</code> or <code>cache()</code>; <code>cache()</code> uses the default storage level <code>MEMORY_ONLY</code>, and other storage levels keep the data serialized, on disk or replicated.<ref name="guide" />
+
+== RDD compared with DataFrame and Dataset ==
+{| class="wikitable"
+! !! RDD !! DataFrame !! Dataset
+|-
+! Element type
+| Any JVM or Python object, opaque to Spark
+| Rows with a schema of named, typed columns
+| Typed JVM objects with an encoder (Scala and Java only)
+|-
+! Optimization
+| None by Spark SQL; the user's functions run as written
+| Spark SQL uses the schema to optimize the query
+| Spark SQL uses the schema to optimize the query
+|-
+! Languages
+| Scala, Java, Python
+| Scala, Java, Python, R
+| Scala, Java
+|-
+! Spark Connect
+| Not supported
+| Supported
+| Supported in the Scala client
+|}
+
+The Spark quick start recommends the Dataset over the RDD because it is strongly typed like an RDD but has better performance.<ref name="quick" /> The Spark SQL guide describes the Dataset, added in Spark 1.6, as combining the benefits of RDDs (strong typing and lambda functions) with Spark SQL's optimized execution engine, and a DataFrame as a Dataset organized into named columns. Python and R have no Dataset API but use DataFrames.<ref>{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-programming-guide.html |title=Spark SQL, DataFrames and Datasets Guide (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref name="connect" />
+
+== Where RDDs still appear ==
+* '''Older libraries.''' [[GraphX]] represents graphs as RDDs, and a DStream in [[Spark Streaming (DStreams)]] is a sequence of RDDs.<ref>{{Cite web |url=https://spark.apache.org/docs/4.3.0/streaming-programming-guide.html |title=Spark Streaming Programming Guide (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref> The RDD-based machine learning package, [[spark.mllib (RDD-based API)]], is in maintenance mode.
+* '''Low-level control.''' The RDD API gives direct control over partitioning and over functions applied to each element, which some programs use for work that does not fit a tabular schema.
+* '''Execution internals.''' DataFrame and SQL queries also end up as RDDs: in Spark 4.3.0, executing a physical plan node (<code>SparkPlan.execute()</code>) returns an RDD of internal rows.<ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala |title=SparkPlan.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref>
+
+== Example ==
+A word count with the RDD API in PySpark, in classic mode:
+
+<syntaxhighlight lang="python">
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.master("local[*]").getOrCreate()
+sc = spark.sparkContext
+
+lines = sc.parallelize(["a b", "b c", "c"])
+counts = (lines.flatMap(lambda line: line.split())
+               .map(lambda word: (word, 1))
+               .reduceByKey(lambda a, b: a + b))
+
+print(sorted(counts.collect()))  # [('a', 1), ('b', 2), ('c', 2)]
+</syntaxhighlight>
+
+The same result with the DataFrame API also runs through Spark Connect:
+
+<syntaxhighlight lang="python">
+from pyspark.sql import functions as F
+
+df = spark.createDataFrame([("a b",), ("b c",), ("c",)], ["line"])
+df.select(F.explode(F.split("line", " ")).alias("word")).groupBy("word").count().show()
+</syntaxhighlight>
+
+== See also ==
+* [[Apache Spark]]
+* [[Spark Connect]]
+* [[Partition]]
+* [[Executor]]
+* [[GraphX]]
+* [[spark.mllib (RDD-based API)]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

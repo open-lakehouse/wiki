@@ -42,7 +42,7 @@ Length: say what the reader needs, then stop. A good first version is 400 to 1,2
 ## Titles and categories
 
 - Title = the subject's common name, sentence case: "Open table format", "Apache Iceberg", "Spark Declarative Pipelines".
-- Each article goes in one or more of: `[[Category:Concepts]]`, `[[Category:Table formats]]`, `[[Category:Catalogs]]`, `[[Category:Query engines]]`, `[[Category:Pipelines and orchestration]]`, `[[Category:AI agents]]`, plus a project category where it exists (`[[Category:Apache Spark]]`).
+- Each article goes in one or more of: `[[Category:Concepts]]`, `[[Category:Table formats]]`, `[[Category:Catalogs]]`, `[[Category:Query engines]]`, `[[Category:Pipelines and orchestration]]`, `[[Category:AI agents]]`, `[[Category:Object storage]]`, plus a project category where it exists (`[[Category:Apache Spark]]`).
 - Add new articles to `Template:Navbox open lakehouse`.
 
 ## Files and workflow

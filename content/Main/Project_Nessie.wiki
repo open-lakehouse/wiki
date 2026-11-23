@@ -1,0 +1,76 @@
+{{Infobox software
+| name                = Project Nessie
+| developer           = Project Nessie contributors; started at Dremio
+| initial_release     = Announced October 2020
+| latest_release      = 0.110.1
+| latest_release_date = 2026-11-21
+| written_in          = Java
+| type                = Transactional data catalog with Git-like versioning
+| license             = Apache License 2.0
+| website             = [https://projectnessie.org/ projectnessie.org]
+| repo                = [https://github.com/projectnessie/nessie github.com/projectnessie/nessie]
+| related             = [[Apache Iceberg]], [[Iceberg REST catalog]], [[Apache Polaris]], [[Data catalog]]
+}}
+{{Verified|2026-11-22|the projectnessie/nessie GitHub releases (latest nessie-0.110.1) and CHANGELOG.md, the Nessie README, transactions guide, Iceberg REST guide and configuration reference, the August 2024 Nessie blog post on Apache Polaris, the October 2020 Dremio announcement, CatalogUtil.java at apache-iceberg-1.12.0 and the Trino 484 metastore documentation}}
+{{Status|active |note=Nessie is still released (0.110.1 on 21 November 2026) and no Nessie release or announcement deprecates it. In 2024 the Nessie team announced an intent to contribute Nessie's versioning features to [[Apache Polaris]]; that plan has not retired Nessie. |ref=<ref name="releases">{{Cite web |url=https://github.com/projectnessie/nessie/releases |title=Releases (projectnessie/nessie) |publisher=GitHub |access-date=2026-11-22}}</ref>}}
+
+'''Project Nessie''' is an open source transactional [[data catalog]] for data lakes that versions table metadata with Git-like commits, branches and tags.<ref name="readme">{{Cite web |url=https://github.com/projectnessie/nessie/blob/main/README.md |title=Project Nessie README |publisher=GitHub |access-date=2026-11-22}}</ref> A change to several tables can be made on a branch and published with one merge, so readers see all of the changes or none of them.<ref name="tx">{{Cite web |url=https://projectnessie.org/guides/transactions/ |title=Transactions (Nessie guides) |publisher=Project Nessie |access-date=2026-11-22}}</ref> Nessie works with [[Apache Iceberg]] tables and is reached through its own API or through the [[Iceberg REST catalog]] API.<ref name="readme" /><ref name="rest">{{Cite web |url=https://projectnessie.org/guides/iceberg-rest/ |title=Iceberg REST (Nessie guides) |publisher=Project Nessie |access-date=2026-11-22}}</ref>
+
+== How it works ==
+Nessie keeps a commit log of catalog changes, not of data files. Each commit records the operations it made, a timestamp and the user, and a single commit can change many tables at once.<ref name="tx" /> For an Iceberg table, the catalog entry points to the table's current metadata; the data and metadata files stay in object storage.
+
+* '''Branches''' are named, movable pointers to commits. Work done on a branch is invisible on <code>main</code> until it is merged.<ref name="tx" />
+* '''Tags''' are named references to a fixed commit, used to pin a consistent state of many tables.<ref name="guides">{{Cite web |url=https://projectnessie.org/guides/ |title=Guides (Project Nessie) |publisher=Project Nessie |access-date=2026-11-22}}</ref>
+* '''Merges''' publish a series of commits from one branch to another as one consistent view, which is how Nessie gives cross-table visibility to engines that have no multi-table transactions of their own.<ref name="tx" />
+
+The transactions guide describes three optimistic isolation levels (read committed, repeated read and serializable), with conflicts detected per table; pessimistic locking is not available.<ref name="tx" /> Nessie stores its commit log in a pluggable version store; the configuration reference covers JDBC, RocksDB, Cassandra, DynamoDB, MongoDB, Bigtable and in-memory stores.<ref name="config">{{Cite web |url=https://projectnessie.org/nessie-latest/configuration/ |title=Configuration (Nessie) |publisher=Project Nessie |access-date=2026-11-22}}</ref>
+
+== How engines connect ==
+Engines reach Nessie in two ways.
+
+{| class="wikitable"
+! !! Nessie catalog client !! Iceberg REST API
+|-
+! Endpoint
+| Nessie's own REST API
+| <code>/iceberg</code> on the Nessie server (port 19120 in the default Docker image)<ref name="rest" /><ref name="readme" />
+|-
+! Client side
+| Iceberg's <code>NessieCatalog</code> (catalog type <code>nessie</code>); Trino's <code>nessie</code> Iceberg catalog type<ref name="icebergcat">{{Cite web |url=https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/CatalogUtil.java |title=CatalogUtil.java (apache-iceberg-1.12.0) |publisher=Apache Software Foundation |access-date=2026-11-22}}</ref><ref>{{Cite web |url=https://trino.io/docs/current/object-storage/metastores.html |title=Metastores (Trino 484) |publisher=Trino Software Foundation |access-date=2026-11-22}}</ref>
+| Any Iceberg REST client
+|-
+! Choosing a branch
+| A client property naming the reference
+| The branch or tag name in the URI, with a mandatory <code>&#124;</code> before the warehouse name, for example <code>/iceberg/experiments&#124;sales</code><ref name="rest" />
+|-
+! Maturity
+| The original integration
+| Added in Nessie 0.90.2 (June 2024) as beta;<ref name="changelog">{{Cite web |url=https://github.com/projectnessie/nessie/blob/main/CHANGELOG.md |title=Nessie Changelog (CHANGELOG.md) |publisher=GitHub |access-date=2026-11-22}}</ref> the current guide calls it experimental<ref name="rest" />
+|}
+
+With the Iceberg REST API, Nessie also manages table locations and vends storage credentials; the guide requires at least one object store and one warehouse to be configured, and notes that some storage integrations are still experimental.<ref name="rest" />
+
+== Status ==
+Nessie is an active project. Its latest release is 0.110.1, published on 21 November 2026, and the 0.x version numbers continue; no release marks the project or its server as deprecated.<ref name="releases" /> Individual parts have been deprecated inside the project, for example the older JDBC, Cassandra and MongoDB version store types in favor of their <code>JDBC2</code>, <code>CASSANDRA2</code> and <code>MONGODB2</code> replacements.<ref name="changelog" />
+
+On 2 August 2024, after Snowflake open-sourced the Polaris catalog, the Nessie project wrote that the intent is to contribute Nessie's capabilities, such as catalog-level versioning, Git-like semantics and multi-table transactions, to [[Apache Polaris]].<ref name="polaris">{{Cite web |url=https://projectnessie.org/blog/2024/08/02/open-source-polaris-announcement/ |title=Open Source Polaris announcement |publisher=Project Nessie |date=2024-08-02 |access-date=2026-11-22}}</ref> The post did not announce an end date for Nessie, and Nessie releases have continued since.<ref name="polaris" /><ref name="releases" />
+
+== History ==
+Dremio announced Project Nessie on 1 October 2020; the announcement by Jacques Nadeau said a small team at Dremio had spent more than a year building it.<ref>{{Cite web |url=https://www.dremio.com/blog/introducing-project-nessie/ |title=Introducing Project Nessie |publisher=Dremio |date=2020-10-01 |access-date=2026-11-22}}</ref> In October 2024 Dremio announced a commercial catalog built on Nessie.<ref>{{Cite web |url=https://www.dremio.com/newsroom/dremio-goes-hybrid-with-nessie-based-metadata-catalog/ |title=Dremio Goes Hybrid with Nessie-Based Metadata Catalog |publisher=Dremio |date=2024-10-29 |access-date=2026-11-22}}</ref>
+
+== See also ==
+* [[Apache Iceberg]]
+* [[Iceberg REST catalog]]
+* [[Apache Polaris]]
+* [[Unity Catalog]]
+* [[Hive Metastore]]
+* [[Data catalog]]
+* [[Trino]]
+* [[Apache Spark]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Catalogs]]

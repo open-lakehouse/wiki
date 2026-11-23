@@ -34,11 +34,13 @@ for path in glob.glob(os.path.join(MAIN, "*.wiki")):
     if "[[Category:Concepts]]" not in text and "[[Category:Glossary terms]]" not in text:
         continue
     title = os.path.basename(path)[:-5].replace("_", " ")
+    shown = re.search(r"\{\{DISPLAYTITLE:([^}]+)\}\}", text)
+    label = shown.group(1).strip() if shown else title
     sentence = lead_sentence(text)
     if sentence:
-        entries.append((title, sentence))
+        entries.append((title, label, sentence))
 
-entries.sort(key=lambda e: e[0].lower())
+entries.sort(key=lambda e: e[1].lower())
 
 lines = [
     "Short definitions of the terms used across the open lakehouse. Each term links to its full article, "
@@ -50,12 +52,12 @@ lines = [
     '<div class="olw-glossary">',
 ]
 letter = None
-for title, sentence in entries:
-    first = title[0].upper()
+for title, label, sentence in entries:
+    first = label[0].upper()
     if first != letter:
         letter = first
         lines += ["</div>", f"== {letter} ==", '<div class="olw-glossary">']
-    lines.append(f"; [[{title}]]")
+    lines.append(f"; [[{title}]]" if label == title else f"; [[{title}|{label}]]")
     lines.append(f": {sentence}")
 lines += ["</div>", "", "{{Navbox open lakehouse}}"]
 
