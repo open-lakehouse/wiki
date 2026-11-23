@@ -21,12 +21,15 @@ rates = {"EUR": 1.08, "GBP": 1.27, "JPY": 0.0067}
 b_rates = spark.sparkContext.broadcast(rates)
 
 usd = orders_rdd.map(lambda o: (o.id, o.amount * b_rates.value[o.currency]))
+total = usd.map(lambda kv: kv[1]).sum()   # action: the map runs now and reads b_rates
 
-b_rates.unpersist()   # free executor copies; re-sent if used again
-b_rates.destroy()     # free everything; the variable can no longer be used
+b_rates.unpersist()   # free executor copies; b_rates is re-sent if used again
+refunds_usd = refunds_rdd.map(lambda r: r.amount * b_rates.value[r.currency]).collect()
+
+b_rates.destroy()     # last step: free everything; b_rates can no longer be used
 </syntaxhighlight>
 
-The value is read with <code>.value</code>. It should not be changed after it is broadcast, so that every node sees the same value.<ref name="rddguide" /> <code>unpersist()</code> releases the copies on executors, and a later use broadcasts the value again. <code>destroy()</code> releases all resources, after which the variable cannot be used. Neither blocks by default.<ref name="rddguide" />
+The value is read with <code>.value</code>. It should not be changed after it is broadcast, so that every node sees the same value.<ref name="rddguide" /> Because transformations such as <code>map</code> are lazy and run only when an action needs a result, the broadcast value is read when the action runs, not when <code>map</code> is called.<ref name="rddops">{{Cite web |url=https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html#rdd-operations |title=RDD Programming Guide: RDD Operations (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> <code>unpersist()</code> releases the copies on executors, and a later use broadcasts the value again. <code>destroy()</code> releases all resources, after which the variable cannot be used. Neither blocks by default.<ref name="rddguide" /> The PySpark API reference says to use <code>destroy()</code> with caution, because a destroyed broadcast variable cannot be used again; it therefore belongs after the last action that reads the variable, including actions on RDDs built earlier.<ref name="destroy">{{Cite web |url=https://spark.apache.org/docs/4.3.0/api/python/reference/api/pyspark.Broadcast.destroy.html |title=pyspark.Broadcast.destroy (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
 
 == How is a broadcast variable distributed? ==
 Spark's default implementation, <code>TorrentBroadcast</code>, is BitTorrent-like. The driver splits the serialized value into chunks and stores them in its block manager. Each executor fetches the chunks it lacks from the driver or from other executors that already have them, then stores them so that more executors can fetch from it. This stops the driver from being the bottleneck when every executor needs a copy.<ref name="torrent">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/broadcast/TorrentBroadcast.scala |title=TorrentBroadcast.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
