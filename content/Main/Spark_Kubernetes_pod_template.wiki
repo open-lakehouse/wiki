@@ -1,0 +1,126 @@
+{{Infobox concept
+| name            = Spark Kubernetes pod template
+| also_known_as   = Pod template file, driver pod template, executor pod template
+| field           = Cluster resource management
+| introduced      = Apache Spark 3.0.0
+| key_parts       = <code>spark.kubernetes.driver.podTemplateFile</code>, <code>spark.kubernetes.executor.podTemplateFile</code>, <code>podTemplateContainerName</code>
+| implementations = [[Apache Spark]]
+| related         = [[Spark on Kubernetes]], [[Executor]], [[Spark Kubernetes shuffle storage]], [[Executor decommissioning]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/running-on-kubernetes.md and resource-managers/kubernetes/core/.../deploy/k8s/Config.scala), SPARK-24434 and the Kubernetes sidecar containers page}}
+
+In [[Apache Spark]], a '''Kubernetes pod template''' is a YAML or JSON pod specification that Spark uses as the starting point when it builds the driver pod or the executor pods of an application on Kubernetes.<ref name="k8s">{{Cite web |url=https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html |title=Running Spark on Kubernetes (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> A pod template sets pod fields that have no Spark configuration property, such as tolerations, security contexts, priority classes and extra containers. Spark still overwrites a fixed list of fields, so the template is a base that Spark completes rather than a final pod definition.<ref name="k8s" /> The feature is part of [[Spark on Kubernetes]] and is also used by the [[Kubernetes Operator for Apache Spark]], which runs applications on the same scheduler backend.<ref name="k8s" />
+
+== Which configuration keys control a pod template? ==
+Four Spark properties control pod templates. All four were added in Apache Spark 3.0.0 and have no default value.<ref name="k8s" /><ref name="config">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/resource-managers/kubernetes/core/src/main/scala/org/apache/spark/deploy/k8s/Config.scala |title=Config.scala (Kubernetes resource manager, v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="jira24434">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-24434 |title=SPARK-24434: Support user-specified driver and executor pod templates |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref>
+
+{| class="wikitable"
+! Property !! Purpose
+|-
+| <code>spark.kubernetes.driver.podTemplateFile</code> || File with the template for the driver pod
+|-
+| <code>spark.kubernetes.executor.podTemplateFile</code> || File with the template for every executor pod
+|-
+| <code>spark.kubernetes.driver.podTemplateContainerName</code> || Name of the container in the driver template that becomes the Spark driver container
+|-
+| <code>spark.kubernetes.executor.podTemplateContainerName</code> || Name of the container in the executor template that becomes the Spark executor container
+|}
+
+The template files must be readable by the <code>spark-submit</code> process, and the Spark documentation shows them read from object storage, for example <code>s3a://bucket/executor.yml</code>. In cluster mode Spark mounts the executor template into the driver pod as a volume, because the driver creates the executor pods.<ref name="k8s" />
+
+Spark does not validate a template after parsing it. Validation is left to the Kubernetes API server, so an invalid field shows up as a rejected pod creation rather than a Spark error.<ref name="k8s" />
+
+== How does Spark choose the Spark container in a template? ==
+A pod template can list several containers. Spark uses the container named by <code>spark.kubernetes.driver.podTemplateContainerName</code> or <code>spark.kubernetes.executor.podTemplateContainerName</code> as the basis for the driver or executor container. If the property is unset, or names a container that does not exist, Spark takes the first container in the list.<ref name="k8s" />
+
+Spark changes only the driver or executor container. Every other container in the template is passed to Kubernetes unchanged.<ref name="k8s" /> If the template does not name the Spark container, Spark calls it <code>spark-kubernetes-driver</code> or <code>spark-kubernetes-executor</code>.<ref name="k8s" />
+
+== Which pod template fields does Spark override? ==
+The Spark documentation lists the fields that Spark always sets or adds to, whatever the template says.<ref name="k8s" />
+
+{| class="wikitable"
+! Level !! Field !! What Spark does
+|-
+| Pod metadata || <code>name</code> || Sets the driver pod name from <code>spark.kubernetes.driver.pod.name</code>; executor pod names are not taken from the template
+|-
+| Pod metadata || <code>namespace</code> || Replaced by <code>spark.kubernetes.namespace</code> for driver and executors
+|-
+| Pod metadata || <code>labels</code>, <code>annotations</code> || Keeps the template's entries and adds those from <code>spark.kubernetes.{driver,executor}.label.*</code> and <code>.annotation.*</code>
+|-
+| Pod spec || <code>restartPolicy</code> || Always <code>Never</code>
+|-
+| Pod spec || <code>nodeSelector</code> || Adds selectors from <code>spark.kubernetes.node.selector.*</code>
+|-
+| Pod spec || <code>imagePullSecrets</code> || Adds secrets from <code>spark.kubernetes.container.image.pullSecrets</code>
+|-
+| Pod spec || <code>serviceAccount</code>, <code>serviceAccountName</code> || Driver only, and only when <code>spark.kubernetes.authenticate.driver.serviceAccountName</code> is set and no driver credentials are mounted
+|-
+| Pod spec || <code>volumes</code> || Adds volumes from <code>spark.kubernetes.{driver,executor}.volumes.*</code> plus the volumes that carry the Spark configuration and template files
+|-
+| Spark container || <code>image</code>, <code>imagePullPolicy</code> || Set from <code>spark.kubernetes.{driver,executor}.container.image</code> and <code>spark.kubernetes.container.image.pullPolicy</code>
+|-
+| Spark container || <code>resources</code> || CPU from <code>spark.{driver,executor}.cores</code> and <code>spark.kubernetes.{driver,executor}.limit.cores</code>; memory request and limit from memory plus memory overhead
+|-
+| Spark container || <code>env</code>, <code>volumeMounts</code> || Adds environment variables and mounts from the Spark configuration
+|}
+
+Fields not in this list, such as <code>tolerations</code>, <code>affinity</code>, <code>priorityClassName</code>, <code>securityContext</code> and <code>initContainers</code>, are taken from the template as written.<ref name="k8s" /> The documentation uses <code>priorityClassName</code> in a template as its example of priority scheduling.<ref name="k8s" />
+
+Resources in a template apply only to the default resource profile. With stage-level scheduling, custom ResourceProfiles do not inherit resources from the template file, so they must declare every resource they need.<ref name="k8s" />
+
+== What is a pod template commonly used for? ==
+'''Scheduling.''' Node selectors can be set without a template: <code>spark.kubernetes.node.selector.[labelKey]</code> (since Spark 2.3.0) applies to driver and executors, and the driver-only and executor-only variants were added in Spark 3.3.0.<ref name="k8s" /> Tolerations and affinity rules have no Spark property and are set through the template.<ref name="config" /><ref name="k8s" />
+
+'''Volumes.''' Spark properties can mount <code>hostPath</code>, <code>emptyDir</code>, <code>nfs</code> and <code>persistentVolumeClaim</code> volumes.<ref name="k8s" /> Other volume types, such as a ConfigMap or projected volume, are declared in the template. Volumes for shuffle and spill data are described in [[Spark Kubernetes shuffle storage]].
+
+'''Sidecars.''' A template can add containers next to the Spark container, for example a log shipper. Kubernetes treats an init container with <code>restartPolicy: Always</code> as a native sidecar; it is stable since Kubernetes 1.33, and the kubelet waits until the main container has stopped before it terminates the sidecar.<ref name="sidecar">{{Cite web |url=https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/ |title=Sidecar Containers |publisher=The Kubernetes Authors |access-date=2026-11-23}}</ref> Spark 4.3.0 documents Kubernetes 1.34 or later as a prerequisite.<ref name="k8s" />
+
+'''Security contexts.''' The Spark images built from the project Dockerfiles run as UID 185. The documentation names the pod template as the way to add a security context with <code>runAsUser</code> that overrides the image's user.<ref name="k8s" /> Apache Spark 4.3.0 added <code>spark.kubernetes.securityContext.allowPrivilegeEscalation</code> (default false) and driver and executor variants, which set the <code>allowPrivilegeEscalation</code> field of the Spark containers.<ref name="config" />
+
+== Example ==
+An executor pod template that pins executors to a tainted node pool, runs them as a non-root user and adds a native sidecar. The <code>image</code> value is replaced by Spark.
+
+<syntaxhighlight lang="yaml">
+apiVersion: v1
+kind: Pod
+spec:
+  nodeSelector:
+    pool: spark
+  tolerations:
+  - key: dedicated
+    operator: Equal
+    value: spark
+    effect: NoSchedule
+  securityContext:
+    runAsUser: 185
+    runAsNonRoot: true
+  initContainers:
+  - name: log-shipper
+    image: example.org/log-shipper:1.0
+    restartPolicy: Always
+  containers:
+  - name: spark-executor
+    image: will-be-overwritten
+</syntaxhighlight>
+
+<syntaxhighlight lang="text">
+spark.kubernetes.executor.podTemplateFile           s3a://bucket/executor.yml
+spark.kubernetes.executor.podTemplateContainerName  spark-executor
+</syntaxhighlight>
+
+== See also ==
+* [[Spark on Kubernetes]]
+* [[Kubernetes Operator for Apache Spark]]
+* [[Executor]]
+* [[Spark Kubernetes shuffle storage]]
+* [[Executor decommissioning]]
+* [[Apache Spark]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
