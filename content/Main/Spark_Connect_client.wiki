@@ -1,0 +1,139 @@
+{{Infobox concept
+| name            = Spark Connect client
+| also_known_as   = Thin client, Spark Connect client library
+| field           = Distributed data processing, client-server protocols
+| introduced      = Apache Spark 3.4.0 (Python client)
+| key_parts       = Protocol Buffers plan builder, gRPC channel, Apache Arrow result decoder, <code>sc://</code> connection string
+| implementations = PySpark (<code>pyspark-client</code>), Scala (<code>spark-connect-client-jvm</code>), JDBC driver, Go, Swift, Rust
+| related         = [[Spark Connect]], [[Spark Connect server]], [[Spark Connect plugin]], [[Apache Spark]]
+}}
+{{Verified|2026-11-23|the Spark 4.3.0 Spark Connect overview and sql/connect/docs/client-connection-string.md at tag v4.3.0; the GitHub repositories, READMEs, tags and releases of apache/spark-connect-go, apache/spark-connect-swift, apache/spark-connect-rust, GoEddie/spark-connect-dotnet and yaooqinn/spark.js; PyPI, crates.io, Maven Central and the Apache Spark download directory}}
+
+A '''Spark Connect client''' is a library that lets an application use [[Apache Spark]] remotely through the [[Spark Connect]] protocol: it builds unresolved logical plans as Protocol Buffers messages, sends them to a Spark Connect server over gRPC, and decodes the results, which come back as Apache Arrow record batches.<ref name="overview">{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-connect-overview.html |title=Spark Connect Overview (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Because the client does not contain the Spark engine or a JVM, it can be written in any language with gRPC and Arrow support. The Apache Spark project ships Python and Scala clients and a JDBC driver, and maintains separate Go, Swift and Rust clients; other clients are community projects.
+
+== What does a Spark Connect client do? ==
+A Spark Connect client has three jobs. It turns DataFrame or SQL calls into a protobuf plan, manages a gRPC channel and session with the server, and turns Arrow batches into native values. The Spark documentation describes the protocol as language-agnostic, and the server runs every plan through the normal Spark optimizer and execution engine, so a query from a Go client and the same query from PySpark run the same way on the server.<ref name="overview" />
+
+All official clients address the server with the same connection string format, <code>sc://host:port/;param=value</code>. The Spark Connect developer guidelines ask new clients to follow this format so that the user experience is the same in every language. The parameters include <code>token</code>, <code>use_ssl</code>, <code>user_id</code>, <code>user_agent</code>, <code>session_id</code> and gRPC keepalive settings, and the default port is 15002.<ref name="connstr">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/connect/docs/client-connection-string.md |title=Connecting to Spark Connect using Clients (sql/connect/docs/client-connection-string.md, tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref><ref name="readme">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/connect/README.md |title=sql/connect/README.md (tag v4.3.0) |publisher=Apache Spark on GitHub |access-date=2026-11-23}}</ref>
+
+== Which Spark Connect clients exist? ==
+The following table lists the clients maintained under the Apache Spark project, followed by two community clients. "Latest release" is the newest version found on 23 November 2026, and "stated status" quotes or paraphrases each project's own description.
+
+{| class="wikitable"
+! Client !! Repository and package !! Language !! Latest release !! Stated status !! Notable gaps
+|-
+| PySpark client
+| [https://github.com/apache/spark apache/spark]; PyPI <code>pyspark-client</code>
+| Python
+| 4.3.0 (30 October 2026)<ref name="pypi">{{Cite web |url=https://pypi.org/project/pyspark-client/ |title=pyspark-client |publisher=Python Package Index |access-date=2026-11-23}}</ref>
+| Part of each Spark release; supports most PySpark APIs since Spark 3.4<ref name="overview" />
+| No <code>SparkContext</code> or RDD API<ref name="overview" />
+|-
+| Scala client
+| apache/spark; Maven <code>spark-connect-client-jvm_2.13</code>
+| Scala
+| 4.3.0<ref name="mvnjvm">{{Cite web |url=https://repo1.maven.org/maven2/org/apache/spark/spark-connect-client-jvm_2.13/maven-metadata.xml |title=spark-connect-client-jvm_2.13 maven-metadata.xml |publisher=Maven Central |access-date=2026-11-23}}</ref>
+| Part of each Spark release; supports most Scala APIs since Spark 3.5<ref name="overview" />
+| No <code>SparkContext</code> or RDD API; UDF classes and JARs must be uploaded as artifacts<ref name="overview" />
+|-
+| JDBC driver
+| apache/spark; Maven <code>spark-connect-client-jdbc_2.13</code>
+| Java (JDBC)
+| 4.3.0<ref name="mvnjdbc">{{Cite web |url=https://repo1.maven.org/maven2/org/apache/spark/spark-connect-client-jdbc_2.13/maven-metadata.xml |title=spark-connect-client-jdbc_2.13 maven-metadata.xml |publisher=Maven Central |access-date=2026-11-23}}</ref>
+| Added in Spark 4.1.0 (SPARK-53484); Spark 4.3.0 describes it as "more complete"<ref name="r410">{{Cite web |url=https://spark.apache.org/releases/spark-release-4.1.0.html |title=Spark Release 4.1.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="r430">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-3-0.html |title=Spark Release 4.3.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+| SQL only; ARRAY, MAP and STRUCT support arrived in 4.3.0 (SPARK-57380)<ref name="r430" />
+|-
+| Go client
+| [https://github.com/apache/spark-connect-go apache/spark-connect-go]
+| Go
+| v0.1.0 (GitHub release, 17 June 2025)<ref name="gorel">{{Cite web |url=https://github.com/apache/spark-connect-go/releases |title=Releases: apache/spark-connect-go |publisher=GitHub |access-date=2026-11-23}}</ref>
+| "Highly experimental and should not be used in any production setting"; the Spark PMC reserves the right to withdraw it<ref name="goreadme">{{Cite web |url=https://github.com/apache/spark-connect-go/blob/master/README.md |title=apache/spark-connect-go README |publisher=GitHub |access-date=2026-11-23}}</ref>
+| The <code>spark/sql</code> package has session, DataFrame, reader, writer, grouping, NA and statistics APIs, but no streaming or UDF API; last commit on <code>master</code> in August 2025<ref name="gocommits">{{Cite web |url=https://github.com/apache/spark-connect-go/commits/master |title=Commits: apache/spark-connect-go (master) |publisher=GitHub |access-date=2026-11-23}}</ref><ref name="gotree">{{Cite web |url=https://github.com/apache/spark-connect-go/tree/master/spark/sql |title=apache/spark-connect-go: spark/sql |publisher=GitHub |access-date=2026-11-23}}</ref>
+|-
+| Swift client
+| [https://github.com/apache/spark-connect-swift apache/spark-connect-swift]
+| Swift
+| 0.8.0 (13 November 2026)<ref name="swiftrel">{{Cite web |url=https://github.com/apache/spark-connect-swift/releases/tag/0.8.0 |title=Release 0.8.0: apache/spark-connect-swift |publisher=GitHub |access-date=2026-11-23}}</ref>
+| "Still experimental" (0.8.0 release notes); source releases published in the Apache Spark download directory<ref name="swiftrel" /><ref name="dist">{{Cite web |url=https://downloads.apache.org/spark/ |title=Index of /spark |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+| UDFs only by registering existing Java UDF classes on the server, not in Swift; README lists Spark 4.3.0 as the requirement<ref name="swiftudf">{{Cite web |url=https://github.com/apache/spark-connect-swift/blob/0.8.0/Sources/SparkConnect/UDFRegistration.swift |title=UDFRegistration.swift (tag 0.8.0) |publisher=GitHub |access-date=2026-11-23}}</ref><ref name="swiftreadme">{{Cite web |url=https://github.com/apache/spark-connect-swift/blob/main/README.md |title=apache/spark-connect-swift README |publisher=GitHub |access-date=2026-11-23}}</ref>
+|-
+| Rust client
+| [https://github.com/apache/spark-connect-rust apache/spark-connect-rust]; crate <code>apache-spark-connect</code>, PyPI <code>pyspark-client-rust</code>
+| Rust, with a Python wrapper
+| 4.3.0 (git tag and packages, 16 November 2026)<ref name="crate">{{Cite web |url=https://crates.io/crates/apache-spark-connect |title=apache-spark-connect |publisher=crates.io |access-date=2026-11-23}}</ref><ref name="rustpypi">{{Cite web |url=https://pypi.org/project/pyspark-client-rust/ |title=pyspark-client-rust |publisher=Python Package Index |access-date=2026-11-23}}</ref>
+| README claims full public-API parity with PySpark 4.3.0 for the Python wrapper; targets Spark 4.3.0 and later<ref name="rustreadme">{{Cite web |url=https://github.com/apache/spark-connect-rust/blob/main/README.md |title=apache/spark-connect-rust README |publisher=GitHub |access-date=2026-11-23}}</ref><ref name="rustcompat">{{Cite web |url=https://apache.github.io/spark-connect-rust/compatibility/ |title=Compatibility (Spark Connect Rust Client documentation) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+| Native Rust API excludes APIs that need Python itself, such as pandas; UDFs are Rust functions compiled to WebAssembly<ref name="rustdocs">{{Cite web |url=https://apache.github.io/spark-connect-rust/ |title=Spark Connect Rust Client documentation |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| .NET client (community)
+| [https://github.com/GoEddie/spark-connect-dotnet GoEddie/spark-connect-dotnet]
+| C# and other .NET languages
+| v4.0.0-build.41 (3 October 2026)<ref name="dotnet">{{Cite web |url=https://github.com/GoEddie/spark-connect-dotnet |title=GoEddie/spark-connect-dotnet |publisher=GitHub |access-date=2026-11-23}}</ref>
+| Not an Apache project (MIT license)<ref name="dotnet" />
+| README says keeping up with new Spark versions is hard and advises users to be prepared to make their own gRPC calls for functions the library lacks<ref name="dotnet" />
+|-
+| JavaScript client (community)
+| [https://github.com/yaooqinn/spark.js yaooqinn/spark.js]; npm <code>@yaooqinn/spark.js</code>
+| TypeScript
+| v0.1.0 (git tag, January 2026)<ref name="sparkjs">{{Cite web |url=https://github.com/yaooqinn/spark.js |title=yaooqinn/spark.js |publisher=GitHub |access-date=2026-11-23}}</ref>
+| "Experimental"; APIs may change without notice<ref name="sparkjs" />
+| Requires Spark 4.0 or later<ref name="sparkjs" />
+|}
+
+The Apache Spark download directory lists source releases of the Swift client but none of the Go or Rust clients.<ref name="dist" /> The Rust client replaced an earlier community project, sjrusso8/spark-connect-rs, whose repository is now read-only and points to apache/spark-connect-rust.<ref>{{Cite web |url=https://github.com/sjrusso8/spark-connect-rs |title=sjrusso8/spark-connect-rs |publisher=GitHub |access-date=2026-11-23}}</ref> The Rust repository also contains an unpublished, experimental Rust server frontend intended for local, trusted experiments.<ref name="rustreadme" />
+
+== How is a client connected to a server? ==
+In PySpark, the <code>pyspark-client</code> package contains only the Spark Connect client, and <code>SparkSession.builder.remote()</code> takes the connection string.<ref name="overview" /> The following example connects over TLS with a bearer token; according to the connection string reference, setting <code>token</code> also enables TLS.<ref name="connstr" />
+
+<syntaxhighlight lang="python">
+# pip install pyspark-client==4.3.0
+from pyspark.sql import SparkSession
+
+spark = (
+    SparkSession.builder
+    .remote("sc://spark.example.com:443/;use_ssl=true;token=MY_TOKEN;user_agent=etl_app")
+    .getOrCreate()
+)
+print(spark.version)
+spark.sql("SELECT 1 AS ok").show()
+</syntaxhighlight>
+
+The same string can be set in the <code>SPARK_REMOTE</code> environment variable. The Swift README states that its client also reads <code>SPARK_REMOTE</code>, and the Rust and JavaScript clients take an <code>sc://</code> address in their builders.<ref name="overview" /><ref name="swiftreadme" /><ref name="rustreadme" /><ref name="sparkjs" />
+
+== Spark Connect client vs classic Spark application ==
+A Spark Connect client differs from a classic PySpark or Scala application because it runs outside the driver:<ref name="overview" />
+
+{| class="wikitable"
+! !! Spark Connect client !! Classic Spark application
+|-
+! Process
+| Separate from the driver; talks to it over gRPC
+| Runs inside the driver process (Py4J bridge for PySpark)
+|-
+! <code>SparkContext</code> and RDDs
+| Not available
+| Available
+|-
+! Cluster-wide and static configuration
+| Not accessible; session settings only
+| Accessible
+|-
+! Dependencies
+| Client library only; server upgraded independently
+| Shares the driver's process and dependencies
+|}
+
+== See also ==
+* [[Spark Connect]]
+* [[Spark Connect server]]
+* [[Spark Connect plugin]]
+* [[Apache Spark]]
+* [[Spark Declarative Pipelines]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

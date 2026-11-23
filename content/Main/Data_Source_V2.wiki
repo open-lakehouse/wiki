@@ -1,0 +1,114 @@
+{{Infobox concept
+| name            = Data Source V2
+| also_known_as   = DSV2, DataSource V2 API, connector API
+| field           = Query engine extensibility
+| key_parts       = CatalogPlugin and TableCatalog, Table, ScanBuilder and Scan, WriteBuilder and BatchWrite, pushdown mix-ins
+| implementations = [[Apache Spark]]; used by [[Apache Iceberg]], [[Delta Lake]] and the Spark JDBC source
+| related         = [[Catalog plugin API (Spark)]], [[Predicate pushdown]], [[Time travel (SQL)]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/sql-v2-data-sources.md, the org.apache.spark.sql.connector Java interfaces and their @since tags, python/pyspark/sql/datasource.py), the Apache Iceberg 1.12.0 and Delta Lake Spark configuration docs, the Unity Catalog Spark integration guide, and the Spark 2.3.0, 3.0.0, 3.3.0, 3.5.0, 4.0.0 and 4.3.0 release notes}}
+
+'''Data Source V2''' ('''DSV2''') is the connector API of [[Apache Spark]]: a set of Java interfaces in the <code>org.apache.spark.sql.connector</code> package that lets an external system plug its catalogs, tables, reads and writes into Spark's query planning and execution.<ref name="dsv2doc">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-v2-data-sources.html |title=Data Source V2 (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> A connector starts from a small core and opts in to features such as filter pushdown, columnar reads, row-level <code>DELETE</code>/<code>UPDATE</code>/<code>MERGE</code> and catalog support by implementing mix-in interfaces. The Spark documentation names the built-in JDBC source, [[Apache Iceberg]], [[Delta Lake]] and Lance as users of the API.<ref name="dsv2doc" />
+
+== What problem does Data Source V2 solve? ==
+The earlier Data Source V1 API depended on Scala. Data Source V2 is a pure Java API, adds native catalog integration (namespaces, tables, views, functions and procedures), and lets a connector receive pushed-down filters, columns, aggregates, limits and offsets. A connector can also report its data layout so that Spark skips shuffles and sorts, or ask Spark to repartition and sort rows before a write.<ref name="dsv2doc" />
+
+Data Source V2 also unifies batch and streaming. The same <code>Table</code> abstraction serves batch reads, micro-batch and continuous streaming reads, and streaming writes, chosen by the capabilities the table declares.<ref name="dsv2doc" /><ref name="cap">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/TableCapability.java |title=TableCapability.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== History ==
+Spark 2.3.0 introduced "Data source API V2" (SPARK-15689) as an experimental API and warned that breaking changes should be expected.<ref name="r230">{{Cite web |url=https://spark.apache.org/releases/spark-release-2-3-0.html |title=Spark Release 2.3.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark 3.0.0 refactored the API (SPARK-25390) and added the catalog plugin API (SPARK-31121); the core interfaces <code>Table</code>, <code>TableProvider</code> and <code>TableCatalog</code> carry <code>@since 3.0.0</code>.<ref name="r300">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-0-0.html |title=Spark Release 3.0.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="table">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/Table.java |title=Table.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+Later releases extended the API rather than replacing it. Spark 3.3.0 added complete aggregate pushdown, top-N pushdown and the <code>AS OF</code> time travel syntax (SPARK-37219); Spark 3.5.0 added <code>MERGE</code> and <code>UPDATE</code> handling for delta-based and group-based sources.<ref name="r330">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-3-0.html |title=Spark Release 3.3.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="r350">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-5-0.html |title=Spark Release 3.5.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark 4.0.0 added the Python Data Source API (SPARK-44076), a Python wrapper for lightweight connectors.<ref name="r400">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-0-0.html |title=Spark Release 4.0.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> In 4.3.0 most interfaces are annotated <code>@Evolving</code>; some newer ones, such as <code>SupportsRowLevelOperations</code> and <code>SupportsRuntimeV2Filtering</code>, are <code>@Experimental</code>.<ref name="rowlevel">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/SupportsRowLevelOperations.java |title=SupportsRowLevelOperations.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== What are the entry points? ==
+A Data Source V2 connector enters Spark in one of two ways.<ref name="dsv2doc" />
+
+* '''<code>TableProvider</code>''' returns a <code>Table</code> from a map of options, such as a path or a Kafka topic. It is used with <code>spark.read.format(...)</code>. Built-in file sources add <code>SupportsCatalogOptions</code> so that option-based tables can take part in DDL through the session catalog.
+* '''<code>CatalogPlugin</code>''' is registered under a name with <code>spark.sql.catalog.&lt;name&gt;=&lt;class&gt;</code> and exposes a catalog of namespaces and tables (and optionally views, functions and procedures). Iceberg and Delta Lake use this route. See [[Catalog plugin API (Spark)]].
+
+== How does the read path work? ==
+A table that implements <code>SupportsRead</code> returns a <code>ScanBuilder</code>. Spark negotiates pushdown with the builder, calls <code>build()</code> to get a logical <code>Scan</code>, and turns that into a physical <code>Batch</code>. The <code>Batch</code> returns an array of <code>InputPartition</code> objects, one per Spark task, and a serializable <code>PartitionReaderFactory</code> that creates a <code>PartitionReader</code> on each [[executor]]. Readers return rows or columnar batches.<ref name="dsv2doc" />
+
+A <code>Scan</code> can add further mix-ins. <code>SupportsReportPartitioning</code> reports how output is partitioned, which enables storage-partitioned joins without a [[shuffle]]; <code>SupportsReportOrdering</code> reports sort order; <code>SupportsReportStatistics</code> feeds the cost-based optimizer; and <code>SupportsRuntimeV2Filtering</code> accepts filters at execution time for dynamic partition pruning.<ref name="dsv2doc" />
+
+== Which pushdown interfaces exist? ==
+Pushdown in Data Source V2 is a negotiation: Spark calls a method on the <code>ScanBuilder</code> with the operators, the connector returns what it cannot handle, and Spark evaluates the rest itself.<ref name="dsv2doc" /> The documented order is sample, filter, aggregate, limit or top-N, offset, then column pruning.<ref name="dsv2doc" /> See [[Predicate pushdown]] for the general idea.
+
+{| class="wikitable"
+! Mix-in on <code>ScanBuilder</code> !! Pushes down !! Since
+|-
+| <code>SupportsPushDownRequiredColumns</code> || Column pruning || 3.0.0<ref name="src-req">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/read/SupportsPushDownRequiredColumns.java |title=SupportsPushDownRequiredColumns.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| <code>SupportsPushDownFilters</code> || Filters as V1 <code>Filter</code> objects || 3.0.0<ref name="src-f1">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/read/SupportsPushDownFilters.java |title=SupportsPushDownFilters.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| <code>SupportsPushDownV2Filters</code> || Filters as V2 <code>Predicate</code> expressions; preferred over the V1 variant || 3.3.0<ref name="src-f2">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/read/SupportsPushDownV2Filters.java |title=SupportsPushDownV2Filters.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| <code>SupportsPushDownAggregates</code> || Aggregates and group-by || 3.2.0<ref name="src-agg">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/read/SupportsPushDownAggregates.java |title=SupportsPushDownAggregates.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| <code>SupportsPushDownLimit</code>, <code>SupportsPushDownTopN</code> || <code>LIMIT</code>, and <code>ORDER BY</code> with <code>LIMIT</code> || 3.3.0<ref name="src-lim">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/read/SupportsPushDownTopN.java |title=SupportsPushDownTopN.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| <code>SupportsPushDownTableSample</code> || <code>TABLESAMPLE</code> || 3.3.0<ref name="src-sample">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/read/SupportsPushDownTableSample.java |title=SupportsPushDownTableSample.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| <code>SupportsPushDownOffset</code> || <code>OFFSET</code> || 3.4.0<ref name="src-off">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/read/SupportsPushDownOffset.java |title=SupportsPushDownOffset.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| <code>SupportsPushDownJoin</code> || Joins whose two sides the same underlying source can process together (for example two JDBC scans on one server) || 4.1.0<ref name="src-join">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/read/SupportsPushDownJoin.java |title=SupportsPushDownJoin.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|}
+
+== How does the write path work? ==
+A table that implements <code>SupportsWrite</code> returns a <code>WriteBuilder</code>. Mix-ins on the builder select the write mode: <code>SupportsTruncate</code>, <code>SupportsOverwriteV2</code> (overwrite rows matching a filter) and <code>SupportsDynamicOverwrite</code> (overwrite partitions). The builder produces a logical <code>Write</code>, which produces a <code>BatchWrite</code> or a <code>StreamingWrite</code>.<ref name="dsv2doc" />
+
+<code>BatchWrite</code> uses a two-phase commit. Each task's <code>DataWriter</code> commits or aborts its own part and returns a message; after all tasks finish, the driver calls <code>commit(messages)</code> or <code>abort(messages)</code>. Data from individual tasks should not be visible to readers until the driver commit succeeds.<ref name="dsv2doc" /> A <code>Write</code> that implements <code>RequiresDistributionAndOrdering</code> makes Spark insert a shuffle and sort before writing, which table formats use for clustering.<ref name="dsv2doc" />
+
+For row-level DML, a table implements <code>SupportsRowLevelOperations</code>. Group-based sources (copy-on-write) rewrite whole files or partitions; delta-based sources (merge-on-read) accept a stream of row changes. Simpler deletes can go through <code>SupportsDeleteV2</code>, whose <code>canDeleteWhere</code> lets Spark fall back to a rewrite when the source cannot drop rows by predicate alone.<ref name="dsv2doc" /> See [[Copy-on-write and merge-on-read]].
+
+== Example ==
+The Python Data Source API wraps Data Source V2 for connectors written in Python. This PySpark sketch defines a source with two input partitions, registers it and reads it:<ref name="pyds">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/datasource.py |title=datasource.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+<syntaxhighlight lang="python">
+from pyspark.sql.datasource import DataSource, DataSourceReader, InputPartition
+
+class EvenOddSource(DataSource):
+    @classmethod
+    def name(cls):
+        return "even_odd"
+
+    def schema(self):
+        return "id INT"
+
+    def reader(self, schema):
+        return EvenOddReader(int(self.options.get("n", "10")))
+
+class EvenOddReader(DataSourceReader):
+    def __init__(self, n):
+        self.n = n
+
+    def partitions(self):
+        return [InputPartition(0), InputPartition(1)]   # one Spark task each
+
+    def read(self, partition):
+        for i in range(partition.value, self.n, 2):
+            yield (i,)
+
+spark.dataSource.register(EvenOddSource)
+spark.read.format("even_odd").option("n", "6").load().show()
+</syntaxhighlight>
+
+== Use in an open lakehouse ==
+Open table formats reach Spark through Data Source V2. Iceberg registers <code>org.apache.iceberg.spark.SparkCatalog</code> and Delta Lake registers <code>org.apache.spark.sql.delta.catalog.DeltaCatalog</code> as Spark catalogs, and the Spark documentation lists both projects as users of the API.<ref name="dsv2doc" /><ref name="icecfg">{{Cite web |url=https://iceberg.apache.org/docs/latest/spark-configuration/ |title=Spark Configuration (Apache Iceberg 1.12.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="deltabatch">{{Cite web |url=https://docs.delta.io/latest/delta-batch.html |title=Table batch reads and writes |publisher=Delta Lake (Linux Foundation) |access-date=2026-11-23}}</ref> [[Unity Catalog]] OSS connects to Spark through its own catalog class, <code>io.unitycatalog.spark.UCSingleCatalog</code>.<ref name="ucspark">{{Cite web |url=https://unitycatalog.io/docs/integrations/unity-catalog-spark/ |title=Unity Catalog Apache Spark integration |publisher=Unity Catalog (LF AI & Data) |access-date=2026-11-23}}</ref>
+
+== See also ==
+* [[Catalog plugin API (Spark)]]
+* [[Predicate pushdown]]
+* [[Time travel (SQL)]]
+* [[Copy-on-write and merge-on-read]]
+* [[Apache Spark]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
+[[Category:Query engines]]
