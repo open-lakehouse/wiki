@@ -1,0 +1,95 @@
+{{Infobox concept
+| name            = Executor decommissioning
+| also_known_as   = Graceful decommission, node decommissioning, block manager decommissioning
+| field           = Distributed data processing
+| introduced      = Apache Spark 3.1 (SPARK-20624)
+| key_parts       = <code>spark.decommission.enabled</code>, shuffle and RDD block migration, fallback storage, decommission signal
+| implementations = [[Apache Spark]]
+| related         = [[Executor]], [[Shuffle]], [[Spark on Kubernetes]], [[Spark Kubernetes shuffle storage]], [[Spark Kubernetes pod template]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (core/.../internal/config/package.scala and Worker.scala, deploy/k8s/Config.scala, BasicExecutorFeatureStep.scala, decom.sh, YarnAllocator.scala, docs/configuration.md, docs/job-scheduling.md, docs/core-migration-guide.md, docs/spark-standalone.md), SPARK-20624 and its sub-tasks, and the Spark 3.1.1 and 3.4.0 release notes}}
+
+In [[Apache Spark]], '''executor decommissioning''' is the graceful shutdown of an [[executor]]: Spark stops sending it new tasks and, when storage decommissioning is on, copies its cached RDD blocks and [[shuffle]] files to other executors or to fallback storage before the executor exits.<ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="jira20628">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-20628 |title=SPARK-20628: Keep track of nodes which are going to be shut down and avoid scheduling new tasks |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref> It lets an application lose executors, for example to dynamic allocation, spot or preemptible nodes or a node drain, without recomputing the data those executors held. Decommissioning is off by default and is controlled by <code>spark.decommission.enabled</code>.<ref name="config" />
+
+== How does executor decommissioning work? ==
+A decommission starts when the cluster manager or the driver tells an executor to leave. The scheduler then treats the executor as inactive and schedules no new tasks on it.<ref name="jira20628" /> With <code>spark.storage.decommission.enabled</code> set, the executor's block manager migrates its blocks: shuffle files when <code>spark.storage.decommission.shuffleBlocks.enabled</code> is true and cached RDD blocks when <code>spark.storage.decommission.rddBlocks.enabled</code> is true.<ref name="config" />
+
+Once its running tasks and all migrations are done, the executor exits on its own; this behaviour came from SPARK-31197 in Spark 3.1.0.<ref>{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-31197 |title=SPARK-31197: Exit the executor once all tasks and migrations are finished |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref> The driver updates the location of each migrated shuffle block, so reduce tasks fetch it from the new executor.<ref name="pkg" /> Since Spark 3.4.0, a fetch failure caused by a decommissioned executor does not count toward <code>spark.stage.maxConsecutiveAttempts</code>, because <code>spark.stage.ignoreDecommissionFetchFailure</code> defaults to true.<ref name="config" />
+
+With <code>spark.decommission.enabled</code> and dynamic allocation both on, Spark decommissions idle executors instead of killing them.<ref name="config" /> Shuffle block migration through decommissioning is one of the documented ways to make dynamic allocation safe without an external shuffle service.<ref name="jobsched">{{Cite web |url=https://spark.apache.org/docs/4.3.0/job-scheduling.html |title=Job Scheduling (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Which configuration keys control decommissioning? ==
+The main keys are defined in Spark core. Versions are those listed in the Spark 4.3.0 configuration reference and source.<ref name="config" /><ref name="pkg">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/package.scala |title=package.scala (core config, v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+{| class="wikitable"
+! Key !! Default !! Since !! Meaning
+|-
+| <code>spark.decommission.enabled</code> || false || 3.1.0 || Turns on graceful decommissioning
+|-
+| <code>spark.storage.decommission.enabled</code> || false || 3.1.0 || Decommissions the block manager, so blocks are migrated
+|-
+| <code>spark.storage.decommission.shuffleBlocks.enabled</code> || true || 3.1.0 || Migrates shuffle files; needs a migratable shuffle resolver such as sort-based shuffle
+|-
+| <code>spark.storage.decommission.shuffleBlocks.maxThreads</code> || 8 || 3.1.0 || Threads used to migrate shuffle files
+|-
+| <code>spark.storage.decommission.rddBlocks.enabled</code> || true || 3.1.0 || Migrates cached RDD blocks
+|-
+| <code>spark.storage.decommission.fallbackStorage.path</code> || none || 3.1.0 || Storage path, for example <code>s3a://spark-storage/</code>, used when no executor can take the blocks; must end with a path separator
+|-
+| <code>spark.storage.decommission.fallbackStorage.cleanUp</code> || false || 3.2.0 || Lets Spark delete its fallback storage data
+|-
+| <code>spark.storage.decommission.shuffleBlocks.maxDiskSize</code> || none || 3.2.0 || Disk space an executor uses for received shuffle blocks before it rejects more
+|-
+| <code>spark.executor.decommission.killInterval</code> || none || 3.1.0 || Expected time until an outside service kills a decommissioned executor; used to decide which of its tasks to speculate
+|-
+| <code>spark.executor.decommission.forceKillTimeout</code> || none || 3.2.0 || Time after which Spark forces a decommissioning executor to exit
+|-
+| <code>spark.executor.decommission.signal</code> || PWR || 3.2.0 || Signal that starts decommissioning in the executor
+|}
+
+The block-migration defaults changed in Spark 3.4. Since then, Spark migrates both cached RDD blocks and shuffle blocks once <code>spark.decommission.enabled</code> and <code>spark.storage.decommission.enabled</code> are true; setting the <code>rddBlocks</code> and <code>shuffleBlocks</code> keys to false restores the earlier behaviour.<ref name="migration">{{Cite web |url=https://spark.apache.org/docs/4.3.0/core-migration-guide.html |title=Migration Guide: Spark Core (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+Fallback storage is not cleaned up unless <code>spark.storage.decommission.fallbackStorage.cleanUp</code> is true, and the Spark documentation recommends managing the path with a time-to-live policy.<ref name="config" /><ref name="pkg" /> A low <code>forceKillTimeout</code> can stop migrations before they finish, so the documentation advises a high value.<ref name="config" />
+
+== Which cluster managers trigger executor decommissioning? ==
+'''Kubernetes.''' When <code>spark.decommission.enabled</code> is true, Spark adds a <code>preStop</code> lifecycle hook to the executor container that runs <code>spark.kubernetes.decommission.script</code> (default <code>/opt/decom.sh</code>, since Spark 3.2.0).<ref name="k8sfeature">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/resource-managers/kubernetes/core/src/main/scala/org/apache/spark/deploy/k8s/features/BasicExecutorFeatureStep.scala |title=BasicExecutorFeatureStep.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="k8sconfig">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/resource-managers/kubernetes/core/src/main/scala/org/apache/spark/deploy/k8s/Config.scala |title=Config.scala (Kubernetes resource manager, v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The script in the Spark image sends <code>SIGPWR</code> to the executor JVM and waits for it to exit, so deleting or evicting the pod starts a graceful decommission.<ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/resource-managers/kubernetes/docker/src/main/dockerfiles/spark/decom.sh |title=decom.sh (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Since Spark 3.3.0, <code>spark.kubernetes.executor.decommissionLabel</code> and <code>decommissionLabelValue</code> label pods that are being decommissioned, for use with pod disruption budgets and pod deletion cost.<ref name="k8s">{{Cite web |url=https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html |title=Running Spark on Kubernetes (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Shuffle storage options that complement decommissioning on Kubernetes are described in [[Spark Kubernetes shuffle storage]].
+
+'''Standalone.''' With decommissioning enabled, a standalone worker registers a handler for <code>spark.worker.decommission.signal</code> (default <code>PWR</code>, since 3.2.0) and decommissions itself and its executors when it receives the signal.<ref name="worker">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/worker/Worker.scala |title=Worker.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref>{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/Worker.scala |title=Worker.scala (core config, v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The Master web UI also has a <code>/workers/kill</code> endpoint for decommissioning workers; <code>spark.master.ui.decommission.allow.mode</code> (default <code>LOCAL</code>, since 3.1.0) controls which hosts may call it.<ref>{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-standalone.html |title=Spark Standalone Mode (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+'''YARN.''' Since Spark 3.4.0, the YARN allocator watches for NodeManagers in the <code>DECOMMISSIONING</code> state and asks the driver to decommission the executors on those hosts.<ref name="yarn">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/resource-managers/yarn/src/main/scala/org/apache/spark/deploy/yarn/YarnAllocator.scala |title=YarnAllocator.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="rel340">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-4-0.html |title=Spark Release 3.4.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> This works only when the external shuffle service is disabled; with <code>spark.shuffle.service.enabled</code> true, Spark logs a warning and skips YARN executor decommissioning (SPARK-39018).<ref name="yarn" /><ref>{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-39018 |title=SPARK-39018: Add support for YARN decommissioning when ESS is Disabled |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref>
+
+== Example ==
+Decommissioning on Kubernetes with shuffle migration and an object-storage fallback:
+
+<syntaxhighlight lang="text">
+spark.decommission.enabled                          true
+spark.storage.decommission.enabled                  true
+spark.storage.decommission.shuffleBlocks.enabled    true
+spark.storage.decommission.rddBlocks.enabled        true
+spark.storage.decommission.fallbackStorage.path     s3a://spark-storage/
+spark.dynamicAllocation.enabled                     true
+</syntaxhighlight>
+
+== What is the history of executor decommissioning? ==
+Holden Karau opened SPARK-20624, "SPIP: Add better handling for node shutdown", in May 2017. It proposed handling preemption that Spark does not choose, such as YARN over-commit and cloud spot or preemptible instances, by moving data off the node or at least not scheduling new tasks there.<ref name="jira20624">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-20624 |title=SPARK-20624: SPIP: Add better handling for node shutdown |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref> The umbrella ticket is still marked In Progress, with some sub-tasks open.<ref name="jira20624" />
+
+The core sub-tasks shipped in the Spark 3.1 line: avoiding new tasks on decommissioning nodes (SPARK-20628), shuffle block migration (SPARK-20629), cached block migration (SPARK-20732), decommissioning as part of dynamic scaling (SPARK-31198) and fallback storage (SPARK-33545).<ref name="jira20628" /><ref name="rel311">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-1-1.html |title=Spark Release 3.1.1 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The Spark 3.1.1 release notes, published on 2 March 2021, list it as experimental node decommissioning for Kubernetes and standalone.<ref name="rel311" /><ref>{{Cite web |url=https://spark.apache.org/news/index.html |title=News |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+Spark 3.4.0 added YARN support (SPARK-30835), stopped rerunning tasks whose shuffle data had already migrated (SPARK-41469) and ignored fetch failures caused by decommissioned executors (SPARK-40481).<ref name="rel340" /> Spark 4.3.0 added <code>spark.storage.decommission.shuffleBlocks.bufferRacingMigrations</code> (default true), which keeps a migration report that reaches the driver before the map output is registered and applies it once registration happens.<ref name="pkg" />
+
+== See also ==
+* [[Executor]]
+* [[Shuffle]]
+* [[Spark Kubernetes shuffle storage]]
+* [[Spark Kubernetes pod template]]
+* [[Spark on Kubernetes]]
+* [[Kubernetes Operator for Apache Spark]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

@@ -1,0 +1,87 @@
+{{Infobox software
+| name                = Apache DataFusion Comet
+| also_known_as       = Comet
+| developer           = Apache Software Foundation (sub-project of Apache DataFusion); originally developed at Apple
+| initial_release     = 0.1.0 (July 2024); 1.0.0 on 2026-08-07
+| latest_release      = 1.2.0
+| latest_release_date = 2026-11-03
+| written_in          = Rust, Scala, Java
+| type                = Native execution plugin for Apache Spark
+| license             = Apache License 2.0
+| website             = [https://datafusion.apache.org/comet datafusion.apache.org/comet]
+| repo                = [https://github.com/apache/datafusion-comet github.com/apache/datafusion-comet]
+| related             = [[Apache Spark]], [[Apache Gluten]], [[Native execution engine (Spark)]], [[Apache Iceberg]], [[Project Tungsten]]
+}}
+{{Verified|2026-11-23|the GitHub releases and tags of apache/datafusion-comet (1.0.0, 1.1.0, 1.2.0), README.md and the user guide at the 1.2.0 tag (installation, Spark version compatibility, configs, operators, Iceberg, Delta Lake, memory tuning), the Comet versus Gluten comparison page, the top-level project proposal page and issue #6793, and the Apache Arrow blog post of 2024-03-06 announcing the donation}}
+
+'''Apache DataFusion Comet''' (usually just '''Comet''') is an open source plugin for [[Apache Spark]] that replaces supported Spark SQL operators and expressions with implementations that process Apache Arrow columnar data, most of them native Rust code built on the Apache DataFusion query engine.<ref name="readme">{{Cite web |url=https://github.com/apache/datafusion-comet/blob/1.2.0/README.md |title=Apache DataFusion Comet README (1.2.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark still parses, optimizes and schedules the query, and existing Spark SQL, DataFrame and PySpark code runs without changes.<ref name="readme" /> Comet is a sub-project of Apache DataFusion and one of the [[Native execution engine (Spark)|native execution engines]] available for Spark.<ref name="tlp">{{Cite web |url=https://datafusion.apache.org/comet/about/top_level_project_proposal.html |title=Proposal to Establish Apache Comet as a Top-Level Project |publisher=Apache DataFusion Comet |access-date=2026-11-23}}</ref>
+
+== What is Apache DataFusion Comet? ==
+Apache DataFusion Comet is a Spark plugin that translates a Spark physical plan into a serialized form and passes it to native code for execution. Comet uses its own Protocol Buffers format for the plan, and execution is delegated to Apache DataFusion, a query engine written in Rust.<ref name="cmp">{{Cite web |url=https://github.com/apache/datafusion-comet/blob/1.2.0/docs/source/about/gluten_comparison.md |title=Comparison of Comet and Gluten |publisher=Apache DataFusion Comet |access-date=2026-11-23}}</ref> Unlike [[Apache Gluten]], which supports several native backends, Comet is built for one engine and does not plan to support others.<ref name="cmp" />
+
+Apache DataFusion Comet keeps data in Arrow columnar format through operators, expressions, shuffle and broadcast. Inside that pipeline, operators and expressions run either as Rust code through DataFusion or as JVM code that works directly on Arrow batches.<ref name="readme" />
+
+== History and status ==
+Apache DataFusion Comet was originally implemented at Apple. The Apache Arrow project management committee announced the donation of Comet to Apache Arrow on 2024-03-06; at that time DataFusion was itself part of Arrow.<ref name="donation">{{Cite web |url=https://arrow.apache.org/blog/2024/03/06/comet-donation/ |title=Announcing Apache Arrow DataFusion Comet |publisher=Apache Arrow |date=2024-03-06 |access-date=2026-11-23}}</ref> When DataFusion became a top-level ASF project in April 2024, Comet became a sub-project of Apache DataFusion.<ref name="tlp" />
+
+Apache DataFusion Comet published its first release, 0.1.0, in July 2024. Version 1.0.0 followed on 2026-08-07 and 1.1.0 on 2026-10-06.<ref name="tlp" /> The latest release is 1.2.0, published on GitHub on 2026-11-03.<ref name="rel120">{{Cite web |url=https://github.com/apache/datafusion-comet/releases/tag/1.2.0 |title=Release 1.2.0 |publisher=Apache Software Foundation (GitHub) |access-date=2026-11-23}}</ref>
+
+The Comet community is preparing to make Comet a separate top-level ASF project named "Apache Comet". As of 2026-11-23 this is a proposal: the tracking issue is open, the board resolution has not been adopted, and the plan lists the 2026-12-16 ASF board meeting as the target.<ref name="tlp" /><ref name="epic">{{Cite web |url=https://github.com/apache/datafusion-comet/issues/6793 |title=[EPIC] Promote Comet to a top level Apache project (#6793) |publisher=Apache Software Foundation (GitHub) |access-date=2026-11-23}}</ref>
+
+== Which Spark versions does Comet support? ==
+Apache DataFusion Comet 1.2.0 supports Apache Spark 3.4, 3.5, 4.0, 4.1 and 4.2. The installation guide lists the tested patch versions 3.4.3, 3.5.9, 4.0.4, 4.1.3 and 4.2.0.<ref name="install">{{Cite web |url=https://github.com/apache/datafusion-comet/blob/1.2.0/docs/source/user-guide/latest/installation.md |title=Installing DataFusion Comet (1.2.0) |publisher=Apache DataFusion Comet |access-date=2026-11-23}}</ref> Spark 4.3 is not on the list. Comet requires JDK 17 or later; JDK 11 support ended with the 1.1.0 release. Spark 3.4 support has been deprecated since 1.0.0 and is planned for removal.<ref name="install" />
+
+The installation guide also notes that Comet may not fully work with proprietary forks of Apache Spark, such as the Spark versions offered by cloud service providers.<ref name="install" />
+
+== How does Comet work with Apache Spark? ==
+Apache DataFusion Comet is added to the Spark class path as a JAR built for a given Spark and Scala version, and enabled through Spark's plugin interface. A typical configuration from the project README:<ref name="readme" />
+
+<syntaxhighlight lang="bash">
+$SPARK_HOME/bin/spark-shell \
+    --jars $COMET_JAR \
+    --conf spark.driver.extraClassPath=$COMET_JAR \
+    --conf spark.executor.extraClassPath=$COMET_JAR \
+    --conf spark.plugins=org.apache.spark.CometPlugin \
+    --conf spark.shuffle.manager=org.apache.spark.sql.comet.execution.shuffle.CometShuffleManager \
+    --conf spark.comet.explain.fallback.enabled=true \
+    --conf spark.memory.offHeap.enabled=true \
+    --conf spark.memory.offHeap.size=4g \
+    --conf spark.executor.memoryOverhead=2g
+</syntaxhighlight>
+
+Apache DataFusion Comet has two main switches. <code>spark.comet.enabled</code> (default true) turns the extension on, and <code>spark.comet.exec.enabled</code> (default true) turns on native execution; both must be on for operators to run natively.<ref name="configs">{{Cite web |url=https://github.com/apache/datafusion-comet/blob/1.2.0/docs/source/user-guide/latest/configs.md |title=Comet Configuration Settings (1.2.0) |publisher=Apache DataFusion Comet |access-date=2026-11-23}}</ref>
+
+Comet shuffle is controlled by <code>spark.comet.shuffle.enabled</code>, which requires <code>spark.shuffle.manager</code> to be set to <code>CometShuffleManager</code> or, for Apache Celeborn, <code>CometCelebornShuffleManager</code>. Shuffle data is written as Arrow IPC and compressed with lz4 by default (<code>spark.comet.shuffle.compression.codec</code>, which also accepts zstd and snappy).<ref name="configs" /> The native shuffle supports hash and range partitioning, with a JVM path for partition key types that the native code does not handle.<ref name="readme" />
+
+Apache DataFusion Comet shares Spark's off-heap memory pool, sized by <code>spark.memory.offHeap.size</code>, as a budget for its reservations. Native memory that the pools do not track has to fit in <code>spark.executor.memoryOverhead</code>.<ref name="memory">{{Cite web |url=https://github.com/apache/datafusion-comet/blob/1.2.0/docs/source/user-guide/latest/tuning/memory.md |title=Comet Memory Tuning (1.2.0) |publisher=Apache DataFusion Comet |access-date=2026-11-23}}</ref> The default pool type, set by <code>spark.comet.exec.memoryPool</code>, is <code>fair_unified</code>.<ref name="configs" />
+
+== What runs natively and what falls back? ==
+Apache DataFusion Comet runs whole subtrees of native operators together. If a query stage contains an operator that Comet does not support, that stage falls back to regular Spark execution, and the operator reference states that results are unaffected.<ref name="ops">{{Cite web |url=https://github.com/apache/datafusion-comet/blob/1.2.0/docs/source/user-guide/latest/operators.md |title=Spark Operator Support (1.2.0) |publisher=Apache DataFusion Comet |access-date=2026-11-23}}</ref> Each supported operator can be turned off with <code>spark.comet.exec.OPERATOR.enabled=false</code>, for example <code>spark.comet.exec.sort.enabled=false</code>.<ref name="ops" />
+
+Natively supported work in Comet 1.2.0 includes Parquet scans, projections and filters, hash aggregates, hash, sort-merge and broadcast joins, and shuffle, plus hundreds of Spark expressions in the math, string, date and time, array, map, JSON, hash and predicate categories.<ref name="readme" /> Structured Streaming operators, Cartesian joins, pickled (non-Arrow) Python UDFs and typed Dataset operators such as <code>map</code> and <code>groupByKey</code> fall back to Spark and are not on the roadmap.<ref name="ops" />
+
+Apache DataFusion Comet can report why a stage did not run natively. <code>spark.comet.explain.fallback.enabled</code> (default false) logs the reasons, and the extended explain format <code>spark.comet.explain.format</code> (default <code>verbose</code>) annotates the plan with fallback reasons and a summary of how much of it was accelerated.<ref name="configs" />
+
+== Does Comet support Apache Iceberg and Delta Lake? ==
+Apache DataFusion Comet has a native [[Apache Iceberg]] reader that scans data and delete files in Rust and is enabled by default; <code>spark.comet.scan.icebergNative.enabled=false</code> turns it off. The guide says it was tested with Iceberg 1.5, 1.8, 1.9, 1.10 and 1.11 and with Hadoop, Hive and REST catalogs ([[Iceberg REST catalog]]). Native Iceberg writes are off by default and enabled with <code>spark.comet.write.iceberg.enabled=true</code>. HDFS-backed tables fall back to Spark.<ref name="iceberg">{{Cite web |url=https://github.com/apache/datafusion-comet/blob/1.2.0/docs/source/user-guide/latest/iceberg.md |title=Apache Iceberg (Comet 1.2.0 user guide) |publisher=Apache DataFusion Comet |access-date=2026-11-23}}</ref>
+
+Support for [[Delta Lake]] in Comet is experimental. It covers DSv1 Delta table scans through Comet's native Parquet scan, needs a separate <code>comet-contrib-delta-spark</code> JAR next to <code>delta-spark</code>, and is off by default (<code>spark.comet.scan.delta.enabled</code>).<ref name="delta">{{Cite web |url=https://github.com/apache/datafusion-comet/blob/1.2.0/docs/source/user-guide/latest/delta.md |title=Delta Lake (experimental) (Comet 1.2.0 user guide) |publisher=Apache DataFusion Comet |access-date=2026-11-23}}</ref>
+
+== Comet vs Gluten ==
+Apache DataFusion Comet and [[Apache Gluten]] have similar architectures: both are Spark plugins that serialize the physical plan and execute it natively. Gluten serializes plans as Substrait and supports several engines ([[Velox]] and ClickHouse in Gluten 1.7.0), while Comet uses its own Protocol Buffers format and only DataFusion. The comparison page, maintained by the Comet community and described there as likely biased, names the implementation language (Rust for DataFusion, C++ for Velox) as the main practical difference, for example for teams that write native UDFs.<ref name="cmp" /> See [[Native execution engine (Spark)]] for a wider comparison.
+
+== See also ==
+* [[Native execution engine (Spark)]]
+* [[Apache Gluten]]
+* [[Velox]]
+* [[GPU acceleration in Spark]]
+* [[Project Tungsten]]
+* [[Apache Iceberg]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Query engines]]
+[[Category:Apache Spark]]
