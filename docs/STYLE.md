@@ -59,3 +59,13 @@ Many articles define one technical term: "Executor", "Logical type", "Stream pro
 - **Status.** If the subject is deprecated, in maintenance mode, experimental or removed, put `{{Status|...}}` under `{{Verified}}`, with the version and a citation (a JIRA, release note, or deprecation notice). Say what replaces it. "Is X deprecated?" must be answerable from the first screen.
 - **Show it.** One small, correct example (code, config, or a diagram in a table) is worth a paragraph.
 - Add the term to `[[Open Lakehouse Wiki:Glossary]]` with a one-line definition, and put the page in `[[Category:Glossary terms]]`.
+
+## Biographies
+
+Pages about a person associated with open lakehouse technologies.
+
+- **Path.** `content/Main/Given_Name_Family_Name.wiki` (underscores become spaces; the title is the person's common name).
+- **Top of the page, in order:** `{{Infobox person}}`, then `{{Verified|YYYY-MM-DD|what was checked}}`, then a lead sentence that starts with the bold name and says what the person is known for: "**Jane Doe** is a software engineer known for ...".
+- **Sections:** lead; `== Career and work ==`; `== Contributions to the open lakehouse ==`; `== Selected works ==`; `== See also ==`; `== References ==` with `<references />`; `{{Navbox open lakehouse}}`; end with `[[Category:People]]`.
+- **Sources.** Every checkable fact needs a citation via `{{Cite web}}` inside `<ref>...</ref>`. No fact from memory.
+- **Living persons.** Take extra care: include only sourced, verifiable claims. No speculation, no private details, no unsourced career dates. Keep the tone neutral and third person. If a fact cannot be confirmed from a primary or reputable source, leave it out.
