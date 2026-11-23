@@ -67,6 +67,7 @@ Length: say what the reader needs, then stop. A good first version is 400 to 1,2
 ## Files and workflow
 
 - One file per page: `content/Main/Title_With_Underscores.wiki`.
+- Keep commits atomic: one commit per page, with a message that names the page ("Add Broadcast join page"). A fix to a page is its own commit. Do not bundle several pages into one commit or squash a slice into one.
 - Open a PR. After merge, `scripts/sync-pages.sh` imports the pages. It never overwrites a page someone edited on the wiki.
 
 ## Concept pages (the gap between docs and Wikipedia)
