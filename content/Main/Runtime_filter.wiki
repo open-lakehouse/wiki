@@ -8,7 +8,7 @@
 }}
 {{Verified|2026-11-23|the v4.3.0 tag of apache/spark (InjectRuntimeFilter.scala, BloomFilterMightContain.scala, FileSourceStrategy.scala, SQLConf.scala), Spark JIRA SPARK-32268 and SPARK-38841, the Trino 484 dynamic filtering page, the Apache Flink 2.3 table configuration page and the Apache Impala runtime filtering page}}
 
-A '''runtime filter''' is a filter that a query engine builds while a join is running from the join keys of the smaller, filtered input and applies to the larger input before the join, so that rows which cannot find a match are dropped early. In [[Apache Spark]], a runtime filter is a bloom filter built from one side of a shuffle join and applied to the other side to reduce the data that goes into the [[shuffle]]; Spark added it in 3.3.0 and has enabled it by default since 3.4.0. Other engines have the same idea under other names, such as dynamic filtering in [[Trino]].
+A '''runtime filter''' is a filter that a query engine builds while a join is running from the join keys of the smaller, filtered input and applies to the larger input before the join, so that rows which cannot find a match are dropped early.<ref name="rule" /> In [[Apache Spark]], a runtime filter is a bloom filter built from one side of a shuffle join and applied to the other side to reduce the data that goes into the [[shuffle]]; Spark added it in 3.3.0 and has enabled it by default since 3.4.0. Other engines have the same idea under other names, such as dynamic filtering in [[Trino]].<ref name="trino" />
 
 == How does a runtime filter work? ==
 A runtime filter has two sides. The '''creation side''' is the join input with a selective predicate, for example a dimension table filtered to a few rows; the engine reads its join keys and builds a compact filter from them. The '''application side''' is the large input; the engine applies the filter to it, ideally at the scan, so that rows whose keys are not in the filter never reach the join.
@@ -23,7 +23,8 @@ At Spark 4.3.0, the rule adds a bloom filter on a join key only when:<ref name="
 * the join keys are simple, cheap expressions;
 * there is no [[dynamic partition pruning]] filter on the same key already;
 * the creation side has a selective predicate, or is a fully materialized, repeatable cached input with evidence that pruning helps;
-* the creation side's estimated size is under <code>spark.sql.optimizer.runtime.bloomFilter.creationSideThreshold</code> (default 10MB), and the application side's scan size is over <code>spark.sql.optimizer.runtime.bloomFilter.applicationSideScanSizeThreshold</code> (default 10GB);
+* the creation side is small enough: its estimated size must be under <code>spark.sql.optimizer.runtime.bloomFilter.creationSideThreshold</code> (default 10MB), or, for a fully materialized, repeatable input with accurate statistics, under <code>spark.sql.optimizer.runtime.bloomFilter.materializedCreationSideThreshold</code> (default 100MB, since 4.3.0), which replaces the general threshold for such inputs;
+* the application side's scan size is over <code>spark.sql.optimizer.runtime.bloomFilter.applicationSideScanSizeThreshold</code> (default 10GB);
 * the query has fewer than <code>spark.sql.optimizer.runtimeFilter.number.threshold</code> (default 10) runtime filters already, a limit that protects the driver from running out of memory.
 
 {| class="wikitable"
@@ -76,7 +77,7 @@ In a Spark plan, an injected runtime filter appears as a <code>might_contain(...
 | Joins; available since Impala 2.5<ref name="impala" />
 |-
 ! Size limits
-| Creation side under 10MB, application side over 10GB by default<ref name="sqlconf" />
+| Creation side under 10MB (100MB for fully materialized inputs with accurate statistics), application side over 10GB by default<ref name="sqlconf" />
 | Build-side thresholds before falling back to min and max<ref name="trino" />
 | Build side under 150 mb, probe side over 10 gb, filter ratio over 0.5 by default<ref name="flink" />
 | Controlled by query options<ref name="impala" />
