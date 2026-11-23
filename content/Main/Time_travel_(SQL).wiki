@@ -1,0 +1,109 @@
+{{Infobox concept
+| name            = Time travel (SQL)
+| also_known_as   = AS OF query, temporal query, snapshot query
+| field           = Table formats and SQL
+| key_parts       = VERSION AS OF, TIMESTAMP AS OF, table versions or snapshots, retention
+| implementations = [[Apache Spark]] with [[Delta Lake]], [[Apache Iceberg]] and [[Apache Hudi]]; [[Trino]], Snowflake, BigQuery
+| related         = [[Open table format]], [[Data Source V2]], [[Catalog plugin API (Spark)]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (SqlBaseParser.g4, SQLConf.scala, TableCatalog.java, TimeTravelSpec.scala, DataFrameReader.scala, docs/sql-migration-guide.md), the Spark 3.3.0, 3.4.0, 4.0.0 and 4.3.0 release notes, Delta Lake batch reads and writes docs, Apache Iceberg 1.12.0 Spark queries and configuration docs, Apache Hudi 1.2.1 SQL queries and quick start docs, Trino 484 Iceberg and Delta Lake connector docs, the Snowflake AT/BEFORE reference and the BigQuery query syntax and time travel docs}}
+
+'''Time travel''' in SQL is a query that reads a table as it was at an earlier version or point in time, written in [[Apache Spark]] SQL as <code>SELECT ... FROM t VERSION AS OF v</code> or <code>SELECT ... FROM t TIMESTAMP AS OF ts</code>.<ref name="grammar">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4 |title=SqlBaseParser.g4 (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark parses the clause, and the table format resolves it: [[Delta Lake]] maps the version to a commit in its transaction log, and [[Apache Iceberg]] maps it to a snapshot ID, branch or tag. Time travel is used to reproduce reports and models, audit changes and recover from bad writes, and it works only while the old data and metadata are still retained.<ref name="delta">{{Cite web |url=https://docs.delta.io/latest/delta-batch.html |title=Table batch reads and writes |publisher=Delta Lake (Linux Foundation) |access-date=2026-11-23}}</ref>
+
+== What is the syntax in Apache Spark? ==
+The Spark SQL grammar accepts four spellings after a table name: <code>VERSION AS OF</code> and <code>FOR SYSTEM_VERSION AS OF</code> take an integer or string literal; <code>TIMESTAMP AS OF</code> and <code>FOR SYSTEM_TIME AS OF</code> take an expression.<ref name="grammar" /> The timestamp expression must be deterministic and evaluable once at analysis time, and a query cannot carry both a version and a timestamp.<ref name="ttspec">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/TimeTravelSpec.scala |title=TimeTravelSpec.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+Spark 3.3.0 added the <code>AS OF</code> syntax (SPARK-37219), and Spark 3.4.0 allowed a scalar subquery in the timestamp (SPARK-39306).<ref name="r330">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-3-0.html |title=Spark Release 3.3.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="r340">{{Cite web |url=https://spark.apache.org/releases/spark-release-3-4-0.html |title=Spark Release 3.4.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark 4.0.0 added time travel options to the <code>spark.read</code> API (SPARK-45575); the option names are <code>versionAsOf</code> and <code>timestampAsOf</code> by default, configurable with <code>spark.sql.timeTravelVersionKey</code> and <code>spark.sql.timeTravelTimestampKey</code>.<ref name="r400">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-0-0.html |title=Spark Release 4.0.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="sqlconf">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala |title=SQLConf.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+Spark 4.3.0 added an <code>@</code> suffix on table names (SPARK-57421, SPARK-58012): <code>name@v123</code> reads version 123, and <code>name@20240101000000000</code> (format <code>yyyyMMddHHmmssSSS</code>, in the session time zone) reads the table at that timestamp to millisecond precision. The suffix is controlled by <code>spark.sql.timeTravel.atSyntax.enabled</code>, default <code>true</code>.<ref name="r430">{{Cite web |url=https://spark.apache.org/releases/spark-release-4-3-0.html |title=Spark Release 4.3.0 |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="sqlconf" /> Also since 4.3, Spark rejects these time travel options on catalog-backed Data Source V2 writes with <code>UNSUPPORTED_FEATURE.TIME_TRAVEL</code>, because a write must target the current table state.<ref name="migration">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-migration-guide.html |title=Migration Guide: SQL, Datasets and DataFrame (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== How does a connector implement time travel? ==
+For catalog tables, Spark passes the parsed clause to the [[Catalog plugin API (Spark)|catalog plugin]]. <code>TableCatalog</code> has <code>loadTable(ident, String version)</code> and <code>loadTable(ident, long timestamp)</code>, where the timestamp is in microseconds since the Unix epoch. Their default implementations throw a "no such table" error, so a catalog that does not override them does not support time travel.<ref name="tablecatalog">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/TableCatalog.java |title=TableCatalog.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Example ==
+Spark SQL against a Delta Lake or Iceberg table named <code>sales.orders</code>:<ref name="delta" /><ref name="iceq">{{Cite web |url=https://iceberg.apache.org/docs/latest/spark-queries/ |title=Spark Queries (Apache Iceberg 1.12.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="sqlconf" />
+
+<syntaxhighlight lang="sql">
+-- Delta Lake: commit version from DESCRIBE HISTORY
+SELECT * FROM sales.orders VERSION AS OF 12;
+SELECT * FROM sales.orders TIMESTAMP AS OF '2026-11-01 00:00:00';
+
+-- Iceberg: snapshot ID, branch or tag name
+SELECT * FROM lake.sales.orders VERSION AS OF 10963874102873;
+SELECT * FROM lake.sales.orders VERSION AS OF 'audit-branch';
+
+-- Spark 4.3 @ suffix (for catalogs that implement time travel)
+SELECT * FROM sales.orders@v12;
+</syntaxhighlight>
+
+The same reads with the DataFrame API, where <code>spark.read.table</code> passes its options to the relation that Spark resolves:<ref name="reader">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/classic/DataFrameReader.scala |title=DataFrameReader.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref><ref name="r400" />
+
+<syntaxhighlight lang="python">
+df_v12 = spark.read.option("versionAsOf", 12).table("sales.orders")
+df_nov = spark.read.option("timestampAsOf", "2026-11-01 00:00:00").table("sales.orders")
+</syntaxhighlight>
+
+== How do table formats compare? ==
+{| class="wikitable"
+! !! Delta Lake !! Apache Iceberg !! Apache Hudi
+|-
+! What a version is
+| A commit version in the transaction log, listed by <code>DESCRIBE HISTORY</code><ref name="delta" />
+| A snapshot ID, or a branch or tag name<ref name="iceq" />
+| A commit time (instant)<ref name="hudiqs">{{Cite web |url=https://hudi.apache.org/docs/quick-start-guide/ |title=Spark Quick Start (Apache Hudi 1.2.1) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+! Spark SQL syntax
+| <code>VERSION AS OF</code>, <code>TIMESTAMP AS OF</code><ref name="delta" />
+| <code>VERSION AS OF</code>, <code>TIMESTAMP AS OF</code>, <code>FOR SYSTEM_VERSION AS OF</code>, <code>FOR SYSTEM_TIME AS OF</code><ref name="iceq" />
+| <code>TIMESTAMP AS OF</code><ref name="hudisql">{{Cite web |url=https://hudi.apache.org/docs/sql_queries/ |title=SQL Queries (Apache Hudi 1.2.1) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+! Timestamp forms
+| Any expression castable to a timestamp, such as <code>'2018-10-18'</code> or <code>current_timestamp() - interval 12 hours</code>; no subqueries<ref name="delta" />
+| Timestamp string, or Unix time in seconds in SQL<ref name="iceq" />
+| <code>yyyy-MM-dd HH:mm:ss.SSS</code>, <code>yyyy-MM-dd</code> or <code>yyyyMMddHHmmssSSS</code><ref name="hudisql" />
+|-
+! DataFrame options
+| <code>versionAsOf</code>, <code>timestampAsOf</code><ref name="delta" />
+| <code>snapshot-id</code>, <code>as-of-timestamp</code> (milliseconds), <code>branch</code>, <code>tag</code><ref name="iceq" />
+| <code>as.of.instant</code><ref name="hudiqs" />
+|-
+! What limits how far back
+| <code>delta.logRetentionDuration</code> (default 30 days) and <code>VACUUM</code>, governed by <code>delta.deletedFileRetentionDuration</code> (default 7 days)<ref name="delta" />
+| Snapshot expiration; <code>history.expire.max-snapshot-age-ms</code> defaults to 5 days and <code>history.expire.min-snapshots-to-keep</code> to 1<ref name="icecfg">{{Cite web |url=https://iceberg.apache.org/docs/latest/configuration/ |title=Configuration (Apache Iceberg 1.12.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+| Not described on the cited Hudi pages
+|}
+
+Delta Lake documents that, by default, a table can be read up to 30 days back unless <code>VACUUM</code> has run or the retention properties were changed. Because version timestamps come from log file timestamps, time travel by timestamp can break if the table directory is copied to a new location, while time travel by version is unaffected.<ref name="delta" />
+
+Iceberg branches and tags give names to snapshots. A query by snapshot ID or timestamp uses the schema of that snapshot, a query on a branch uses the table's current schema, and a query on a tag uses the schema of the tagged snapshot.<ref name="iceq" /> Iceberg snapshots remain until they are expired, so expiration settings, not a fixed window, decide what can be read.<ref name="icemaint">{{Cite web |url=https://iceberg.apache.org/docs/latest/maintenance/ |title=Maintenance (Apache Iceberg 1.12.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Time travel in other engines ==
+{| class="wikitable"
+! Engine !! Syntax
+|-
+| [[Trino]] 484 (Iceberg and Delta Lake connectors)
+| <code>FOR VERSION AS OF</code> and <code>FOR TIMESTAMP AS OF</code>; on Iceberg, the version can be a branch or tag name<ref>{{Cite web |url=https://trino.io/docs/current/connector/iceberg.html |title=Iceberg connector (Trino 484) |publisher=Trino Software Foundation |access-date=2026-11-23}}</ref><ref>{{Cite web |url=https://trino.io/docs/current/connector/delta-lake.html |title=Delta Lake connector (Trino 484) |publisher=Trino Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| Snowflake
+| <code>AT</code> or <code>BEFORE</code> in the <code>FROM</code> clause, for example <code>AT (TIMESTAMP => ...)</code><ref>{{Cite web |url=https://docs.snowflake.com/en/sql-reference/constructs/at-before |title=AT, BEFORE |publisher=Snowflake |access-date=2026-11-23}}</ref>
+|-
+| BigQuery
+| <code>FOR SYSTEM_TIME AS OF</code>; the time travel window is seven days by default and can be set between two and seven days<ref>{{Cite web |url=https://cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax |title=Query syntax (GoogleSQL for BigQuery) |publisher=Google Cloud |access-date=2026-11-23}}</ref><ref>{{Cite web |url=https://cloud.google.com/bigquery/docs/time-travel |title=Data retention with time travel and fail-safe |publisher=Google Cloud |access-date=2026-11-23}}</ref>
+|}
+
+== See also ==
+* [[Delta Lake]]
+* [[Apache Iceberg]]
+* [[Apache Hudi]]
+* [[Open table format]]
+* [[Catalog plugin API (Spark)]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
+[[Category:Table formats]]
