@@ -1,0 +1,133 @@
+{{Infobox concept
+| name            = Caching and persistence
+| also_known_as   = <code>cache()</code>, <code>persist()</code>, <code>CACHE TABLE</code>, storage levels
+| field           = Distributed data processing
+| key_parts       = Storage levels, storage memory, in-memory columnar cache, LRU eviction, <code>unpersist()</code>
+| implementations = [[Apache Spark]]
+| related         = [[Spark memory management]], [[Checkpointing (Spark)]], [[RDD]], [[Garbage collection in Spark]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/rdd-programming-guide.md, docs/sql-performance-tuning.md, docs/sql-ref-syntax-aux-cache-cache-table.md, docs/tuning.md, docs/job-scheduling.md, sql/api Dataset.scala, python/pyspark/sql/dataframe.py)}}
+
+In [[Apache Spark]], '''caching''' or '''persistence''' keeps the computed partitions of a DataFrame, table or [[RDD]] in executor memory or on local disk, so that later actions reuse them instead of recomputing them from the source. <code>persist()</code> takes a storage level that says where and how the data is kept; <code>cache()</code> is <code>persist()</code> with the default level.<ref name="rddguide">{{Cite web |url=https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html#rdd-persistence |title=RDD Programming Guide: RDD Persistence (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> A cache is fault tolerant: a lost partition is recomputed from its lineage.<ref name="rddguide" />
+
+== Cache vs persist ==
+<code>cache()</code> and <code>persist()</code> differ only in the storage level. The default is different for DataFrames and RDDs:
+
+{| class="wikitable"
+! API !! <code>cache()</code> uses !! Source
+|-
+| DataFrame / Dataset (Scala, Java)
+| <code>MEMORY_AND_DISK</code>
+| <ref name="dataset">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/Dataset.scala |title=Dataset.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| DataFrame (PySpark)
+| <code>MEMORY_AND_DISK_DESER</code>, changed to match Scala in 3.0
+| <ref name="pydf">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py |title=dataframe.py (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| SQL <code>CACHE TABLE</code>
+| <code>MEMORY_AND_DISK</code>, unless set with <code>OPTIONS ('storageLevel' ...)</code>
+| <ref name="cachetable">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-ref-syntax-aux-cache-cache-table.html |title=CACHE TABLE (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| RDD
+| <code>MEMORY_ONLY</code>
+| <ref name="rddguide" />
+|}
+
+Caching is lazy. <code>cache()</code> only marks the DataFrame; the data is stored the first time an action computes it.<ref name="rddguide" /> <code>CACHE TABLE</code> is the exception: it caches immediately unless written as <code>CACHE LAZY TABLE</code>.<ref name="cachetable" />
+
+DataFrames and tables are cached in Spark SQL's in-memory columnar format. Spark then scans only the needed columns and picks a compression codec per column (<code>spark.sql.inMemoryColumnarStorage.compressed</code>, default true).<ref name="perf">{{Cite web |url=https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html |title=Performance Tuning (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Spark 4.3.0 also documents an Apache Arrow based cache format as an alternative.<ref name="perf" /> Cached data is shared by all Spark sessions on the cluster.<ref name="cachetable" />
+
+== Storage levels ==
+{| class="wikitable"
+! Level !! Where !! If it does not fit
+|-
+| <code>MEMORY_ONLY</code>
+| Memory, deserialized
+| Partitions that do not fit are not cached and are recomputed when needed
+|-
+| <code>MEMORY_AND_DISK</code>
+| Memory, deserialized
+| Partitions that do not fit go to disk
+|-
+| <code>MEMORY_ONLY_SER</code>, <code>MEMORY_AND_DISK_SER</code> (Java and Scala)
+| Memory, serialized (one byte array per partition)
+| As above; smaller in memory but more CPU to read
+|-
+| <code>DISK_ONLY</code>
+| Local disk only
+| n/a
+|-
+| <code>..._2</code> variants, for example <code>MEMORY_AND_DISK_2</code>
+| As above, replicated on two nodes
+| As above
+|-
+| <code>OFF_HEAP</code> (experimental)
+| Off-heap memory, serialized; requires off-heap memory to be enabled
+| n/a
+|}
+<small>Source: RDD Programming Guide, Spark 4.3.0.<ref name="rddguide" /></small>
+
+In Python, stored objects are always serialized with Pickle, so the serialized and deserialized levels behave the same for RDDs.<ref name="rddguide" />
+
+== How to cache in PySpark and SQL ==
+<syntaxhighlight lang="python">
+from pyspark import StorageLevel
+
+dim = spark.read.table("main.sales.dim_customer").filter("active")
+dim.persist(StorageLevel.MEMORY_AND_DISK)
+dim.count()          # action that fills the cache
+
+# ... several queries that reuse dim ...
+
+dim.unpersist()
+</syntaxhighlight>
+
+<syntaxhighlight lang="sql">
+CACHE TABLE active_customers AS SELECT * FROM main.sales.dim_customer WHERE active;
+UNCACHE TABLE active_customers;
+</syntaxhighlight>
+
+The Storage tab of the Spark UI lists everything cached in the application with its size in memory and on disk.<ref name="perf" />
+
+== Where cached data lives ==
+Cached blocks use '''storage memory''' in the executor's unified memory region. Storage and execution borrow from each other, and execution can evict cached blocks down to <code>spark.memory.storageFraction</code> (default 0.5) of the region.<ref name="tuning">{{Cite web |url=https://spark.apache.org/docs/4.3.0/tuning.html |title=Tuning Spark (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> When memory is short, Spark drops old partitions in least-recently-used order. <code>unpersist()</code> removes data at once; it does not block unless called with <code>blocking=True</code>.<ref name="rddguide" /> See [[Spark memory management]].
+
+== When does caching hurt? ==
+* '''The data is used once.''' Caching costs a full computation plus the write into memory. If the result is read only once, the cache adds work.
+* '''It takes memory from execution.''' Cached data competes with the working memory of tasks; more cache can mean more [[Spill (memory)|spill]] for joins and aggregations.<ref name="tuning" />
+* '''It adds GC pressure.''' The Spark docs name interference between tasks' working memory and cached data as one cause of garbage collection problems, and recommend caching less when the old generation is nearly full: "it is better to cache fewer objects than to slow down task execution".<ref name="tuning" /> See [[Garbage collection in Spark]].
+* '''It blocks executor scale-down.''' With [[dynamic allocation]], executors that hold cached data are not removed by default (<code>spark.dynamicAllocation.cachedExecutorIdleTimeout</code> is infinite).<ref name="jobsched">{{Cite web |url=https://spark.apache.org/docs/4.3.0/job-scheduling.html |title=Job Scheduling (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+* '''Recomputing is cheap.''' The RDD guide advises not to spill to disk unless the functions that computed the data are expensive or filter a lot of it; otherwise recomputing a partition may be as fast as reading it from disk.<ref name="rddguide" />
+
+== Caching compared with checkpointing ==
+{| class="wikitable"
+! !! Caching / persistence !! [[Checkpointing (Spark)|Checkpointing]]
+|-
+! Keeps lineage?
+| Yes; lost partitions are recomputed from the source<ref name="rddguide" />
+| No; the plan is cut and the data is read back from the checkpoint<ref name="dataset" />
+|-
+! Where
+| Executor memory or local disk
+| Reliable storage set with <code>setCheckpointDir</code> (or executor storage for local checkpoints)<ref name="dataset" />
+|-
+! Survives executor loss?
+| Recomputed (or read from a replica with <code>_2</code> levels)
+| Yes for reliable checkpoints
+|}
+
+== See also ==
+* [[Spark memory management]]
+* [[Checkpointing (Spark)]]
+* [[Garbage collection in Spark]]
+* [[RDD]]
+* [[Dynamic allocation]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
