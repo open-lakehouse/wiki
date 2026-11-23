@@ -1,0 +1,98 @@
+{{Infobox concept
+| name            = External shuffle service
+| also_known_as   = ESS, Spark shuffle service, <code>spark_shuffle</code> (YARN auxiliary service name)
+| field           = Distributed data processing
+| introduced      = Apache Spark 1.2
+| key_parts       = Long-running per-node process, shuffle file server, state store (RocksDB by default)
+| implementations = [[Apache Spark]] standalone workers and YARN NodeManagers; not supported on Kubernetes
+| related         = [[Shuffle]], [[Dynamic allocation]], [[Push-based shuffle]], [[Executor]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/job-scheduling.md, docs/configuration.md, docs/running-on-yarn.md, docs/spark-standalone.md), the Apache Celeborn and Apache Uniffle project sites}}
+
+In [[Apache Spark]], the '''external shuffle service''' (ESS) is a long-running process on each node of a cluster that serves the [[shuffle]] files written by [[executor]]s, so those files stay available after the executor that wrote them has been removed or has failed. It runs independently of Spark applications and their executors, and was introduced in Spark 1.2.<ref name="jobsched">{{Cite web |url=https://spark.apache.org/docs/4.3.0/job-scheduling.html#graceful-decommission-of-executors |title=Job Scheduling: Graceful Decommission of Executors (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> It is enabled with <code>spark.shuffle.service.enabled</code> (default false) and listens on port 7337 by default (<code>spark.shuffle.service.port</code>).<ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Why does the external shuffle service exist? ==
+In a shuffle, each executor writes its map output to local disk and then acts as the server for those files when other executors fetch them. If the executor goes away before the next stage has read the files, the map tasks that produced them have to run again.<ref name="jobsched" />
+
+This matters most with [[dynamic allocation]], which removes idle executors while the application is still running; a straggler can keep a shuffle open after the executors that wrote it are idle.<ref name="jobsched" /> With the ESS enabled, executors fetch shuffle files from the service instead of from each other, so shuffle output can still be served after the executor's lifetime. The service also lets shuffle fetches continue if an executor fails.<ref name="jobsched" /><ref name="config" />
+
+The ESS can also serve RDD blocks persisted on disk, when <code>spark.shuffle.service.fetch.rdd.enabled</code> is true (default false). With dynamic allocation, executors that hold only disk-persisted blocks are then treated as idle and can be released.<ref name="config" />
+
+== Where does the external shuffle service run? ==
+{| class="wikitable"
+! Cluster manager !! Where the ESS runs !! How to enable it
+|-
+| Standalone
+| Inside each Spark worker
+| Start the workers with <code>spark.shuffle.service.enabled=true</code><ref name="jobsched" />
+|-
+| YARN
+| As a YARN auxiliary service inside each NodeManager, class <code>org.apache.spark.network.yarn.YarnShuffleService</code>
+| Add <code>spark_shuffle</code> to <code>yarn.nodemanager.aux-services</code> in <code>yarn-site.xml</code>, put <code>spark-&lt;version&gt;-yarn-shuffle.jar</code> on the NodeManager classpath, raise the NodeManager heap (<code>YARN_HEAPSIZE</code>, 1000 by default) and restart the NodeManagers<ref name="yarn">{{Cite web |url=https://spark.apache.org/docs/4.3.0/running-on-yarn.html#configuring-the-external-shuffle-service |title=Running Spark on YARN: Configuring the External Shuffle Service (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+|-
+| Kubernetes
+| Not supported
+| Use an alternative (below)<ref name="jobsched" />
+|}
+
+On YARN, a cluster can run more than one version of the shuffle service at once in isolated classloaders, on YARN 2.9.0 or later, because the shuffle service is not always compatible with other Spark versions.<ref name="yarn" /> On both standalone and YARN, the service can store its state on local disk so that it survives a restart of the service; the state store uses RocksDB by default, and LevelDB is deprecated.<ref name="yarn" /><ref name="standalone">{{Cite web |url=https://spark.apache.org/docs/4.3.0/spark-standalone.html |title=Spark Standalone Mode (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+<syntaxhighlight lang="xml">
+<!-- yarn-site.xml on every NodeManager -->
+<property>
+  <name>yarn.nodemanager.aux-services</name>
+  <value>mapreduce_shuffle,spark_shuffle</value>
+</property>
+<property>
+  <name>yarn.nodemanager.aux-services.spark_shuffle.class</name>
+  <value>org.apache.spark.network.yarn.YarnShuffleService</value>
+</property>
+</syntaxhighlight>
+
+The application then sets <code>spark.shuffle.service.enabled=true</code>.<ref name="config" />
+
+== What are the alternatives on Kubernetes? ==
+Spark on Kubernetes does not support the external shuffle service.<ref name="jobsched" /> Spark itself offers three other ways to keep shuffle data when executors are removed:<ref name="jobsched" /><ref name="config" />
+
+* '''Shuffle tracking''' (<code>spark.dynamicAllocation.shuffleTracking.enabled</code>, default true): Spark keeps alive the executors that store shuffle data for active jobs.
+* '''Decommissioning with shuffle block migration''' (<code>spark.decommission.enabled</code> and <code>spark.storage.decommission.shuffleBlocks.enabled</code>): an executor copies its shuffle blocks to other executors before it is removed, optionally to a fallback storage path such as an S3 bucket.
+* '''A shuffle storage plugin''' (<code>spark.shuffle.sort.io.plugin.class</code>, experimental): a custom <code>ShuffleDataIO</code> stores shuffle data in reliable storage.
+
+Separate open source '''remote shuffle services''' take the shuffle data out of executors altogether. [[Apache Celeborn]] describes itself as an intermediate data service for compute engines, for shuffle and spilled data, with Spark integration and a Kubernetes deployment guide.<ref name="celeborn">{{Cite web |url=https://celeborn.apache.org/ |title=Apache Celeborn |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Apache Uniffle is a remote shuffle service that lets Spark applications store shuffle data on remote shuffle servers, with a Kubernetes operator.<ref name="uniffle">{{Cite web |url=https://uniffle.apache.org/docs/intro |title=Apache Uniffle: Intro |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+{| class="wikitable"
+! !! External shuffle service !! Shuffle tracking !! Decommission migration !! Remote shuffle service
+|-
+! Extra process
+| One per node
+| None
+| None
+| Separate cluster
+|-
+! Kubernetes
+| Not supported
+| Yes
+| Yes
+| Yes
+|-
+! Executors can be released while their shuffle is in use
+| Yes
+| No (unless <code>shuffleTracking.timeout</code> is set)<ref name="config" />
+| Yes, after migration
+| Yes
+|}
+
+== See also ==
+* [[Shuffle]]
+* [[Dynamic allocation]]
+* [[Push-based shuffle]]
+* [[Executor]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

@@ -1,0 +1,103 @@
+{{Infobox concept
+| name            = Dynamic allocation
+| also_known_as   = Dynamic resource allocation, <code>spark.dynamicAllocation</code>
+| field           = Distributed data processing
+| introduced      = Apache Spark 1.2.0; shuffle tracking (no external shuffle service needed) in 3.0.0
+| key_parts       = Request policy (backlog timeouts, exponential ramp-up), remove policy (idle timeouts), shuffle data preservation
+| implementations = [[Apache Spark]] on standalone, YARN and Kubernetes
+| related         = [[Executor]], [[External shuffle service]], [[Shuffle]], [[Caching and persistence]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/job-scheduling.md, docs/configuration.md, docs/running-on-kubernetes.md) and SPARK-27963}}
+
+'''Dynamic allocation''' is an [[Apache Spark]] feature that adds [[executor]]s to an application when tasks are waiting and removes executors that sit idle, so that an application holds only the resources its current work needs. It is off by default (<code>spark.dynamicAllocation.enabled=false</code>) and works on the standalone, YARN and Kubernetes cluster managers.<ref name="jobsched">{{Cite web |url=https://spark.apache.org/docs/4.3.0/job-scheduling.html#dynamic-resource-allocation |title=Job Scheduling: Dynamic Resource Allocation (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Because removing an executor would also remove the [[shuffle]] files it wrote, dynamic allocation needs a way to keep shuffle data available: an [[external shuffle service]], shuffle tracking, shuffle block migration or a shuffle storage plugin.<ref name="jobsched" />
+
+== How does dynamic allocation scale executors? ==
+'''Adding executors.''' When tasks have been pending for <code>spark.dynamicAllocation.schedulerBacklogTimeout</code> (default 1s), Spark requests more executors, and it requests again every <code>spark.dynamicAllocation.sustainedSchedulerBacklogTimeout</code> (default: the same value) while the backlog lasts. Each round asks for twice as many as the last: 1, then 2, 4, 8 and so on. The Spark docs compare this to TCP slow start: cautious at first, but able to ramp up quickly.<ref name="jobsched" /><ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html#dynamic-allocation |title=Spark Configuration: Dynamic Allocation (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+'''Removing executors.''' An executor that has been idle for <code>spark.dynamicAllocation.executorIdleTimeout</code> (default 60s) is removed. Executors that hold cached data are kept by default, because <code>spark.dynamicAllocation.cachedExecutorIdleTimeout</code> is infinite.<ref name="jobsched" /><ref name="config" />
+
+{| class="wikitable"
+! Setting !! Default
+|-
+| <code>spark.dynamicAllocation.enabled</code> || false
+|-
+| <code>spark.dynamicAllocation.minExecutors</code> || 0
+|-
+| <code>spark.dynamicAllocation.maxExecutors</code> || infinity
+|-
+| <code>spark.dynamicAllocation.initialExecutors</code> || <code>minExecutors</code> (or <code>spark.executor.instances</code> if larger)
+|-
+| <code>spark.dynamicAllocation.executorAllocationRatio</code> || 1 (request enough executors for full parallelism)
+|-
+| <code>spark.dynamicAllocation.schedulerBacklogTimeout</code> || 1s
+|-
+| <code>spark.dynamicAllocation.executorIdleTimeout</code> || 60s
+|-
+| <code>spark.dynamicAllocation.cachedExecutorIdleTimeout</code> || infinity
+|-
+| <code>spark.dynamicAllocation.shuffleTracking.enabled</code> || true
+|-
+| <code>spark.dynamicAllocation.shuffleTracking.timeout</code> || infinity
+|}
+<small>Source: Spark 4.3.0 configuration reference.<ref name="config" /></small>
+
+== How is shuffle data kept when executors are removed? ==
+During a shuffle, each executor writes its map output to local disk and serves those files to other executors. If dynamic allocation removed that executor, the files would have to be recomputed.<ref name="jobsched" /> Spark 4.3.0 accepts four ways to avoid this; one of them must be configured with dynamic allocation:<ref name="jobsched" /><ref name="config" />
+
+{| class="wikitable"
+! Approach !! Setting !! How it works
+|-
+| Shuffle tracking
+| <code>spark.dynamicAllocation.shuffleTracking.enabled</code> (default true, since 3.0.0)
+| Spark keeps executors alive while they store shuffle data for active jobs, so no external service is needed<ref name="config" /><ref name="spark27963">{{Cite web |url=https://issues.apache.org/jira/browse/SPARK-27963 |title=SPARK-27963: Allow dynamic allocation without an external shuffle service |publisher=Apache Software Foundation JIRA |access-date=2026-11-23}}</ref>
+|-
+| [[External shuffle service]]
+| <code>spark.shuffle.service.enabled=true</code>
+| A long-running process on each node serves shuffle files after the executor that wrote them is gone<ref name="jobsched" />
+|-
+| Decommissioning with shuffle migration
+| <code>spark.decommission.enabled</code> and <code>spark.storage.decommission.shuffleBlocks.enabled</code>
+| Before an executor is removed, its shuffle blocks are copied to other executors<ref name="config" />
+|-
+| Shuffle storage plugin
+| <code>spark.shuffle.sort.io.plugin.class</code> (experimental)
+| A custom <code>ShuffleDataIO</code> stores shuffle data in reliable storage<ref name="config" />
+|}
+
+Shuffle tracking is the simplest because it needs no extra service. Its trade-off is that an executor holding shuffle data is not released until the shuffle is garbage collected, unless <code>spark.dynamicAllocation.shuffleTracking.timeout</code> sets a limit.<ref name="config" />
+
+== How does dynamic allocation behave on Kubernetes? ==
+Spark on Kubernetes does not support the external shuffle service, so <code>spark.shuffle.service.enabled=true</code> cannot be used there.<ref name="jobsched" /> Kubernetes deployments use shuffle tracking (on by default), decommissioning with shuffle block migration, or a shuffle storage plugin.<ref name="jobsched" /> With <code>spark.decommission.enabled</code>, Spark decommissions an executor instead of killing it when dynamic allocation removes it; when block manager decommissioning (<code>spark.storage.decommission.enabled</code>) is also on, Spark tries to migrate the executor's RDD and shuffle blocks to other executors first.<ref name="config" /> <code>spark.storage.decommission.fallbackStorage.path</code> can name a storage location, for example an S3 path, for blocks that cannot be moved to another executor; Spark does not clean it up.<ref name="config" />
+
+On Kubernetes, <code>spark.kubernetes.dynamicAllocation.deleteGracePeriod</code> (default 5s) is how long Spark waits for an executor pod to shut down before a forceful kill.<ref name="k8s">{{Cite web |url=https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html |title=Running Spark on Kubernetes (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> Shuffle and spill files go to <code>emptyDir</code> volumes by default, which do not outlive the pod; persistent volume claims created on demand per executor (<code>claimName=OnDemand</code>) are one way to give executors larger local storage when they are created dynamically.<ref name="k8s" />
+
+== Caveats ==
+* '''Standalone mode cores.''' Without <code>spark.executor.cores</code>, each standalone executor takes all cores of a worker, and dynamic allocation can acquire many more executors than expected. The docs recommend setting cores explicitly (see SPARK-30299).<ref name="jobsched" />
+* '''Cached data.''' Executors with cached blocks are never removed by default. With <code>spark.shuffle.service.fetch.rdd.enabled</code>, executors that hold only disk-persisted RDD blocks can be released, and the blocks are served by the external shuffle service.<ref name="jobsched" />
+* '''Local checkpoints.''' The Spark source warns that local checkpointing is not safe with dynamic allocation, which removes executors together with their cached blocks. See [[Checkpointing (Spark)]].<ref name="rdd">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/rdd/RDD.scala |title=RDD.scala (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== Example ==
+<syntaxhighlight lang="text">
+spark.dynamicAllocation.enabled                  true
+spark.dynamicAllocation.shuffleTracking.enabled  true
+spark.dynamicAllocation.minExecutors             2
+spark.dynamicAllocation.maxExecutors             50
+spark.dynamicAllocation.executorIdleTimeout      120s
+spark.executor.cores                             4
+</syntaxhighlight>
+
+== See also ==
+* [[Executor]]
+* [[External shuffle service]]
+* [[Push-based shuffle]]
+* [[Shuffle]]
+* [[Caching and persistence]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]

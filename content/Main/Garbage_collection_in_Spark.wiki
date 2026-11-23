@@ -1,0 +1,63 @@
+{{Infobox concept
+| name            = Garbage collection in Spark
+| also_known_as   = JVM GC in Spark, GC pressure
+| field           = Distributed data processing
+| key_parts       = JVM heap generations, GC time metric, G1GC (default on JDK 17), GC tuning flags
+| implementations = [[Apache Spark]] on the Java Virtual Machine
+| related         = [[Spark memory management]], [[Executor]], [[Caching and persistence]], [[Spill (memory)]], [[Executor memory overhead]]
+}}
+{{Verified|2026-11-23|the v4.3.0 tag of apache/spark (docs/tuning.md, docs/web-ui.md, docs/monitoring.md, docs/configuration.md, core/src/main/resources/org/apache/spark/ui/static/executorspage.js)}}
+
+'''Garbage collection in Spark''' is the work the Java Virtual Machine (JVM) does inside each [[Apache Spark]] [[executor]] and driver to find objects that are no longer used and free their memory. Spark runs on the JVM, so every task's objects live on the heap and are cleaned up by the JVM garbage collector (GC). When the heap is under pressure, the GC runs often or for long pauses, and tasks slow down even though they do no extra useful work.<ref name="tuning">{{Cite web |url=https://spark.apache.org/docs/4.3.0/tuning.html |title=Tuning Spark (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== What does the GC time column in the Spark UI mean? ==
+The Spark UI reports '''GC time''' in two places.
+
+* '''Stage page.''' In the task summary and the task table, GC time is the total time the JVM spent in garbage collection while that task ran.<ref name="webui">{{Cite web |url=https://spark.apache.org/docs/4.3.0/web-ui.html |title=Web UI (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The REST API exposes it as <code>jvmGCTime</code>, in milliseconds.<ref name="monitoring">{{Cite web |url=https://spark.apache.org/docs/4.3.0/monitoring.html |title=Monitoring and Instrumentation (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+* '''Executors tab.''' The "Task Time (GC Time)" column shows total task time and GC time per executor.<ref name="webui" /><ref name="exectpl">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/resources/org/apache/spark/ui/static/executorspage-template.html |title=executorspage-template.html (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref> The UI shades the cell red when GC time is more than 10% of total task time.<ref name="execjs">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/resources/org/apache/spark/ui/static/executorspage.js |title=executorspage.js (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+GC time is measured per JVM, and several tasks run in one executor JVM at once. A long collection pauses all of them, so tasks that ran at the same time on one executor often show similar GC time. Executor-level metrics also split GC into minor and major collections (<code>MinorGCCount</code>, <code>MinorGCTime</code>, <code>MajorGCCount</code>, <code>MajorGCTime</code>).<ref name="monitoring" />
+
+== Symptoms of GC pressure ==
+* GC time is a large share of task time, and the Executors tab shows red cells.<ref name="execjs" />
+* The Spark docs single out full GCs: if a full GC runs several times before a task completes, there is not enough memory for executing tasks.<ref name="tuning" />
+* Very long pauses can delay the heartbeats that tell the driver an executor is alive. Executors send one every <code>spark.executor.heartbeatInterval</code> (default 10s), and <code>spark.network.timeout</code> (default 120s) is the default for the block manager heartbeat timeout.<ref name="config">{{Cite web |url=https://spark.apache.org/docs/4.3.0/configuration.html |title=Spark Configuration (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+* The executor fails with <code>java.lang.OutOfMemoryError: GC overhead limit exceeded</code> or a heap OOM. This is different from a container kill; see [[Executor memory overhead]].
+
+== What causes GC pressure? ==
+The Spark docs give two main causes. First, the cost of garbage collection is proportional to the number of Java objects, so data structures with many small objects (a <code>LinkedList</code> instead of an array of primitives, boxed values, nested collections) cost more. Second, a task's working memory competes with the data cached on the same executor.<ref name="tuning" /> Large deserialized caches, [[Data skew|skewed]] tasks that hold a lot of data at once, and user code that collects large collections in memory all add to the live heap.
+
+DataFrame and SQL operations put less load on the GC than RDDs of Java or Python objects, because Spark SQL keeps rows in a compact binary format and allocates its own memory pages for sorting, hashing and shuffle. See [[Project Tungsten]].<ref name="tmm">{{Cite web |url=https://github.com/apache/spark/blob/v4.3.0/core/src/main/java/org/apache/spark/memory/TaskMemoryManager.java |title=TaskMemoryManager.java (v4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+
+== How to reduce GC time ==
+The Spark tuning guide recommends these steps, in this order of effort:<ref name="tuning" />
+
+# '''Use serialized caching.''' Persisting in serialized form leaves one byte array per partition instead of many objects; the docs call this the first thing to try. (In PySpark, cached RDD data is always serialized.)<ref name="rddguide">{{Cite web |url=https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html#rdd-persistence |title=RDD Programming Guide: RDD Persistence (Spark 4.3.0) |publisher=Apache Software Foundation |access-date=2026-11-23}}</ref>
+# '''Cache less.''' If the old generation is close to full, lower <code>spark.memory.fraction</code>; it is better to cache fewer objects than to slow down task execution.
+# '''Size the young generation.''' If there are many minor collections but few major ones, give Eden more memory.
+# '''Use G1GC settings for large heaps.''' Since Spark 4.0.0, Spark uses JDK 17 by default, which makes G1GC the default collector; with large executor heaps, raising <code>-XX:G1HeapRegionSize</code> can help.
+
+GC flags for executors go in <code>spark.executor.defaultJavaOptions</code> or <code>spark.executor.extraJavaOptions</code>. The heap size itself cannot be set there; it comes from <code>spark.executor.memory</code>.<ref name="tuning" /><ref name="config" />
+
+<syntaxhighlight lang="text">
+spark.executor.memory              16g
+spark.executor.extraJavaOptions    -XX:+UseG1GC -XX:G1HeapRegionSize=32m -Xlog:gc*:file=/tmp/gc-{{EXECUTOR_ID}}.log
+</syntaxhighlight>
+
+Spark replaces <code><nowiki>{{APP_ID}}</nowiki></code> and <code><nowiki>{{EXECUTOR_ID}}</nowiki></code> in <code>spark.executor.extraJavaOptions</code> with the application and executor IDs, which gives each executor its own GC log.<ref name="config" />
+
+== See also ==
+* [[Spark memory management]]
+* [[Executor]]
+* [[Executor memory overhead]]
+* [[Caching and persistence]]
+* [[Project Tungsten]]
+
+== References ==
+<references />
+
+{{Navbox open lakehouse}}
+
+[[Category:Concepts]]
+[[Category:Glossary terms]]
+[[Category:Apache Spark]]
