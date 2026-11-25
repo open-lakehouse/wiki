@@ -1,0 +1,89 @@
+---
+title: Trigger (Structured Streaming)
+description: "In Structured Streaming, a trigger is the setting on a streaming query that decides when the query processes data and which execution mode runs it: micro-batches as fast as possible, micro-batches on a fixed interval, all available data and then stop, or one of the low-latency modes."
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-11-22"
+  against: the v2.0.0, v2.2.0, v3.3.0, v3.4.0 and v4.0.0 to v4.3.0 tags of apache/spark (Trigger.java, Triggers.scala, python/pyspark/sql/streaming/readwriter.py, docs/streaming/apis-on-dataframes-and-datasets.md, docs/streaming/performance-tips.md, docs/streaming/real-time-mode.md), the Spark 3.4.0, 4.1.0, 4.2.0 and 4.3.0 release notes, SPARK-39805, SPARK-53737 and SPARK-57281
+infobox:
+  type: concept
+  name: Trigger
+  also_known_as: Streaming trigger, trigger policy
+  field: Stream processing
+  key_parts: Unspecified (default), processing time, once (deprecated), available now, continuous (experimental), real time
+  implementations: "[Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming)"
+  related: "[Structured Streaming](/wiki/Structured_Streaming), [Watermark](/wiki/Watermark), [Exactly-once semantics](/wiki/Exactly-once_semantics), [Stream processing](/wiki/Stream_processing)"
+navbox: true
+---
+
+In [Structured Streaming](/wiki/Structured_Streaming), a **trigger** is the setting on a streaming query that decides when the query processes data and which execution mode runs it: micro-batches as fast as possible, micro-batches on a fixed interval, all available data and then stop, or one of the low-latency modes.<Ref name="ssguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-22" /> The trigger is set with `DataStreamWriter.trigger()`, and a query can have only one.<Ref name="pyrw" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/streaming/readwriter.py" title="python/pyspark/sql/streaming/readwriter.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-22" /> Of the trigger types, **once** is deprecated since Spark 3.4.0 in favor of **available now**, and **continuous** is still experimental; the **real-time** trigger was added in Spark 4.1.0.<Ref name="triggerjava" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/java/org/apache/spark/sql/streaming/Trigger.java" title="sql/api/src/main/java/org/apache/spark/sql/streaming/Trigger.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-22" /><Ref name="perf" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/performance-tips.md" title="Structured Streaming Programming Guide: Performance Tips (docs/streaming/performance-tips.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-22" /><Ref name="jira53737" url="https://issues.apache.org/jira/browse/SPARK-53737" title="SPARK-53737: Add Real-time Mode trigger" publisher="Apache Software Foundation JIRA" accessDate="2026-11-22" />
+
+## Trigger types and status
+
+| Trigger | Scala/Java | Python keyword | Added | Status in Spark 4.3.0 | What it does |
+|---|---|---|---|---|---|
+| Unspecified (default) | none | none | Spark 2.0.0<Ref name="pyrw" /> | Active | Starts each micro-batch as soon as the previous one finishes; the same as a processing-time trigger of 0 seconds<Ref name="ssguide" /><Ref name="pyrw" /> |
+| Processing time | `Trigger.ProcessingTime(interval)` | `processingTime` | Spark 2.2.0 for `Trigger.ProcessingTime`<Ref name="triggerjava" /> | Active | Starts micro-batches at a fixed interval<Ref name="ssguide" /> |
+| Once | `Trigger.Once()` | `once` | Spark 2.2.0<Ref name="triggerjava" /> | **Deprecated** since Spark 3.4.0<Ref name="triggerjava" /><Ref name="r340" url="https://spark.apache.org/releases/spark-release-3-4-0.html" title="Spark Release 3.4.0" publisher="Apache Software Foundation" accessDate="2026-11-22" /> | Processes all available data in a single micro-batch, then stops<Ref name="triggerjava" /> |
+| Available now | `Trigger.AvailableNow()` | `availableNow` | Spark 3.3.0<Ref name="triggerjava" /> | Active; the replacement for once | Processes all available data in one or more micro-batches, then stops<Ref name="ssguide" /> |
+| Continuous | `Trigger.Continuous(interval)` | `continuous` | Spark 2.3.0<Ref name="triggerjava" /> | **Experimental**<Ref name="perf" /> | Runs the continuous processing engine with the given checkpoint interval; at-least-once<Ref name="perf" /> |
+| Real time | `Trigger.RealTime(duration)` | `realTime` (from Spark 4.2.0)<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-11-22" /> | Spark 4.1.0<Ref name="jira53737" /> | Active; see [Real-time trigger](#Real-time_trigger) | Runs Real-time Mode with long-running batches; the duration is mainly a checkpoint interval<Ref name="rtm" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/real-time-mode.md" title="Real-time Mode (docs/streaming/real-time-mode.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-22" /> |
+
+## Processing-time and default triggers
+
+With no trigger set, Structured Streaming runs in micro-batch mode and starts the next micro-batch as soon as the previous one completes.<Ref name="ssguide" /> A processing-time trigger adds a fixed interval. If a micro-batch finishes early, the engine waits for the interval to end; if it runs past the interval, the next micro-batch starts as soon as it completes, without waiting for the next boundary. If no new data has arrived, no micro-batch starts.<Ref name="ssguide" />
+
+Triggers have been part of Structured Streaming since Spark 2.0.0.<Ref name="pyrw" /> Spark 2.2.0 added the `Trigger.ProcessingTime` factory methods and deprecated the older `ProcessingTime` class in their favor.<Ref name="triggerjava" /><Ref url="https://github.com/apache/spark/blob/v2.2.0/sql/core/src/main/scala/org/apache/spark/sql/streaming/ProcessingTime.scala" title="sql/core/src/main/scala/org/apache/spark/sql/streaming/ProcessingTime.scala (v2.2.0)" publisher="Apache Software Foundation" accessDate="2026-11-22" />
+
+## Once and available now
+
+**Trigger.Once** runs one micro-batch over all available data and stops the query. The programming guide describes its use for clusters that start on a schedule, process what arrived since the last run and shut down.<Ref name="ssguide" /> Trigger.Once is deprecated as of Spark 3.4.0 (SPARK-39805): the Java API carries `@Deprecated(since = "3.4.0")` and points to `AvailableNow()`.<Ref name="triggerjava" /><Ref name="r340" /> It has not been removed; it is still in the Spark 4.3.0 API.<Ref name="triggerjava" />
+
+**Trigger.AvailableNow**, added in Spark 3.3.0, has the same goal but can split the work into several micro-batches according to source options such as `maxFilesPerTrigger`.<Ref name="triggerjava" /><Ref name="ssguide" /> The guide gives these reasons to prefer it over Once:<Ref name="ssguide" />
+
+- All data available when the query starts is processed before it stops, including batches left uncommitted by an earlier run.
+- The [watermark](/wiki/Watermark) advances after each batch, and a final no-data batch runs if the last batch moved the watermark, which keeps state small for stateful operators.
+
+If any source in the query does not support AvailableNow, Spark falls back to a single micro-batch, as with Once.<Ref name="ssguide" />
+
+## Continuous trigger
+
+The continuous trigger runs **continuous processing**, an execution mode introduced in Spark 2.3 that the Spark 4.3.0 documentation still labels experimental. It aims at end-to-end latency near 1 millisecond with at-least-once guarantees, compared with about 100 milliseconds and exactly-once for the micro-batch engine.<Ref name="perf" /> The argument is a checkpoint interval, not a batch interval. Continuous processing supports only map-like operations (projections and selections), no aggregations, and a small set of sources and sinks such as Kafka and the rate source.<Ref name="perf" /> The Real-time Mode documentation describes continuous processing as legacy and recommends Real-time Mode for new low-latency workloads.<Ref name="rtm" />
+
+## Real-time trigger
+
+The real-time trigger enables **Real-time Mode**, added in Spark 4.1.0 (SPARK-53737, part of the SPARK-53736 SPIP) with support for stateless Scala queries.<Ref name="jira53737" /><Ref url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-11-22" /> Spark 4.2.0 added the `realTime` keyword to PySpark (SPARK-54660).<Ref name="r420" /> Spark 4.3.0 added a first set of stateful queries: streaming deduplication, streaming aggregation and the JVM `transformWithState` operator.<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-11-22" /><Ref name="rtm" />
+
+Real-time Mode launches long-running tasks instead of one job per micro-batch, so records are processed and emitted as they arrive. The duration passed to the trigger (default 5 minutes) is mainly the checkpoint interval; it must be at least `spark.sql.streaming.realTimeMode.minBatchDuration`, which defaults to 5 seconds. A real-time query must use the `update` output mode. The Kafka source supports Real-time Mode, and supported sinks include Kafka, console and memory.<Ref name="rtm" />
+
+In Spark 4.1.0 the internal `RealTimeTrigger` class carried the `@Experimental` annotation; the public `Trigger.RealTime` methods did not.<Ref url="https://github.com/apache/spark/blob/v4.1.0/sql/api/src/main/scala/org/apache/spark/sql/execution/streaming/Triggers.scala" title="sql/api/src/main/scala/org/apache/spark/sql/execution/streaming/Triggers.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-11-22" /> SPARK-57281 removed the annotation. Its JIRA fix version is 4.3.0 and the Spark 4.3.0 release notes list it, although the change is also present at the v4.2.0 tag.<Ref url="https://issues.apache.org/jira/browse/SPARK-57281" title="SPARK-57281: Remove @Experimental annotation from Real-time Mode trigger APIs" publisher="Apache Software Foundation JIRA" accessDate="2026-11-22" /><Ref name="r430" />
+
+## Example
+
+The following PySpark code, valid for Spark 4.3, runs a streaming query from JSON files into Parquet with the available-now trigger: it processes every file present at start, in one or more micro-batches, and then stops. Replacing `availableNow=True` with `processingTime="1 minute"` keeps the query running and starts a micro-batch every minute.
+
+```python
+query = (spark.readStream.format("json").schema("id LONG, msg STRING")
+         .option("maxFilesPerTrigger", 100)
+         .load("/data/in")
+         .writeStream.format("parquet")
+         .option("path", "/data/out")
+         .option("checkpointLocation", "/data/chk")
+         .trigger(availableNow=True)
+         .start())
+query.awaitTermination()
+```
+
+The Scala equivalent of the real-time trigger, for a supported query with a Kafka source and sink, is `.outputMode("update").trigger(Trigger.RealTime("5 minutes"))`.<Ref name="rtm" />
+
+## See also
+
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Watermark](/wiki/Watermark)
+- [Exactly-once semantics](/wiki/Exactly-once_semantics)
+- [Stream processing](/wiki/Stream_processing)
+- [Spark Streaming (DStreams)](</wiki/Spark_Streaming_(DStreams)>)
+
+## References
+
+<References />
