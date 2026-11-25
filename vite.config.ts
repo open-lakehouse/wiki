@@ -1,0 +1,66 @@
+import { existsSync, readdirSync } from "node:fs";
+
+import mdx from "@mdx-js/rollup";
+import tailwindcss from "@tailwindcss/vite";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import viteReact from "@vitejs/plugin-react";
+import { nitro } from "nitro/vite";
+import { defineConfig } from "vite";
+
+import { contentCollections } from "./plugins/content-collections.ts";
+import { mdxOptions } from "./plugins/mdx.ts";
+import { PREFIX_OF, parseTitle, wikiHref } from "./src/lib/titles.ts";
+
+// Every page's URL, from the files in src/content/. Listed so each page is
+// prerendered even if nothing links to it.
+function pagePaths(): string[] {
+  const dirs = [
+    ["src/content/wiki", (name: string) => name],
+    ["src/content/category", (name: string) => `${PREFIX_OF.category}:${name}`],
+    ["src/content/project", (name: string) => `${PREFIX_OF.project}:${name}`],
+  ] as const;
+  return dirs.flatMap(([dir, key]) =>
+    existsSync(dir)
+      ? readdirSync(dir)
+          .filter((file) => file.endsWith(".mdx"))
+          .map((file) => wikiHref(key(file.slice(0, -".mdx".length))))
+      : [],
+  );
+}
+
+const pages = pagePaths();
+const known = new Set(pages.map((path) => parseTitle(decodeURIComponent(path.slice("/wiki/".length))).key));
+
+const SPECIAL = [
+  "Special:AllPages",
+  "Special:Categories",
+  "Special:RecentChanges",
+  "Special:WantedPages",
+  "Special:Search",
+].map((key) => wikiHref(key));
+
+export default defineConfig({
+  // openlakehouse.io proxies /wiki/* to this site, and has its own /assets/.
+  build: { assetsDir: "wiki/assets" },
+  plugins: [
+    contentCollections(),
+    { enforce: "pre", ...mdx(mdxOptions) },
+    tailwindcss(),
+    tanstackStart({
+      pages: [...pages, ...SPECIAL, "/wiki/search-index.json"].map((path) => ({ path })),
+      prerender: {
+        enabled: true,
+        crawlLinks: true,
+        // Skip links to pages that don't exist yet (a 404 fails the build),
+        // categories are prerendered when a page links to them.
+        filter: ({ path }) => {
+          if (!path.startsWith("/wiki/") || /[?#]/.test(path)) return false;
+          const { key, ns } = parseTitle(decodeURIComponent(path.slice("/wiki/".length)));
+          return ns === "category" || ns === "special" || known.has(key) || path.endsWith(".json");
+        },
+      },
+    }),
+    nitro(),
+    viteReact(),
+  ],
+});

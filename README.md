@@ -1,5 +1,21 @@
 # 🌐 Open Lakehouse Wiki
 
+> **Moving to MDX.** The wiki is being rebuilt as an MDX site, deployed as its
+> own Vercel project behind `openlakehouse.io/wiki`. Until the switch-over,
+> `content/**/*.wiki` stays the source and the MediaWiki service below keeps
+> running; the MDX in `src/content/` is generated from it.
+>
+> ```bash
+> bun install                 # postinstall strips proxy URLs from bun.lock
+> bun run dev                 # http://localhost:3000/wiki/Main_Page
+> bun run convert:wiki        # regenerate src/content/ from content/*.wiki
+> bun run check:content       # validate the MDX
+> bun run build               # prerender every page
+> ```
+>
+> See [`docs/mdx-content.md`](docs/mdx-content.md) for writing pages in MDX and
+> [`AGENTS.md`](AGENTS.md) for the layout of the repository.
+
 A public wiki has two jobs: make knowledge easy to reach, and make the origin difficult to reach incorrectly.
 
 This repository runs [Open Lakehouse Wiki](https://openlakehouse.io/wiki/) as a small, recoverable MediaWiki service. It packages MediaWiki 1.43 LTS, MariaDB, background jobs, sitemap generation, abuse controls, backup and restore procedures, and a proxy-aware security model with Docker Compose.

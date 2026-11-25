@@ -1,0 +1,101 @@
+// The wiki's page index: every page's frontmatter, plus what the site derives
+// from it (URL key, rendered infobox, outgoing links, last change). Page
+// bodies are compiled separately, one module per page (plugins/mdx.ts), so
+// lists and search never load them. The fields are documented for authors in
+// docs/mdx-content.md.
+import { fileURLToPath } from "node:url";
+
+import { defineCollection, defineConfig } from "@content-collections/core";
+import { z } from "zod";
+
+import { lastModified } from "./src/lib/git-dates.ts";
+import { INFOBOX_FIELDS, type Infobox, type InfoboxType } from "./src/lib/infobox.ts";
+import { renderInline } from "./src/lib/inline-markdown.ts";
+import { outgoingLinks, wordCount } from "./src/lib/links.ts";
+import { PREFIX_OF, parseTitle, type Namespace } from "./src/lib/titles.ts";
+
+// Content Collections runs a bundle of this file from
+// .content-collections/cache/, two levels below the repository root.
+const root = fileURLToPath(new URL("../../", import.meta.url));
+
+// YAML may read 2026-11-22 as a date; keep it as the string the author wrote.
+const isoDate = z
+  .union([z.string(), z.date()])
+  .transform((value) => (typeof value === "string" ? value : value.toISOString().slice(0, 10)));
+
+const scalar = z.union([z.string(), z.number()]);
+
+const pageSchema = z.object({
+  title: z.string(),
+  description: z.string().default(""),
+  categories: z.array(z.string()).default([]),
+  verified: z.object({ date: isoDate, against: scalar.optional() }).optional(),
+  infobox: z
+    .object({ type: z.enum(["software", "concept", "person"]), name: scalar.optional() })
+    .catchall(scalar)
+    .optional(),
+  navbox: z.boolean().optional(),
+  redirect: z.string().optional(),
+  sort: z.string().optional(),
+  toc: z.boolean().optional(),
+  content: z.string(),
+});
+
+type PageDoc = z.infer<typeof pageSchema> & { _meta: { path: string; fileName: string } };
+
+function infobox(doc: PageDoc): Infobox | undefined {
+  if (!doc.infobox) return undefined;
+  const { type, name, ...values } = doc.infobox;
+  return {
+    type: type as InfoboxType,
+    name: name === undefined ? doc.title : String(name),
+    rows: INFOBOX_FIELDS[type as InfoboxType]
+      .filter(([key]) => values[key] !== undefined && values[key] !== "")
+      .map(([key, label]) => ({ key, label, html: renderInline(values[key]) })),
+  };
+}
+
+// The name stays a literal type: Content Collections derives the generated
+// exports' names and types from it (allArticles, …).
+function pages<Name extends string>(name: Name, directory: string, ns: Exclude<Namespace, "special">) {
+  const dir = directory.split("/").at(-1)!;
+  return defineCollection({
+    name,
+    directory,
+    include: "*.mdx",
+    schema: pageSchema,
+    transform: (doc) => {
+      const fileName = doc._meta.path; // the file name without .mdx
+      const key = ns === "main" ? parseTitle(fileName).key : `${PREFIX_OF[ns]}:${parseTitle(fileName).name}`;
+      return {
+        key,
+        ns,
+        title: doc.title,
+        description: doc.description,
+        categories: doc.categories,
+        verified: doc.verified && {
+          date: doc.verified.date,
+          againstHtml: renderInline(doc.verified.against),
+        },
+        infobox: infobox(doc as PageDoc),
+        navbox: doc.navbox ?? false,
+        redirect: doc.redirect ? parseTitle(doc.redirect).key : undefined,
+        sort: doc.sort,
+        toc: doc.toc ?? true,
+        links: outgoingLinks(doc.content, key),
+        words: wordCount(doc.content),
+        /** Path from the repository root, for "Edit this page". */
+        file: `src/content/${dir}/${fileName}.mdx`,
+        updated: lastModified(root, dir, fileName),
+      };
+    },
+  });
+}
+
+export const articles = pages("articles", "src/content/wiki", "main");
+export const categories = pages("categories", "src/content/category", "category");
+export const projectPages = pages("projectPages", "src/content/project", "project");
+
+export default defineConfig({
+  content: [articles, categories, projectPages],
+});
