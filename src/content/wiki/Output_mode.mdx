@@ -1,0 +1,86 @@
+---
+title: Output mode
+description: "In Apache Spark Structured Streaming, the output mode of a streaming query says which rows of the query's result table are written to the sink after each trigger: only new rows (append), only rows that changed (update) or the whole result (complete)."
+categories: [Concepts, Glossary terms, Apache Spark, Pipelines and orchestration]
+verified:
+  date: "2026-11-23"
+  against: the Spark 4.3.0 Structured Streaming programming guide (output modes, joins, unsupported operations, session windows) and Real-time Mode guide, the Delta Lake table streaming documentation and the Apache Iceberg 1.12.0 Spark Structured Streaming page
+infobox:
+  type: concept
+  also_known_as: Streaming output mode
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Append, update, complete; result table; [watermark](/wiki/Watermark)
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark) (`outputMode` on `writeStream`)"
+  related: "[Watermark](/wiki/Watermark), [Windowing (stream processing)](</wiki/Windowing_(stream_processing)>), [foreachBatch](/wiki/ForeachBatch), [Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming), the **output mode** of a streaming query says which rows of the query's result table are written to the sink after each trigger: only new rows (**append**), only rows that changed (**update**) or the whole result (**complete**). The mode is set with `outputMode(...)` on `writeStream`, and each kind of query supports only some modes.<Ref name="ss-out" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#output-modes" title="Structured Streaming: Output Modes (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> The output mode also decides how a [watermark](/wiki/Watermark) affects state and when windowed results appear.
+
+## What are the three output modes?
+
+- **Append** is the default. Only rows added to the result table since the last trigger are written, and a row is written once. It is allowed only for queries whose result rows never change afterwards, such as `select`, `where`, `map`, `flatMap`, `filter` and joins.<Ref name="ss-out" />
+- **Update** writes only the rows of the result table that changed since the last trigger. It has been available since Spark 2.1.1.<Ref name="ss-out" />
+- **Complete** writes the whole result table after every trigger. It is supported for aggregation queries.<Ref name="ss-out" />
+
+The result table is a model, not a stored table: Spark keeps only the state it needs to produce the next output, and the sink decides how written rows are applied.
+
+## Which queries allow which output modes?
+
+The table follows the compatibility matrix in the Spark 4.3.0 guide.<Ref name="ss-out" />
+
+| Query type | Append | Update | Complete | Notes |
+|---|---|---|---|---|
+| Aggregation on event time with a watermark | Yes | Yes | Yes | Append emits each window once, after the watermark passes it, and drops its state. Update also drops old state. Complete keeps all state. |
+| Other aggregations | No | Yes | Yes | Without a watermark, aggregates can change at any time, so append is not allowed and old state is never dropped. |
+| `mapGroupsWithState` | No | Yes | No | Aggregations are not allowed in the same query. |
+| `flatMapGroupsWithState` | In append operation mode | In update operation mode | No | Aggregations are allowed after it only in append operation mode. |
+| Joins | Yes | No | No | See [Stream-stream join](/wiki/Stream-stream_join). |
+| Other queries | Yes | Yes | No | Complete would mean keeping all unaggregated data. |
+
+Further restrictions apply to some operators. Streaming [session window](/wiki/Session_window) aggregations do not support update mode.<Ref name="ss-types" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#types-of-time-windows" title="Structured Streaming: Types of time windows (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> Sorting a streaming DataFrame is supported only after an aggregation and in complete mode, and chaining several stateful operators is not supported in update or complete mode.<Ref name="ss-unsup" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#unsupported-operations" title="Structured Streaming: Unsupported Operations (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> Real-time Mode, added in Spark 4.1.0, requires update mode; a query with any other mode fails to start.<Ref name="rtm" url="https://spark.apache.org/docs/4.3.0/streaming/real-time-mode.html" title="Real-time Mode (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+## How does the output mode interact with watermarks?
+
+For a windowed count with a 10-minute watermark, the three modes give different output streams for the same input:<Ref name="ss-out" /><Ref name="ss-late" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#conditions-for-watermarking-to-clean-aggregation-state" title="Structured Streaming: Conditions for watermarking to clean aggregation state (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+- In append mode, the window 12:00 to 12:10 is written once, with its final count, after the watermark passes 12:10. Its output is therefore delayed by the watermark threshold.
+- In update mode, the window's running count is written after every trigger in which it changes, until the watermark passes it.
+- In complete mode, every window ever seen is written after every trigger, and no state is dropped.
+
+For the watermark to clean aggregation state, the output mode must be append or update, the aggregation must group by the event-time column or a window on it, and `withWatermark` must be called on that column before the aggregation.<Ref name="ss-late" />
+
+## Which output modes do table formats support as sinks?
+
+The [Delta Lake](/wiki/Delta_Lake) streaming sink supports append mode, which adds new records to the table, and complete mode, which replaces the table with each batch's result.<Ref name="delta" url="https://docs.delta.io/latest/delta-streaming.html" title="Table streaming reads and writes" publisher="Delta Lake (Linux Foundation)" accessDate="2026-11-23" /> To apply update-mode output to a Delta table as row-level upserts, the Delta documentation uses [foreachBatch](/wiki/ForeachBatch) with `MERGE`, and describes update mode as much more efficient than complete mode for streaming aggregates.<Ref name="delta-merge" url="https://docs.delta.io/latest/delta-update.html#upsert-from-streaming-queries-using-foreachbatch" title="Table deletes, updates, and merges: Upsert from streaming queries using foreachBatch" publisher="Delta Lake (Linux Foundation)" accessDate="2026-11-23" />
+
+The [Apache Iceberg](/wiki/Apache_Iceberg) Spark sink also supports append mode (append each micro-batch's rows) and complete mode (replace the table contents every micro-batch).<Ref name="iceberg" url="https://iceberg.apache.org/docs/latest/spark-structured-streaming/" title="Spark Structured Streaming (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+## Example
+
+```python
+from pyspark.sql import functions as F
+
+counts = (spark.readStream.table("main.web.page_views")
+    .withWatermark("ts", "10 minutes")
+    .groupBy(F.window("ts", "5 minutes"), "page")
+    .count())
+
+# Final counts only, one row per window, appended to a Delta table
+(counts.writeStream
+    .outputMode("append")
+    .option("checkpointLocation", "/checkpoints/page_counts")
+    .toTable("main.web.page_counts"))
+```
+
+## See also
+
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Watermark](/wiki/Watermark)
+- [Windowing (stream processing)](</wiki/Windowing_(stream_processing)>)
+- [foreachBatch](/wiki/ForeachBatch)
+- [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>)
+
+## References
+
+<References />

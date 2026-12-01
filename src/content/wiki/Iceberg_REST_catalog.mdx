@@ -1,0 +1,77 @@
+---
+title: Iceberg REST catalog
+description: The Iceberg REST catalog is an OpenAPI specification, maintained in the Apache Iceberg project, that defines an HTTP interface between Iceberg clients and a catalog service.
+categories: [Catalogs, Concepts]
+verified:
+  date: "2026-11-22"
+  against: rest-catalog-open-api.yaml at tag apache-iceberg-1.12.0 and the documentation of each listed implementation
+infobox:
+  type: concept
+  also_known_as: Iceberg REST Catalog API, IRC
+  field: Data engineering
+  introduced: 2022 (client in Apache Iceberg 0.14.0)
+  key_parts: OpenAPI specification, configuration endpoint, namespace, table and view endpoints, access delegation
+  implementations: "[Apache Polaris](/wiki/Apache_Polaris), [Unity Catalog](/wiki/Unity_Catalog), Lakekeeper, Apache Gravitino, Project Nessie"
+  related: "[Apache Iceberg](/wiki/Apache_Iceberg), [Data catalog](/wiki/Data_catalog), [Open table format](/wiki/Open_table_format)"
+navbox: true
+---
+
+The **Iceberg REST catalog** is an OpenAPI specification, maintained in the [Apache Iceberg](/wiki/Apache_Iceberg) project, that defines an HTTP interface between Iceberg clients and a catalog service. It standardizes how an engine lists namespaces, loads and commits tables and views, and obtains access to the underlying storage, so that any engine with an Iceberg REST client can use any catalog that implements the specification.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="Apache Iceberg REST Catalog API (rest-catalog-open-api.yaml, tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-11-22" /> In an [open lakehouse](/wiki/Open_lakehouse), it is the common protocol that separates the choice of [data catalog](/wiki/Data_catalog) from the choice of query engine.
+
+## History
+
+Apache Iceberg 0.14.0, released on 16 July 2022, added a common REST catalog client that uses change-based commits so that commit conflicts are resolved on the service side.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Apache Iceberg Releases" publisher="Apache Software Foundation" accessDate="2026-11-22" />
+
+The specification is a file named `rest-catalog-open-api.yaml` in the `open-api/` directory of the Iceberg repository. It is licensed under the Apache License 2.0, and its `info` block describes it as the specification for the first version of the REST Catalog API, with all routes under the `/v1/` path.<Ref name="spec" />
+
+## What the specification standardizes
+
+The specification groups its routes into several areas:<Ref name="spec" />
+
+- **Configuration.** Clients call `GET /v1/config` first. The server returns default and override properties that configure the client, and an optional list of the endpoints it supports.
+- **Namespaces.** Routes to list, create, load, check and drop namespaces and to update their properties.
+- **Tables.** Routes to list, create, load, check, drop, rename, register and unregister tables, and to report metrics.
+- **Commits.** A table commit has two parts: requirements, which the server checks before applying changes (for example `assert-ref-snapshot-id`), and updates to the table metadata. Servers must reject unknown requirements or updates with a 400 status code. A separate transactions route commits updates to several tables atomically.
+- **Views.** Routes to list, create, load, replace, drop and rename views.
+- **Server-side scan planning.** Routes through which a client can ask the catalog to plan a table scan.
+
+Each route after `/v1/` takes an optional `{prefix}` path segment, which a server can use for its own hierarchy, such as one catalog per prefix.<Ref name="spec" /><Ref name="glue" url="https://docs.aws.amazon.com/glue/latest/dg/connect-glu-iceberg-rest.html" title="Connecting to the Data Catalog using AWS Glue Iceberg REST endpoint" publisher="Amazon Web Services" accessDate="2026-11-22" />
+
+The `/v1/oauth/tokens` endpoint in the specification is deprecated. The specification says that it has been deprecated since Iceberg (Java) 1.6.0, that it will be removed in Iceberg (Java) 2.0, and that clients should set the `oauth2-server-uri` property to point at an OAuth server instead.<Ref name="spec" />
+
+## Credential vending and remote signing
+
+The specification lets a catalog control access to the data files as well as the metadata. A client signals that it supports delegated access by sending the `X-Iceberg-Access-Delegation` header with one or both of the values `vended-credentials` and `remote-signing`. The server may supply access by any or none of the requested mechanisms.<Ref name="spec" />
+
+With **vended credentials**, the server returns storage credentials for Amazon S3, Azure Data Lake Storage, Google Cloud Storage or other stores in the `storage-credentials` field of the load-table response. Clients must check that field before looking for credentials in the table configuration. A separate route, `GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials`, loads fresh vended credentials for a table.<Ref name="spec" />
+
+With **remote signing**, the client does not receive credentials. Instead, it sends each object storage request to the catalog's `sign` route, and the catalog returns a signed request.<Ref name="spec" /> Project Nessie's documentation describes the trade-off: vending needs a security token service but adds no round trip per request, while signing works without one but adds a REST call for every storage request.<Ref name="nessie" url="https://projectnessie.org/guides/iceberg-rest/" title="Configure Nessie with Iceberg REST" publisher="Project Nessie" accessDate="2026-11-22" />
+
+## Implementations
+
+The table lists catalogs whose own documentation states that they implement the Iceberg REST catalog API. It is not complete.
+
+| Catalog | License or type | Endpoint path | Storage access documented |
+|---|---|---|---|
+| [Apache Polaris](/wiki/Apache_Polaris) | Apache License 2.0<Ref url="https://github.com/apache/polaris" title="apache/polaris" publisher="GitHub" accessDate="2026-11-22" /> | See project docs | Vended credentials<Ref name="polaris" url="https://polaris.apache.org/releases/1.9.0/" title="Apache Polaris 1.9.0 Documentation" publisher="Apache Software Foundation" accessDate="2026-11-22" /> |
+| [Unity Catalog](/wiki/Unity_Catalog) (open source) | Apache License 2.0<Ref url="https://github.com/unitycatalog/unitycatalog" title="unitycatalog/unitycatalog" publisher="GitHub" accessDate="2026-11-22" /> | `/api/2.1/unity-catalog/iceberg` | Vended credentials<Ref name="uc" url="https://unitycatalog.io/docs/how-to/iceberg-rest/" title="Use Iceberg REST clients with Unity Catalog" publisher="Unity Catalog project" accessDate="2026-11-22" /> |
+| Lakekeeper | Apache License 2.0, written in Rust<Ref url="https://github.com/lakekeeper/lakekeeper" title="lakekeeper/lakekeeper" publisher="GitHub" accessDate="2026-11-22" /> | See project docs | Vended credentials for S3, ADLS and GCS; remote signing for S3<Ref url="https://docs.lakekeeper.io/" title="Lakekeeper: Apache Iceberg REST Catalog written in Rust" publisher="Lakekeeper" accessDate="2026-11-22" /><Ref url="https://docs.lakekeeper.io/docs/nightly/storage/" title="Storage overview" publisher="Lakekeeper" accessDate="2026-11-22" /> |
+| Apache Gravitino | Apache License 2.0<Ref url="https://github.com/apache/gravitino" title="apache/gravitino" publisher="GitHub" accessDate="2026-11-22" /> | `/iceberg/` | Vended credentials for S3, GCS, OSS and ADLS; `remote-signing` is a configurable data access mode<Ref url="https://github.com/apache/gravitino/blob/main/docs/iceberg-rest-service.md" title="Iceberg REST Catalog Service" publisher="Apache Gravitino" accessDate="2026-11-22" /> |
+| Project Nessie | Apache License 2.0<Ref url="https://github.com/projectnessie/nessie" title="projectnessie/nessie" publisher="GitHub" accessDate="2026-11-22" /> | `/iceberg` | Vended credentials and request signing; Iceberg REST support marked experimental<Ref name="nessie" /> |
+| AWS Glue Data Catalog | Managed service | `/iceberg` on the regional Glue endpoint | S3 credentials vended for LoadTable; a subset of the REST operations<Ref name="glue" /> |
+
+## Clients
+
+Engines connect to a REST catalog through their Iceberg integration. [Trino](/wiki/Trino) selects it with `iceberg.catalog.type=rest` and uses vended credentials when `iceberg.rest-catalog.vended-credentials-enabled` is set to true (the default is false).<Ref url="https://trino.io/docs/current/object-storage/metastores.html" title="Metastores" publisher="Trino Software Foundation" accessDate="2026-11-22" /> [DuckDB](/wiki/DuckDB) attaches a REST catalog with `ATTACH ... (TYPE iceberg)`, and attaching a catalog is required for writes.<Ref url="https://duckdb.org/docs/2.0/core_extensions/iceberg/overview.html" title="Iceberg Extension" publisher="DuckDB Foundation" accessDate="2026-11-22" /> [Apache Spark](/wiki/Apache_Spark) uses the Iceberg `SparkCatalog` with the catalog type set to `rest`.<Ref name="glue" />
+
+## See also
+
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Polaris](/wiki/Apache_Polaris)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Data catalog](/wiki/Data_catalog)
+- [Open table format](/wiki/Open_table_format)
+
+## References
+
+<References />

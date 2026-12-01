@@ -1,0 +1,78 @@
+---
+title: Data catalog
+description: A data catalog, in a lakehouse, is the service that names tables and other data assets, records where each table's current metadata lives, coordinates commits, and decides who may read or write each asset.
+categories: [Concepts, Catalogs]
+verified:
+  date: "2026-11-22"
+  against: the Iceberg REST catalog specification and OpenAPI file, the Apache Polaris documentation, the Unity Catalog OSS documentation, the Delta transaction log protocol and the Lakekeeper site
+infobox:
+  type: concept
+  also_known_as: Lakehouse catalog, metastore
+  field: Data management, data governance
+  key_parts: Namespaces, table metadata pointers, commit coordination, access control, credential vending
+  implementations: "[Unity Catalog](/wiki/Unity_Catalog), [Apache Polaris](/wiki/Apache_Polaris), Lakekeeper, any [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)"
+  related: "[Open table format](/wiki/Open_table_format), [Open lakehouse](/wiki/Open_lakehouse)"
+navbox: true
+---
+
+A **data catalog**, in a lakehouse, is the service that names tables and other data assets, records where each table's current metadata lives, coordinates commits, and decides who may read or write each asset. Engines ask the catalog which files make up a table and whether the current user may access them before they read any data. In an [open lakehouse](/wiki/Open_lakehouse), the catalog is reached through an open API, so that several engines share one view of the same tables. Open source examples include [Unity Catalog](/wiki/Unity_Catalog), [Apache Polaris](/wiki/Apache_Polaris) and other implementations of the [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) specification.
+
+## Role in a lakehouse
+
+An [open table format](/wiki/Open_table_format) describes how one table is stored, but it does not say how a table is found by name or how concurrent writers agree on its current version. The catalog fills both gaps.
+
+The Unity Catalog OSS documentation summarizes the catalog's job as answering three questions for an engine before it reads data: which files hold the table's data, whether the user may read them, and what the table's schema is.<Ref name="ucwhat" url="https://unitycatalog.io/docs/explanation/what-is-unity-catalog/" title="What is Unity Catalog OSS?" publisher={"Unity Catalog (LF AI & Data)"} accessDate="2026-11-22" />
+
+For [Apache Iceberg](/wiki/Apache_Iceberg) tables, the Apache Polaris documentation states that a catalog must store the current metadata pointer for each table (a mapping from table name to the location of its current metadata file) and must update that pointer atomically when a new table version is committed.<Ref name="polaris-docs" url="https://polaris.apache.org/in-dev/unreleased/" title="Apache Polaris documentation (unreleased)" publisher="Apache Software Foundation" accessDate="2026-11-22" /> This atomic swap is the basis of Iceberg's serializable isolation.<Ref name="icespec" url="https://iceberg.apache.org/spec/" title="Iceberg Table Spec" publisher="Apache Software Foundation" accessDate="2026-11-22" />
+
+For [Delta Lake](/wiki/Delta_Lake) tables, the transaction log is stored alongside the data, so a table can be read without a separate metastore.<Ref name="deltaproto" url="https://github.com/delta-io/delta/blob/master/PROTOCOL.md" title="Delta Transaction Log Protocol" publisher="Delta Lake (Linux Foundation)" accessDate="2026-11-22" /> The Delta protocol also defines catalog-managed tables, in which the managing catalog becomes the source of truth for whether a commit succeeded.<Ref name="deltaproto" />
+
+## Functions
+
+A lakehouse catalog typically provides the following functions.
+
+- **Namespace.** Assets are organized in a hierarchy. Unity Catalog uses a three-level namespace, `catalog.schema.asset`.<Ref name="ucwhat" /> The Iceberg REST catalog API organizes tables into namespaces.<Ref name="restyaml" url="https://github.com/apache/iceberg/blob/main/open-api/rest-catalog-open-api.yaml" title="Iceberg REST Catalog OpenAPI specification" publisher="Apache Software Foundation" accessDate="2026-11-22" />
+- **Metadata pointer and commits.** The catalog records each table's current version and accepts or rejects commits from writers.<Ref name="polaris-docs" />
+- **Access control.** With authentication and authorization enabled, Unity Catalog OSS checks ownership and privileges such as `USE_CATALOG`, `SELECT` and `MODIFY` on every request.<Ref name="ucwhat" />
+- **Credential vending.** The catalog issues short-lived storage credentials scoped to one table or volume, so that an engine can read or write only the data the user is allowed to access.<Ref name="ucwhat" />
+- **Discovery.** Because namespaces, tables and schemas are available over an API, engines and AI agents can list what exists instead of inferring it from storage paths.<Ref name="olio-agentic" url="https://openlakehouse.io/agentic-lakehouse" title="The Agentic Lakehouse" publisher="openlakehouse.io" accessDate="2026-11-22" />
+
+## The Iceberg REST catalog specification
+
+<Main to={["Iceberg REST catalog"]} />
+
+The Iceberg REST catalog specification is an OpenAPI definition of a catalog API for Iceberg tables. The Iceberg project created it because pluggable catalogs had to be implemented separately in every language, which made it hard for engines and commercial offerings to support many catalogs. With the REST protocol, a new language or engine needs only one client implementation to work with any compliant catalog.<Ref name="icerest" url="https://iceberg.apache.org/rest-catalog-spec/" title="REST Catalog Spec" publisher="Apache Software Foundation" accessDate="2026-11-22" />
+
+The Iceberg documentation lists further benefits of the REST protocol: change-based commits that let the server resolve conflicts and retry, root metadata written by the catalog service, multi-table commits, lazy snapshot loading, and secure table sharing through credential vending or remote signing.<Ref name="icerest" /> The Iceberg documentation compares the role of the REST protocol to that of Hive's Thrift protocol for the Hive Metastore.<Ref name="icerest" />
+
+A client signals delegated storage access with the `X-Iceberg-Access-Delegation` request header. The defined values are `vended-credentials`, `remote-signing` and `none`, and the server may honor any or none of the requested mechanisms.<Ref name="restyaml" />
+
+## Open source catalogs
+
+| Catalog | Description | Table formats and APIs |
+|---|---|---|
+| [Unity Catalog](/wiki/Unity_Catalog) | A catalog for tables, volumes, functions and models; an LF AI & Data project. Databricks created it and open sourced it in 2024.<Ref name="ucwhat" /><Ref name="uc-home" url="https://unitycatalog.io/" title="Unity Catalog" publisher={"Unity Catalog (LF AI & Data)"} accessDate="2026-11-22" /> | Delta Lake and Iceberg; Unity Catalog REST API, UC Delta API and Iceberg REST catalog API<Ref name="uc-home" /> |
+| [Apache Polaris](/wiki/Apache_Polaris) | An Apache Software Foundation catalog for Apache Iceberg<Ref name="polaris" url="https://polaris.apache.org/" title="Apache Polaris" publisher="Apache Software Foundation" accessDate="2026-11-22" /> | Iceberg; implements the Iceberg REST API<Ref name="polaris" /> |
+| Lakekeeper | An Iceberg REST catalog written in Rust, under the Apache License<Ref name="lakekeeper" url="https://lakekeeper.io/" title="Lakekeeper" publisher="Lakekeeper" accessDate="2026-11-22" /> | Iceberg; Iceberg REST catalog API<Ref name="lakekeeper" /> |
+
+Apache Polaris lists Apache Spark, Apache Flink, Trino, Apache Doris, Dremio OSS and StarRocks among the engines that work with it through the Iceberg REST API.<Ref name="polaris" /> Unity Catalog lists Spark, DuckDB, PyIceberg and Daft among the clients with governed access.<Ref name="uc-home" />
+
+## Catalogs and AI agents
+
+In an [agentic lakehouse](/wiki/Agentic_lakehouse), the catalog is the main control point for AI agents. It tells an agent which tables exist and which it may touch, and it vends storage credentials scoped to the agent's identity, so that an agent can be limited to writing in its own sandbox namespace.<Ref name="olio-agentic" />
+
+## Limitations
+
+A catalog governs only access that passes through it. The Unity Catalog OSS documentation warns that anyone holding direct storage credentials can bypass the catalog's checks, so the storage must also be locked down as part of a secure deployment.<Ref name="ucwhat" />
+
+## See also
+
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Apache Polaris](/wiki/Apache_Polaris)
+- [Open table format](/wiki/Open_table_format)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />

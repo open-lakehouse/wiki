@@ -1,0 +1,84 @@
+---
+title: Join strategy hints
+description: In Apache Spark SQL, join strategy hints are comments of the form /*+ HINT(table) */, or DataFrame.hint() calls, that ask the planner to use a specific physical join algorithm for a relation instead of the one it would pick from statistics.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-11-23"
+  against: the v4.3.0 tag of apache/spark (docs/sql-ref-syntax-qry-select-hints.md, docs/sql-performance-tuning.md, SparkStrategies.scala, adaptive/DemoteBroadcastHashJoin.scala, adaptive/ConvertSortMergeJoinToShuffledHashJoin.scala, adaptive/OptimizeSkewedJoin.scala, exchange/BroadcastExchangeExec.scala, SQLConf.scala, core unsafe/map/BytesToBytesMap.java) and SPARK-27225
+infobox:
+  type: concept
+  also_known_as: Join hints (Spark SQL)
+  field: Query optimization
+  introduced: "`BROADCAST` before Spark 3.0; `MERGE`, `SHUFFLE_HASH` and `SHUFFLE_REPLICATE_NL` in Apache Spark 3.0.0"
+  key_parts: "`BROADCAST`, `MERGE`, `SHUFFLE_HASH`, `SHUFFLE_REPLICATE_NL`"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Shuffle](/wiki/Shuffle), [Adaptive Query Execution](/wiki/Adaptive_Query_Execution), [Data skew](/wiki/Data_skew), [Broadcast join](/wiki/Broadcast_join)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark) SQL, **join strategy hints** are comments of the form `/*+ HINT(table) */`, or `DataFrame.hint()` calls, that ask the planner to use a specific physical join algorithm for a relation instead of the one it would pick from statistics.<Ref name="hints" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-qry-select-hints.html" title="Hints (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> Spark supports four: `BROADCAST`, `MERGE`, `SHUFFLE_HASH` and `SHUFFLE_REPLICATE_NL`. A hint is a suggestion, not a command: Spark ignores it when the hinted strategy does not support the join type.<Ref name="hints" />
+
+## Which join hints does Spark support?
+
+Before Spark 3.0 only the `BROADCAST` hint existed. Spark 3.0.0 added `MERGE`, `SHUFFLE_HASH` and `SHUFFLE_REPLICATE_NL`, one for each of Spark's other join strategies.<Ref name="hints" /><Ref name="spark27225" url="https://issues.apache.org/jira/browse/SPARK-27225" title="SPARK-27225: Implement join strategy hints" publisher="Apache Software Foundation JIRA" accessDate="2026-11-23" />
+
+| Hint | Aliases | Physical join it asks for | Notes |
+|---|---|---|---|
+| `BROADCAST` | `BROADCASTJOIN`, `MAPJOIN` | Broadcast hash join (with equi-join keys) or broadcast nested loop join (without) | The hinted side is broadcast even if it is larger than `spark.sql.autoBroadcastJoinThreshold` (default 10 MB). If both sides are hinted, the smaller one by statistics is broadcast.<Ref name="hints" /><Ref name="perf" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> |
+| `MERGE` | `SHUFFLE_MERGE`, `MERGEJOIN` | Shuffle sort-merge join | Needs sortable join keys.<Ref name="strategies" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala" title="SparkStrategies.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> |
+| `SHUFFLE_HASH` | none | Shuffle hash join | If both sides are hinted, the smaller side by statistics becomes the build side.<Ref name="hints" /> |
+| `SHUFFLE_REPLICATE_NL` | none | Shuffle-and-replicate nested loop join (cartesian product) | Used only for inner-like joins.<Ref name="strategies" /> |
+
+The `BROADCAST` hint is still bounded by hard limits: Spark fails a broadcast whose table is 8 GiB or larger (`spark.sql.maxBroadcastTableSize`, added in 4.1.0) or that has too many rows. The row limit depends on the broadcast mode: for a hash join whose key is not a single `LongType` column it is `BytesToBytesMap.MAX_CAPACITY / 1.5`, that is 2<sup>29</sup> / 1.5 or 357,913,941 rows, and in other cases it is 512,000,000 rows.<Ref name="btbm" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/java/org/apache/spark/unsafe/map/BytesToBytesMap.java" title="BytesToBytesMap.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref name="bee" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/BroadcastExchangeExec.scala" title="BroadcastExchangeExec.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+## How to write a join hint
+
+In Spark SQL the hint goes in a comment right after `SELECT` and names the table or alias it applies to. In PySpark the same hint is set with `hint()` on the DataFrame that should get the strategy, or with `broadcast()` from `pyspark.sql.functions`.<Ref name="perf" />
+
+```sql
+SELECT /*+ BROADCAST(d) */ f.order_id, d.region
+FROM sales f JOIN dim_store d ON f.store_id = d.store_id;
+
+SELECT /*+ SHUFFLE_HASH(c) */ * FROM orders o JOIN customers c ON o.cust_id = c.cust_id;
+```
+
+```python
+from pyspark.sql.functions import broadcast
+
+orders.join(broadcast(stores), "store_id")
+orders.join(customers.hint("merge"), "cust_id")
+```
+
+## Which hint wins when several are given?
+
+When the two sides of a join carry different strategy hints, Spark prefers `BROADCAST` over `MERGE` over `SHUFFLE_HASH` over `SHUFFLE_REPLICATE_NL`, and logs a warning that the overridden hint will not take effect.<Ref name="hints" />
+
+Spark's join selection looks at hints before it looks at sizes. For an equi-join, it tries the hinted strategies in the order above; only if there is no hint, or no hint applies, does it fall back to its default order: broadcast hash join if a side is under the broadcast threshold, then shuffle hash join, then sort-merge join, then cartesian product, then broadcast nested loop join.<Ref name="strategies" /> A `MERGE` or `SHUFFLE_HASH` hint on a join without equi-join keys cannot be honored, and Spark reports it as unsupported.<Ref name="strategies" />
+
+## How do join hints interact with Adaptive Query Execution?
+
+[Adaptive Query Execution](/wiki/Adaptive_Query_Execution) (AQE), on by default since Spark 3.2.0, re-plans joins at runtime from the sizes of completed shuffle stages. Three AQE rules change joins, and each treats hints differently.<Ref name="perf" />
+
+- **Sort-merge join to broadcast join.** AQE turns a sort-merge join into a broadcast hash join when a side's runtime size is under `spark.sql.adaptive.autoBroadcastJoinThreshold` (which defaults to `spark.sql.autoBroadcastJoinThreshold`).<Ref name="perf" /> AQE also has a rule that marks a side with many empty partitions as "do not broadcast", but the rule leaves a side alone if the user already gave it a strategy hint.<Ref name="demote" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/DemoteBroadcastHashJoin.scala" title="DemoteBroadcastHashJoin.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+- **Sort-merge join to shuffled hash join.** AQE can switch a sort-merge join to a shuffled hash join when every partition is under `spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold` (default 0, so off). It skips joins that carry a `MERGE` hint.<Ref name="perf" /><Ref name="smj2shj" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/ConvertSortMergeJoinToShuffledHashJoin.scala" title="ConvertSortMergeJoinToShuffledHashJoin.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+- **Skew join splitting.** AQE splits skewed partitions of sort-merge and shuffled hash joins, whichever strategy chose them, so a `MERGE` or `SHUFFLE_HASH` hint does not turn off skew handling.<Ref name="skew" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala" title="OptimizeSkewedJoin.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> See [data skew](/wiki/Data_skew).
+
+Hints and AQE work from different information. A hint records a choice the user knows in advance; AQE uses the measured size of each shuffle stage. With AQE on, a table that is small only after filtering can be broadcast without a hint, because AQE sees its runtime size; this is less efficient than planning the broadcast up front, but avoids the sort on both sides.<Ref name="perf" />
+
+## Join hints compared with partitioning hints
+
+Spark SQL has a second family of hints that does not pick a join algorithm. **Partitioning hints** (`COALESCE`, `REPARTITION`, `REPARTITION_BY_RANGE`, `REBALANCE` and `REBALANCE_BY_SIZE`) set how a query's output is partitioned, for example to control the number of files written to a [Delta Lake](/wiki/Delta_Lake) or [Apache Iceberg](/wiki/Apache_Iceberg) table. `REBALANCE` and `REBALANCE_BY_SIZE` only work with AQE on.<Ref name="hints" />
+
+In [Trino](/wiki/Trino), the closest equivalent is the `join_distribution_type` session property, which chooses between partitioned and broadcast joins for the whole query rather than per table.<Ref name="trinocbo" url="https://trino.io/docs/current/optimizer/cost-based-optimizations.html" title="Cost-based optimizations (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-11-23" />
+
+## See also
+
+- [Shuffle](/wiki/Shuffle)
+- [Adaptive Query Execution](/wiki/Adaptive_Query_Execution)
+- [Broadcast join](/wiki/Broadcast_join)
+- [Data skew](/wiki/Data_skew)
+- [Broadcast variable](/wiki/Broadcast_variable)
+
+## References
+
+<References />

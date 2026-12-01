@@ -1,0 +1,72 @@
+---
+description: Never commit registry proxy URLs in bun.lock; strip them before every commit and PR.
+alwaysApply: true
+---
+
+# Lockfile Proxy Stripping
+
+Local installs may route through a private npm proxy/registry (configured in
+`~/.npmrc` or `bunfig.toml`), which bakes the proxy URL into every package
+entry of `bun.lock`. That host-specific URL must never land in a commit or PR:
+Vercel installs this site with `bun install` (see `vercel.ts`) and cannot reach
+a proxy that sits behind a VPN, so the build would fail.
+
+This repo uses Bun only. There is no `package-lock.json`; don't add one.
+
+## What to Strip
+
+Each `bun.lock` package entry is an array of the form:
+
+```
+"<key>": ["<name>@<version>", "<resolution>", { ...deps }, "<integrity>"]
+```
+
+The **second element** is the resolution field. When it points at a registry
+tarball it must be reset to an empty string, the value Bun uses for the default
+registry.
+
+- With proxy:
+
+```
+"readdirp/picomatch": ["picomatch@2.3.2", "https://proxy.npm.your-company.com/picomatch/-/picomatch-2.3.2.tgz", {}, "sha512-V7+vQEJ06Z+c5tSye8S+nHUfI51xoXIXjHQ99cQtKUkQqqO1kO/KCJUfZXuB47h/YBlDhah2H3hdUGXn8ie0oA=="]
+```
+
+- After stripping:
+
+```
+"readdirp/picomatch": ["picomatch@2.3.2", "", {}, "sha512-V7+vQEJ06Z+c5tSye8S+nHUfI51xoXIXjHQ99cQtKUkQqqO1kO/KCJUfZXuB47h/YBlDhah2H3hdUGXn8ie0oA=="]
+```
+
+## How to Strip
+
+```bash
+bun run strip-lock-proxy          # rewrite bun.lock in place
+bun run strip-lock-proxy:check    # exit 1 if any proxy URL remains (CI / pre-PR gate)
+```
+
+The logic lives in [`scripts/strip-bun-lock-proxy.ts`](../../scripts/strip-bun-lock-proxy.ts).
+It is host-agnostic: it matches any `http(s)` registry tarball URL
+(`.../-/<name>-<version>.tgz`) and leaves git, GitHub, file and already-clean
+resolutions alone.
+
+## Automated
+
+- `postinstall` in `package.json` runs the strip after every `bun install`.
+- The pre-commit hook in [`.githooks/pre-commit`](../../.githooks/pre-commit)
+  strips `bun.lock` whenever it is staged. Activate it once per clone:
+
+  ```bash
+  git config core.hooksPath .githooks
+  ```
+
+Both are safety nets. Still run `bun run strip-lock-proxy:check` before opening
+a PR.
+
+## Rules
+
+- **Never commit or open a PR with proxy URLs in `bun.lock`.**
+- Keep the strip logic host-agnostic: never hardcode a proxy hostname.
+- Only the resolution field changes; names, versions, dependency maps and
+  integrity hashes are never modified.
+- Any change to `dependencies` or `devDependencies` updates `bun.lock` in the
+  same commit. Follow the [`update-lockfiles` skill](../skills/update-lockfiles/SKILL.md).

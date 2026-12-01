@@ -1,0 +1,101 @@
+---
+title: Pandas API on Spark
+description: Pandas API on Spark (the pyspark.pandas module, also called pandas-on-Spark) is the part of PySpark in Apache Spark that implements the pandas DataFrame, Series and Index API on top of Spark, so code written for pandas can run distributed on a Spark cluster.
+categories: [Concepts, Glossary terms, Query engines, Apache Spark]
+verified:
+  date: "2026-11-23"
+  against: python/pyspark/pandas/config.py and python/pyspark/pandas/\_\_init\_\_.py at tag v4.3.0, the pandas-on-Spark options, best practices and FAQ pages under python/docs/source/tutorial/pandas_on_spark at v4.3.0 (and the options page at v3.2.0, v3.3.0, v3.5.0, v4.0.0 and v4.1.0), the Koalas migration guide at v4.3.0, the Spark 3.2.0, 3.5.0 and 4.0.0 release notes, SPARK-34849, SPARK-42497 and SPARK-52026, the databricks/koalas repository and README, and the koalas and pyspark packages on PyPI
+infobox:
+  type: concept
+  also_known_as: pandas-on-Spark, `pyspark.pandas`; formerly Koalas
+  field: Data processing, Python DataFrames
+  introduced: Apache Spark 3.2.0 (2021)
+  key_parts: "`pyspark.pandas` DataFrame, Series and Index; default index; options (`compute.*`); conversion to and from Spark DataFrames"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (PySpark) 3.2.0 and later; Koalas for Spark 3.1 and earlier"
+  related: "[Apache Spark](/wiki/Apache_Spark), [Spark Connect](/wiki/Spark_Connect), [pyspark-client](/wiki/Pyspark-client)"
+navbox: true
+---
+
+**Pandas API on Spark** (the `pyspark.pandas` module, also called pandas-on-Spark) is the part of PySpark in [Apache Spark](/wiki/Apache_Spark) that implements the pandas DataFrame, Series and Index API on top of Spark, so code written for pandas can run distributed on a Spark cluster.<Ref name="r320" url="https://spark.apache.org/releases/spark-release-3-2-0.html" title="Spark Release 3.2.0" publisher="Apache Software Foundation" accessDate="2026-11-23" /> It was added in Spark 3.2.0 through SPARK-34849, which brought the Koalas project into PySpark.<Ref name="spip" url="https://issues.apache.org/jira/browse/SPARK-34849" title="SPARK-34849: SPIP: Support pandas API layer on PySpark" publisher="Apache Software Foundation JIRA" accessDate="2026-11-23" /> The API looks like pandas, but results depend on Spark's distributed execution, which changes how the index, row order and some operations behave.<Ref name="options" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/tutorial/pandas_on_spark/options.rst" title="Options and settings (pandas API on Spark, v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+## What is pandas API on Spark?
+
+Pandas API on Spark is imported as `import pyspark.pandas as ps`. A pandas-on-Spark DataFrame is backed by a Spark DataFrame and runs through the Spark SQL engine, so Spark configuration, the web UI and deployment modes apply to it unchanged.<Ref name="bp" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/tutorial/pandas_on_spark/best_practices.rst" title="Best Practices (pandas API on Spark, v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> The Spark 3.2.0 release notes describe it as letting pandas users scale out their applications on Spark with a one-line code change.<Ref name="r320" />
+
+The pandas-on-Spark FAQ recommends the pandas API for users who already know pandas and want to work with large data, and the PySpark DataFrame API for users learning Spark from the start.<Ref name="faq" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/tutorial/pandas_on_spark/faq.rst" title="FAQ (pandas API on Spark, v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> In Spark 4.3.0, the pandas-on-Spark extra of the `pyspark` package requires pandas 2.2.0 or later and PyArrow 18.0.0 or later.<Ref url="https://pypi.org/project/pyspark/4.3.0/" title="pyspark 4.3.0" publisher="Python Package Index" accessDate="2026-11-23" />
+
+## How is pandas API on Spark used?
+
+A pandas-on-Spark DataFrame can be created directly, converted from a Spark DataFrame with `DataFrame.pandas_api()`, and converted back with `to_spark()`. Converting to a plain pandas DataFrame with `to_pandas()` collects all data to the client, so it suits only small results.<Ref name="pyspark-conv" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/tutorial/pandas_on_spark/pandas_pyspark.rst" title="From/to pandas and PySpark DataFrames (pandas API on Spark, v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+```python
+import pyspark.pandas as ps
+
+sdf = spark.createDataFrame(
+    [(1, "a", 10.0), (2, "b", 20.0), (3, "a", 30.0)],
+    ["order_id", "category", "amount"],
+)
+
+# Use a real column as the index instead of generating a default index
+psdf = sdf.pandas_api(index_col="order_id")
+psdf["amount_with_tax"] = psdf["amount"] * 1.2
+
+print(psdf.groupby("category")["amount"].sum().sort_index())
+
+result = psdf.to_spark(index_col="order_id")  # back to a Spark DataFrame
+```
+
+Pandas API on Spark also works over [Spark Connect](/wiki/Spark_Connect): Spark 3.5.0 added pandas API support to the Python Spark Connect client (SPARK-42497).<Ref name="r350" url="https://spark.apache.org/releases/spark-release-3-5-0.html" title="Spark Release 3.5.0" publisher="Apache Software Foundation" accessDate="2026-11-23" /> The pure-Python [pyspark-client](/wiki/Pyspark-client) package includes `pyspark.pandas`.<Ref url="https://github.com/apache/spark/blob/v4.3.0/python/packaging/client/setup.py" title="python/packaging/client/setup.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+## How does pandas API on Spark differ from pandas?
+
+### Default index
+
+A pandas DataFrame always has an index. When pandas API on Spark creates a DataFrame from a Spark DataFrame without an index column, it attaches a **default index**, whose type is set by `compute.default_index_type`.<Ref name="options" /> The three types are:<Ref name="options" />
+
+- `sequence`: a sequence increasing by one, computed with a Window function without a partition specification, which moves all data to one partition; the documentation says to avoid it for large data.
+- `distributed-sequence` (the default): a globally sequential index computed in a distributed way with a group-by and group-map approach.
+- `distributed`: `monotonically_increasing_id` values, fully distributed but not consecutive and not deterministic.
+
+The default was `sequence` in Spark 3.2.0 and has been `distributed-sequence` since Spark 3.3.0.<Ref name="opt320" url="https://github.com/apache/spark/blob/v3.2.0/python/docs/source/user_guide/pandas_on_spark/options.rst" title="Options and settings (pandas API on Spark, v3.2.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref url="https://github.com/apache/spark/blob/v3.3.0/python/docs/source/user_guide/pandas_on_spark/options.rst" title="Options and settings (pandas API on Spark, v3.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> The best practices guide warns that `distributed-sequence` does not keep the same row-to-index mapping across operations such as `apply()`, `groupby()` or `transform()`, which can attach results to the wrong rows. It recommends setting an explicit index column, persisting the DataFrame, or using `sequence`.<Ref name="bp" />
+
+### Row order
+
+Pandas API on Spark does not guarantee row order. With `compute.ordered_head` at its default of `False`, `head()` can return rows from any partitions; setting it to `True` makes `head()` follow natural order at extra cost.<Ref name="options" /><Ref name="config" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pandas/config.py" title="python/pyspark/pandas/config.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+### Operations that are slow or behave differently
+
+- **Single-partition operations.** Some APIs, such as `DataFrame.rank`, use a Window without a partition specification and move all data to one machine; the guide suggests `GroupBy.rank` instead.<Ref name="bp" />
+- **Operations on different DataFrames.** Combining two DataFrames or Series needs an internal join. `compute.ops_on_diff_frames` defaulted to `False` through Spark 3.5 and defaults to `True` from Spark 4.0.0.<Ref url="https://github.com/apache/spark/blob/v3.5.0/python/docs/source/user_guide/pandas_on_spark/options.rst" title="Options and settings (pandas API on Spark, v3.5.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref name="opt400" url="https://github.com/apache/spark/blob/v4.0.0/python/docs/source/tutorial/pandas_on_spark/options.rst" title="Options and settings (pandas API on Spark, v4.0.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref name="config" />
+- **Column names.** Names with leading and trailing double underscores are reserved, duplicate column names are not allowed, and case-sensitive column names are disallowed unless `spark.sql.caseSensitive` is enabled.<Ref name="bp" />
+- **Shortcut limits.** `compute.shortcut_limit` and `compute.max_rows` (both 1000 by default) control when small inputs are computed by collecting them and using pandas.<Ref name="options" />
+- **Streaming.** Pandas API on Spark does not officially support [Structured Streaming](/wiki/Structured_Streaming); the FAQ suggests using it inside `foreachBatch`.<Ref name="faq" />
+
+### ANSI mode
+
+Spark 4.0.0 enables ANSI SQL mode by default. In Spark 4.0.0, pandas API on Spark raises `PANDAS_API_ON_SPARK_FAIL_ON_ANSI_MODE` when ANSI mode is on, unless `compute.fail_on_ansi_mode` is set to `False` (SPARK-52026).<Ref name="jira52026" url="https://issues.apache.org/jira/browse/SPARK-52026" title="SPARK-52026: Block pandas API on Spark on ANSI mode by default" publisher="Apache Software Foundation JIRA" accessDate="2026-11-23" /><Ref name="opt400" /> Spark 4.1.0 added the option `compute.ansi_mode_support`, which defaults to `True`; the fail-on-ANSI check raises only when that option is `False`.<Ref url="https://github.com/apache/spark/blob/v4.1.0/python/docs/source/tutorial/pandas_on_spark/options.rst" title="Options and settings (pandas API on Spark, v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref name="config" />
+
+## Is pandas API on Spark deprecated?
+
+No. As of Spark 4.3.0, `pyspark.pandas` ships in PySpark, and its module code and documentation contain no deprecation notice.<Ref name="config" /><Ref name="options" /> Individual methods have been removed: the Spark 4.0.0 release notes list the removal of deprecated APIs from pandas API on Spark (SPARK-45550), and the migration guide lists `DataFrame.koalas` and the PySpark `DataFrame.to_koalas` and `to_pandas_on_spark` aliases as removed in Spark 4.0, replaced by `pandas_on_spark` and `pandas_api`.<Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref name="k2p" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/migration_guide/koalas_to_pyspark.rst" title="Migrating from Koalas to pandas API on Spark (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+## History
+
+Pandas API on Spark began as **Koalas**, a separate open source project in the `databricks/koalas` GitHub repository, created on 3 January 2019 and licensed under the Apache License 2.0.<Ref name="koalas-repo" url="https://github.com/databricks/koalas" title="databricks/koalas: Koalas: pandas API on Apache Spark" publisher="GitHub" accessDate="2026-11-23" /> Koalas 0.1.0 was published on PyPI on 23 April 2019, and its last release, 1.8.2, on 19 October 2021.<Ref name="koalas-pypi" url="https://pypi.org/project/koalas/#history" title="koalas release history" publisher="Python Package Index" accessDate="2026-11-23" />
+
+The SPIP SPARK-34849, "Support pandas API layer on PySpark", was filed on 24 March 2021 to port Koalas into PySpark, and the work shipped in Spark 3.2.0 as the `pyspark.pandas` module.<Ref name="spip" /><Ref name="r320" /> The Koalas README now marks the project as deprecated: it supports Spark 3.1 and earlier, the repository is in maintenance mode, and users of Spark 3.2 and later are told to use PySpark directly. The repository was not archived on the date checked.<Ref name="koalas-repo" />
+
+Migration from Koalas mostly means changing `import databricks.koalas as ks` to `import pyspark.pandas as ps`. The Spark migration guide lists the renamed and removed Koalas-specific names, such as `databricks.koalas.__version__`, replaced by `pyspark.__version__`.<Ref name="k2p" /> The usage-logger environment variable `KOALAS_USAGE_LOGGER` is still read for compatibility, after `PYSPARK_PANDAS_USAGE_LOGGER`.<Ref url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pandas/__init__.py" title="python/pyspark/pandas/__init__.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+## See also
+
+- [Apache Spark](/wiki/Apache_Spark)
+- [pyspark-client](/wiki/Pyspark-client)
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration)
+- [Shuffle](/wiki/Shuffle)
+- [Partition](/wiki/Partition)
+
+## References
+
+<References />

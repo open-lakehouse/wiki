@@ -1,0 +1,107 @@
+---
+title: foreachBatch
+description: In Apache Spark Structured Streaming, foreachBatch is a sink that calls a user function once for every micro-batch, passing the batch's output as an ordinary DataFrame together with a unique batch id, so that any batch API can be used to write it.
+categories: [Concepts, Glossary terms, Apache Spark, Pipelines and orchestration]
+verified:
+  date: "2026-11-23"
+  against: the Spark 4.3.0 Structured Streaming programming guide (Using Foreach and ForeachBatch) and Real-time Mode guide, `python/pyspark/sql/streaming/readwriter.py` at tag v4.3.0 of apache/spark, SPARK-24565, the Delta Lake table streaming and merge documentation, and the Databricks foreachBatch page
+infobox:
+  type: concept
+  name: foreachBatch
+  also_known_as: "`DataStreamWriter.foreachBatch`"
+  field: "[Stream processing](/wiki/Stream_processing)"
+  introduced: Apache Spark 2.4.0
+  key_parts: User function called once per micro-batch with the batch DataFrame and the batch id
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark) (Scala, Java, Python; Spark Connect since 3.5.0)"
+  related: "[Output mode](/wiki/Output_mode), [Exactly-once semantics](/wiki/Exactly-once_semantics), [Delta Lake](/wiki/Delta_Lake), [Streaming checkpoint](/wiki/Streaming_checkpoint)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming), **foreachBatch** is a sink that calls a user function once for every micro-batch, passing the batch's output as an ordinary DataFrame together with a unique batch id, so that any batch API can be used to write it. It is the standard way to write a stream to a system that has a batch writer but no streaming sink, to write one batch to several places, and to apply row-level upserts, such as a [Delta Lake](/wiki/Delta_Lake) `MERGE`, from a streaming query. foreachBatch was added in Spark 2.4.0 and is available in Scala, Java and Python.<Ref name="ss-fb" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#foreachbatch" title="Structured Streaming: ForeachBatch (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref name="jira" url="https://issues.apache.org/jira/browse/SPARK-24565" title="SPARK-24565: Add API for in Structured Streaming for exposing output rows of each microbatch as a DataFrame" publisher="Apache Software Foundation JIRA" accessDate="2026-11-23" />
+
+## How does foreachBatch work?
+
+The function takes two arguments: a DataFrame with the micro-batch's output, and the batch id.<Ref name="ss-fb" /> Inside it, the DataFrame is a batch DataFrame, so every batch operation and writer works, including operations that streaming DataFrames do not support.<Ref name="ss-fb" />
+
+```python
+def write_batch(batch_df, batch_id):
+    batch_df.write.format("jdbc").options(**jdbc_options).mode("append").save()
+
+(stream_df.writeStream
+    .foreachBatch(write_batch)
+    .option("checkpointLocation", "/checkpoints/to_jdbc")
+    .start())
+```
+
+foreachBatch works only in micro-batch execution. It does not work with the continuous trigger, where `foreach` is the alternative, and it is not supported in Real-time Mode, which processes records one at a time.<Ref name="ss-fb" /><Ref name="rtm" url="https://spark.apache.org/docs/4.3.0/streaming/real-time-mode.html" title="Real-time Mode (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> The `foreach` sink, also available since Spark 2.4 in Python, calls user code per row through `open`, `process` and `close` methods.<Ref name="ss-fb" />
+
+foreachBatch has supported Spark Connect since Spark 3.5.0. In Spark Connect mode it behaves differently: the function does not have access to variables defined outside it.<Ref name="rw" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/streaming/readwriter.py" title="python/pyspark/sql/streaming/readwriter.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+## Is foreachBatch exactly-once?
+
+By default, foreachBatch gives only at-least-once write guarantees. If a query fails after the function has written a batch but before the batch is recorded in the commit log, the batch runs again after restart. The batch id makes exactly-once possible: the function can use it to detect and skip a batch that was already written.<Ref name="ss-fb" /> For the same batch id, the output DataFrame is guaranteed to be the same, provided every operation in the query is deterministic.<Ref name="rw" /> See [Exactly-once semantics](/wiki/Exactly-once_semantics) and [Streaming checkpoint](/wiki/Streaming_checkpoint).
+
+### Idempotent writes to Delta Lake
+
+Delta Lake supports this directly. The writer options `txnAppId` (any unique string, such as the query id) and `txnVersion` (a monotonically increasing number, such as the batch id) identify a write, and Delta ignores a write whose combination it has already committed.<Ref name="delta-stream" url="https://docs.delta.io/latest/delta-streaming.html" title="Table streaming reads and writes" publisher="Delta Lake (Linux Foundation)" accessDate="2026-11-23" />
+
+```python
+app_id = "orders_to_two_tables"
+
+def write_twice(batch_df, batch_id):
+    batch_df.persist()
+    (batch_df.write.format("delta").mode("append")
+        .option("txnAppId", app_id).option("txnVersion", batch_id)
+        .saveAsTable("main.sales.orders"))
+    (batch_df.filter("amount > 1000").write.format("delta").mode("append")
+        .option("txnAppId", app_id).option("txnVersion", batch_id)
+        .saveAsTable("main.sales.large_orders"))
+    batch_df.unpersist()
+```
+
+If the checkpoint is deleted and the query restarts with a new one, batch ids start again from 0, so the query must use a different `txnAppId`; otherwise Delta ignores its writes as duplicates.<Ref name="delta-stream" />
+
+## How are upserts written from a stream?
+
+Streaming sinks for table formats append rows or replace the table; the Delta Lake and [Apache Iceberg](/wiki/Apache_Iceberg) Spark sinks support append and complete [output modes](/wiki/Output_mode).<Ref name="delta-stream" /><Ref name="iceberg" url="https://iceberg.apache.org/docs/latest/spark-structured-streaming/" title="Spark Structured Streaming (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> To update existing rows, the query runs a `MERGE` inside foreachBatch. The Delta Lake documentation uses this pattern to write streaming aggregates in update mode, which it describes as much more efficient than complete mode, to apply a stream of change data, and to deduplicate with an insert-only merge.<Ref name="delta-merge" url="https://docs.delta.io/latest/delta-update.html#upsert-from-streaming-queries-using-foreachbatch" title="Table deletes, updates, and merges: Upsert from streaming queries using foreachBatch" publisher="Delta Lake (Linux Foundation)" accessDate="2026-11-23" />
+
+```python
+from delta.tables import DeltaTable
+
+target = DeltaTable.forName(spark, "main.sales.customer_totals")
+
+def upsert(batch_df, batch_id):
+    (target.alias("t")
+        .merge(batch_df.alias("s"), "s.customer_id = t.customer_id")
+        .whenMatchedUpdateAll()
+        .whenNotMatchedInsertAll()
+        .execute())
+
+(totals_stream.writeStream
+    .foreachBatch(upsert)
+    .outputMode("update")
+    .option("checkpointLocation", "/checkpoints/customer_totals")
+    .start())
+```
+
+The Delta documentation warns that the merge must be idempotent, because a restart can apply the same batch more than once. Because merge reads its input more than once, the reported input rate can be a multiple of the real one, and caching the batch before the merge avoids the extra reads.<Ref name="delta-merge" /> Databricks states that foreachBatch is required for Delta Lake merge operations in Structured Streaming.<Ref name="db-fb" url="https://docs.databricks.com/aws/en/structured-streaming/foreach" title="Use foreachBatch to write to arbitrary data sinks" publisher="Databricks" accessDate="2026-11-23" />
+
+## Common pitfalls
+
+- **Recomputation.** Each action on the batch DataFrame can recompute the batch, including re-reading the source. Writing to several places should be wrapped in `persist()` and `unpersist()`.<Ref name="ss-fb" />
+- **State reloads.** In a stateful query, several actions on the same batch DataFrame, such as `count()` then `collect()`, evaluate the query several times and reload state each time; the Spark guide recommends persisting the DataFrame inside the function.<Ref name="ss-fb" />
+- **Empty batches.** The function can receive an empty DataFrame, and code that assumes rows can fail. Databricks gives examples where a Delta source produces an empty micro-batch, such as an `OPTIMIZE` with no files to process.<Ref name="db-fb" />
+- **End-to-end semantics.** Operations applied inside foreachBatch are outside Spark's incremental planning, so the user has to reason about their correctness across batches and retries.<Ref name="ss-fb" />
+
+## See also
+
+- [Output mode](/wiki/Output_mode)
+- [Exactly-once semantics](/wiki/Exactly-once_semantics)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Streaming deduplication](/wiki/Streaming_deduplication)
+- [Structured Streaming](/wiki/Structured_Streaming)
+
+## References
+
+<References />

@@ -1,0 +1,67 @@
+---
+title: Spill (memory)
+description: Spill is the act of a query engine writing intermediate data from memory to local disk while an operation runs, because the data for a sort, aggregation, join or shuffle does not fit in the memory the operation is allowed to use.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-11-23"
+  against: the v4.3.0 tag of apache/spark (docs/web-ui.md, docs/monitoring.md, docs/tuning.md, docs/configuration.md, docs/rdd-programming-guide.md), the Trino 484 docs (Spill to disk, Spilling properties) and the Apache Flink 2.3 docs (TaskManager memory, memory tuning, configuration)
+infobox:
+  type: concept
+  name: Spill
+  also_known_as: Spill to disk, memory spill
+  field: Distributed data processing
+  key_parts: Execution memory, spill files on local disk, spill metrics
+  implementations: "[Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [Apache Flink](/wiki/Apache_Flink)"
+  related: "[Spark memory management](/wiki/Spark_memory_management), [Shuffle](/wiki/Shuffle), [Data skew](/wiki/Data_skew), [Executor](/wiki/Executor)"
+navbox: true
+---
+
+**Spill** is the act of a query engine writing intermediate data from memory to local disk while an operation runs, because the data for a sort, aggregation, join or shuffle does not fit in the memory the operation is allowed to use. In [Apache Spark](/wiki/Apache_Spark), a task spills when its share of execution memory is full; the task keeps running, reads the spilled data back later, and finishes slower instead of failing.<Ref name="rddguide" url="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html#shuffle-operations" title="RDD Programming Guide: Shuffle operations (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref name="tuning" url="https://spark.apache.org/docs/4.3.0/tuning.html" title="Tuning Spark (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> [Trino](/wiki/Trino) and [Apache Flink](/wiki/Apache_Flink) spill too, under different rules.
+
+## What is spill in Apache Spark?
+
+Spark divides each executor's unified memory region into execution memory, used for shuffles, joins, sorts and aggregations, and storage memory, used for cached data.<Ref name="tuning" /> Shuffle operations build in-memory structures to organize records; when these do not fit, Spark spills them to disk, which adds disk I/O and garbage collection.<Ref name="rddguide" /> Spill files go to the scratch directories in `spark.local.dir` (default `/tmp`), and data spilled during shuffles is compressed by default (`spark.shuffle.spill.compress`).<Ref name="config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+Spill is not the same as shuffle files. Shuffle files are the normal output of the map side of a [shuffle](/wiki/Shuffle), written by every shuffle; spill files are temporary overflow inside one task. A shuffle with no spill still writes shuffle files.<Ref name="rddguide" />
+
+## Spill metrics in the Spark UI
+
+The Spark UI reports spill in two places.
+
+- **Stage page.** The task summary and the per-executor table show **Shuffle spill (memory)**, the size of the spilled data in its deserialized form in memory, and **Shuffle spill (disk)**, the size of its serialized form on disk.<Ref name="webui" url="https://spark.apache.org/docs/4.3.0/web-ui.html" title="Web UI (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> The memory figure is usually the larger of the two, because the serialized and compressed form on disk is smaller.
+- **SQL tab.** Operators such as `Sort` and `HashAggregate` show a `spill size` metric (bytes spilled to disk by that operator) next to `peak memory`.<Ref name="webui" />
+
+The same numbers are in the task metrics of the REST API and event log as `memoryBytesSpilled` and `diskBytesSpilled`.<Ref name="monitoring" url="https://spark.apache.org/docs/4.3.0/monitoring.html" title="Monitoring and Instrumentation (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+## What causes spill?
+
+- **Too few shuffle partitions.** Each task gets a larger slice of data. `spark.sql.shuffle.partitions` defaults to 200; with [Adaptive Query Execution](/wiki/Adaptive_Query_Execution) on, Spark starts from that number and coalesces small partitions.<Ref name="perf" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+- **[Data skew](/wiki/Data_skew).** One task gets most of the data, so only that task spills.
+- **Little execution memory per task.** All running tasks on an executor share its execution memory, so more cores per executor means less memory per task. The region size is set by `spark.executor.memory` and `spark.memory.fraction` (default 0.6).<Ref name="tuning" /><Ref name="config" />
+- **Large cached datasets.** Cached blocks occupy storage memory. Execution can evict them, but only down to `spark.memory.storageFraction` (default 0.5) of the region.<Ref name="tuning" />
+
+Common fixes follow from the causes: more shuffle partitions, fixing skew, more memory per executor or fewer cores per executor, and caching less. A small amount of spill is normal; it matters when spill dominates a stage's run time.
+
+## Spill compared across engines
+
+|  | Apache Spark | Trino | Apache Flink |
+|---|---|---|---|
+| **Default behaviour** | Always on; tasks spill execution data when memory runs out<Ref name="rddguide" /> | Off (`spill-enabled` defaults to false); without it, queries over the memory limits are killed<Ref name="trinospillprops" url="https://trino.io/docs/current/admin/properties-spilling.html" title="Spilling properties (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-11-23" /><Ref name="trinospill" url="https://trino.io/docs/current/admin/spill.html" title="Spill to disk (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-11-23" /> | For batch jobs, Flink spills to disk when managed memory is not enough<Ref name="flinktuning" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/deployment/memory/mem_tuning/" title="Memory tuning guide (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> |
+| **Memory that spills** | Execution memory in the executor's unified region (heap, or off-heap if enabled)<Ref name="tuning" /> | Revocable memory, which does not count toward query limits and which the memory manager can take back<Ref name="trinospill" /> | Managed memory, native (off-heap) memory used for sorting, hash tables and cached intermediate results; by default 0.4 of total Flink memory (`taskmanager.memory.managed.fraction`)<Ref name="flinkmem" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/deployment/memory/mem_setup_tm/" title="Set up TaskManager Memory (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref name="flinkconfig" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/deployment/config/" title="Configuration (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> |
+| **Where spill goes** | `spark.local.dir`<Ref name="config" /> | `spiller-spill-path`, which must be set when spilling is on; a comma-separated list spreads spill over several disks<Ref name="trinospillprops" /> | `io.tmp.dirs` (default: the JVM temporary directory), which also holds RocksDB files and cached jars<Ref name="flinkconfig" /> |
+| **Operations that spill** | Shuffle, sort, aggregation and join structures<Ref name="rddguide" /><Ref name="webui" /> | Joins, aggregations, `ORDER BY` and window functions<Ref name="trinospill" /> | Batch algorithms such as external sorts and hash joins<Ref name="flinkconfig" /> |
+| **Status** | Core part of execution | The Trino docs call spill to disk legacy functionality and point to fault-tolerant execution with the task retry policy instead<Ref name="trinospill" /> | Core part of batch execution |
+
+In Trino, spill is enabled per cluster and is limited by `max-spill-per-node` (all queries on a node) and `query-max-spill-per-node` (one query on a node), both 100GB by default.<Ref name="trinospillprops" /> The Trino docs warn that a query forced to spill may run orders of magnitude longer than one that runs in memory, and that spill does not guarantee that every memory-intensive query will succeed.<Ref name="trinospill" />
+
+## See also
+
+- [Spark memory management](/wiki/Spark_memory_management)
+- [Shuffle](/wiki/Shuffle)
+- [Data skew](/wiki/Data_skew)
+- [Executor](/wiki/Executor)
+- [Garbage collection in Spark](/wiki/Garbage_collection_in_Spark)
+
+## References
+
+<References />
