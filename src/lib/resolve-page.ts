@@ -2,7 +2,6 @@
 // page index (./pages) stays out of the client bundle; the browser gets only
 // the plain data each page returns.
 import type { ArticleData } from "../components/wiki/ArticleLayout";
-import type { HomeData } from "../components/wiki/WikiHome";
 import { loadPageModule, type Heading } from "./page-modules";
 import {
   backlinks,
@@ -23,7 +22,7 @@ import { HOME_KEY, displayTitle, parseTitle, shortTitle } from "./titles";
 export type SpecialName = "AllPages" | "Categories" | "RecentChanges" | "WhatLinksHere" | "WantedPages" | "Search";
 
 export type PageData =
-  | { kind: "home"; key: string; title: string; description: string; file: string; home: HomeData }
+  | { kind: "home"; key: string; title: string; description: string; file: string; updated?: string | undefined }
   | { kind: "article"; article: ArticleData }
   | {
       kind: "category";
@@ -31,6 +30,9 @@ export type PageData =
       title: string;
       description: string;
       file?: string | undefined;
+      updated?: string | undefined;
+      /** The categories the category page itself is in. */
+      categories: string[];
       pages: PageSummary[];
       subcategories: PageSummary[];
       headings: Heading[];
@@ -69,7 +71,6 @@ async function article(page: Page): Promise<ArticleData> {
     file: page.file,
     updated: page.updated,
     headings,
-    backlinks: backlinks(page.key).map(summarize),
     missing,
   };
 }
@@ -77,7 +78,7 @@ async function article(page: Page): Promise<ArticleData> {
 const SPECIAL: Record<SpecialName, { title: string; description: string }> = {
   AllPages: { title: "All pages", description: "Every article and project page, A to Z." },
   Categories: { title: "Categories", description: "Every category, with the number of pages in it." },
-  RecentChanges: { title: "Recently updated", description: "The pages changed most recently, newest first." },
+  RecentChanges: { title: "Recent changes", description: "The pages changed most recently, newest first." },
   WhatLinksHere: { title: "What links here", description: "" },
   WantedPages: {
     title: "Wanted pages",
@@ -103,7 +104,7 @@ function special(name: string, key: string): PageData {
       return {
         ...common,
         target,
-        title: `What links to ${displayTitle(target)}`,
+        title: `Pages that link to “${displayTitle(target)}”`,
         description: `The pages that link to ${displayTitle(target)}.`,
         pages: backlinks(target).map(summarize),
       };
@@ -129,18 +130,13 @@ export async function resolvePage(key: string): Promise<PageData> {
   const page = getPage(key);
 
   if (key === HOME_KEY && page) {
-    const categories = categoryCounts();
     return {
       kind: "home",
       key,
       title: "Open Lakehouse Wiki",
       description: page.description,
       file: page.file,
-      home: {
-        pageCount: contentPages().length,
-        categories,
-        recent: recentlyUpdated(6).map(summarize),
-      },
+      updated: page.updated,
     };
   }
 
@@ -156,6 +152,8 @@ export async function resolvePage(key: string): Promise<PageData> {
       title: shortTitle(key),
       description: page?.description || `Pages in the ${shortTitle(key)} category.`,
       file: page?.file,
+      updated: page?.updated,
+      categories: page?.categories ?? [],
       pages: pages.map(summarize),
       subcategories: subcategories.map(summarize),
       headings,

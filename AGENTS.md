@@ -56,8 +56,10 @@ bun run convert:wiki && bun run check:content
 
 ## Conventions
 
-- **Design:** openlakehouse.io's brand tokens (Green primary, Blue accent,
-  Yellow highlight, Navy ink) and its blog-redesign layouts, in
+- **Design:** MediaWiki's Vector 2022 skin, as the wiki looked on MediaWiki
+  with its `content/MediaWiki/Common.css.wiki`: Vector's layout, grays and
+  typography, with openlakehouse.io's brand tokens (Green primary, Blue
+  accent, Yellow highlight, Navy ink) for links, boxes and the Main Page, in
   `src/styles/app.css`. Use the tokens, never hex.
 - **URLs:** exactly MediaWiki's (`/wiki/Apache_Spark`,
   `/wiki/Category:Table_formats`, `/wiki/Open_Lakehouse_Wiki:Glossary`), with

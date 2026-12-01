@@ -1,126 +1,134 @@
-// Category pages and the special pages (all pages, categories, what links
-// here, recent changes, search): the blog index's header over a list.
+// The lists on category pages and special pages, in MediaWiki's forms: a
+// category's members in columns under their first letter, "Categories" with
+// member counts, recent changes by day, wanted pages, and what links here.
 import { Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
 
+import { formatDate, formatTime } from "../../lib/dates";
 import type { CategoryCount, PageSummary } from "../../lib/pages";
-import { PageCard } from "./PageCard";
+import { historyUrl } from "../../lib/site";
+import { contentFile, displayTitle } from "../../lib/titles";
 
-export function ListHeader({
-  eyebrow,
-  title,
-  description,
-  children,
-}: {
-  eyebrow: string;
-  title: string;
-  description?: string | undefined;
-  children?: ReactNode;
-}) {
-  return (
-    <header className="relative isolate mb-10 overflow-hidden">
-      <div className="flex max-w-3xl flex-col gap-5">
-        <p className="flex items-center gap-3 font-mono text-xs uppercase tracking-[0.08em] text-muted-foreground">
-          <Link to="/wiki/$" params={{ _splat: "Main_Page" }} className="text-primary hover:underline">
-            Wiki
-          </Link>
-          <span aria-hidden="true" className="h-px w-8 bg-border" />
-          <span>{eyebrow}</span>
-        </p>
-        <h1 className="text-balance text-[clamp(2.25rem,4.5vw,3.5rem)] font-semibold leading-[1.05] tracking-[-0.035em]">
-          {title}
-        </h1>
-        {description && <p className="text-lg leading-relaxed text-muted-foreground">{description}</p>}
-        {children}
-      </div>
-    </header>
-  );
-}
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-export function ListShell({ children }: { children: ReactNode }) {
-  return (
-    <section className="relative isolate pb-24 pt-14 md:pt-20">
-      <div aria-hidden="true" className="bg-aurora pointer-events-none absolute inset-x-0 top-0 -z-10 h-[28rem]" />
-      <div className="container">{children}</div>
-    </section>
-  );
-}
+const initial = (page: PageSummary) => {
+  const first = (page.sort ?? page.title).charAt(0).toUpperCase();
+  return /[A-Z]/.test(first) ? first : "#";
+};
 
-export function PageRows({ pages, heading, empty }: { pages: PageSummary[]; heading?: string; empty?: string }) {
+/** Pages in columns under their first letter, as on MediaWiki's category pages. */
+export function TitleColumns({ pages }: { pages: PageSummary[] }) {
+  const groups = new Map<string, PageSummary[]>();
+  for (const page of pages) groups.set(initial(page), [...(groups.get(initial(page)) ?? []), page]);
   return (
-    <section aria-label={heading}>
-      {heading && (
-        <div className="mb-2 flex items-baseline justify-between gap-4">
-          <h2 className="text-2xl font-semibold tracking-tight">{heading}</h2>
-          <p className="font-mono text-[0.8125rem] text-muted-foreground">
-            {pages.length} {pages.length === 1 ? "page" : "pages"}
-          </p>
+    <div className="mw-category">
+      {[...groups].map(([letter, items]) => (
+        <div key={letter} className="mw-category-group">
+          <h3>{letter}</h3>
+          <ul>
+            {items.map((p) => (
+              <li key={p.key}>
+                <Link to="/wiki/$" params={{ _splat: p.key }}>
+                  {p.title.replace(/^Category:/, "")}
+                </Link>
+              </li>
+            ))}
+          </ul>
         </div>
-      )}
-      {pages.length === 0 && empty && <p className="py-12 text-center text-muted-foreground">{empty}</p>}
-      <div>
-        {pages.map((p) => (
-          <PageCard key={p.key} page={p} variant="row" />
-        ))}
-      </div>
-    </section>
-  );
-}
-
-export function CategoryGrid({ categories }: { categories: CategoryCount[] }) {
-  return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {categories.map((c) => (
-        <Link
-          key={c.key}
-          to="/wiki/$"
-          params={{ _splat: c.key }}
-          className="group flex h-full flex-col gap-2 rounded-2xl border border-border bg-card p-5 transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-card"
-        >
-          <span className="flex items-baseline justify-between gap-3">
-            <span className="font-semibold tracking-tight text-foreground group-hover:text-primary">{c.name}</span>
-            <span className="font-mono text-xs text-muted-foreground">{c.count}</span>
-          </span>
-          {c.description && <span className="line-clamp-2 text-sm leading-relaxed text-muted-foreground">{c.description}</span>}
-        </Link>
       ))}
     </div>
   );
 }
 
-/** Pages grouped by first letter, for Special:AllPages. */
-export function AlphabeticalIndex({ pages }: { pages: PageSummary[] }) {
-  const groups = new Map<string, PageSummary[]>();
+/** A category page's subcategories and pages. */
+export function CategoryMembers({
+  name,
+  pages,
+  subcategories,
+}: {
+  name: string;
+  pages: PageSummary[];
+  subcategories: PageSummary[];
+}) {
+  return (
+    <>
+      {subcategories.length > 0 && (
+        <div className="mw-category-section">
+          <h2>Subcategories</h2>
+          <p>
+            This category has the following {plural(subcategories.length, "subcategory", "subcategories")}, out of{" "}
+            {subcategories.length} total.
+          </p>
+          <TitleColumns pages={subcategories} />
+        </div>
+      )}
+      <div className="mw-category-section">
+        <h2>Pages in category “{name}”</h2>
+        {pages.length > 0 ? (
+          <>
+            <p>
+              The following {plural(pages.length, "page is", "pages are")} in this category, out of {pages.length} total.
+            </p>
+            <TitleColumns pages={pages} />
+          </>
+        ) : (
+          <p>This category currently contains no pages.</p>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** Special:Categories. */
+export function CategoryList({ categories }: { categories: CategoryCount[] }) {
+  const sorted = [...categories].sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }));
+  return (
+    <ul>
+      {sorted.map((c) => (
+        <li key={c.key}>
+          <Link to="/wiki/$" params={{ _splat: c.key }}>
+            {c.name}
+          </Link>{" "}
+          ({plural(c.count, "member", "members")})
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Special:RecentChanges: the pages changed most recently, by day, each with its history on GitHub. */
+export function RecentChanges({ pages }: { pages: PageSummary[] }) {
+  const days = new Map<string, PageSummary[]>();
   for (const page of pages) {
-    const letter = /[a-z]/i.test(page.title[0] ?? "") ? page.title[0]!.toUpperCase() : "#";
-    groups.set(letter, [...(groups.get(letter) ?? []), page]);
+    if (!page.updated) continue;
+    const day = formatDate(page.updated);
+    days.set(day, [...(days.get(day) ?? []), page]);
   }
   return (
-    <div className="flex flex-col gap-10">
-      <nav aria-label="Letters" className="flex flex-wrap gap-1.5">
-        {[...groups.keys()].map((letter) => (
-          <a
-            key={letter}
-            href={`#letter-${letter}`}
-            className="inline-flex h-8 min-w-8 items-center justify-center rounded-md border border-border px-2 font-mono text-sm hover:border-primary/40 hover:bg-muted"
-          >
-            {letter}
-          </a>
-        ))}
-      </nav>
-      {[...groups].map(([letter, items]) => (
-        <section key={letter} id={`letter-${letter}`} className="scroll-mt-24">
-          <h2 className="mb-3 border-b border-border pb-2 font-mono text-sm uppercase tracking-[0.08em] text-muted-foreground">
-            {letter}
-          </h2>
-          <ul className="grid gap-x-8 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
-            {items.map((p) => (
-              <li key={p.key}>
-                <Link to="/wiki/$" params={{ _splat: p.key }} className="text-[0.9375rem] font-medium text-foreground hover:text-primary hover:underline">
-                  {p.title}
-                </Link>
-              </li>
-            ))}
+    <div className="mw-changeslist">
+      {[...days].map(([day, items]) => (
+        <section key={day}>
+          <h4>{day}</h4>
+          <ul>
+            {items.map((p) => {
+              const file = contentFile(p.key);
+              const time = p.updated && formatTime(p.updated);
+              return (
+                <li key={p.key}>
+                  {file && (
+                    <>
+                      (<a href={historyUrl(`src/content/${file}`)}>hist</a>) . .{" "}
+                    </>
+                  )}
+                  <Link to="/wiki/$" params={{ _splat: p.key }}>
+                    {p.title}
+                  </Link>
+                  {time && `; ${time}`}
+                  {p.categories.length > 0 && (
+                    <span className="mw-changeslist-comment"> . . ({p.categories.join(", ")})</span>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </section>
       ))}
@@ -128,25 +136,47 @@ export function AlphabeticalIndex({ pages }: { pages: PageSummary[] }) {
   );
 }
 
-/** Special:WantedPages: titles linked to but not written, with how many pages ask for each. */
-export function WantedList({ wanted }: { wanted: Array<{ key: string; title: string; linkedFrom: number }> }) {
-  if (wanted.length === 0) return <p className="py-12 text-center text-muted-foreground">Every linked page exists.</p>;
+/** Special:WhatLinksHere/<title>. */
+export function WhatLinksHere({ target, pages }: { target: string; pages: PageSummary[] }) {
+  const link = (
+    <Link to="/wiki/$" params={{ _splat: target }}>
+      {displayTitle(target)}
+    </Link>
+  );
+  if (pages.length === 0) return <p>No pages link to {link}.</p>;
   return (
-    <ul className="divide-y divide-border border-y border-border">
+    <>
+      <p>The following pages link to {link}:</p>
+      <ul>
+        {pages.map((p) => (
+          <li key={p.key}>
+            <Link to="/wiki/$" params={{ _splat: p.key }}>
+              {p.title}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+/** Special:WantedPages: titles linked to but not written, most wanted first. */
+export function WantedList({ wanted }: { wanted: Array<{ key: string; title: string; linkedFrom: number }> }) {
+  if (wanted.length === 0) return <p>Every linked page exists.</p>;
+  return (
+    <ol className="special">
       {wanted.map((w) => (
-        <li key={w.key} className="flex flex-wrap items-baseline justify-between gap-3 py-3.5">
-          <Link to="/wiki/$" params={{ _splat: w.key }} className="font-semibold text-destructive hover:underline">
+        <li key={w.key}>
+          <Link to="/wiki/$" params={{ _splat: w.key }} className="new">
             {w.title}
+          </Link>{" "}
+          (
+          <Link to="/wiki/$" params={{ _splat: `Special:WhatLinksHere/${w.key}` }}>
+            {plural(w.linkedFrom, "link", "links")}
           </Link>
-          <Link
-            to="/wiki/$"
-            params={{ _splat: `Special:WhatLinksHere/${w.key}` }}
-            className="font-mono text-[0.8125rem] text-muted-foreground hover:text-foreground"
-          >
-            {w.linkedFrom} {w.linkedFrom === 1 ? "page links" : "pages link"} here
-          </Link>
+          )
         </li>
       ))}
-    </ul>
+    </ol>
   );
 }

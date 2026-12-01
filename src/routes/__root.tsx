@@ -1,12 +1,11 @@
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
+import { Analytics } from "@vercel/analytics/react";
 import type { ReactNode } from "react";
 
-import { SearchProvider } from "../components/search/SearchDialog";
-import { SiteFooter } from "../components/SiteFooter";
 import { SiteHeader } from "../components/SiteHeader";
 import { NotFoundView } from "../components/wiki/NotFoundView";
+import { appearanceScript, useSystemTheme } from "../lib/appearance";
 import { pageHead } from "../lib/seo";
-import { themeScript } from "../lib/theme";
 import appCss from "../styles/app.css?url";
 
 export const Route = createRootRoute({
@@ -30,15 +29,20 @@ export const Route = createRootRoute({
 
 function RootDocument({ children }: { children: ReactNode }) {
   return (
-    // themeScript sets the theme class before paint, so React must not treat
-    // the difference from the prerendered HTML as a hydration error.
+    // appearanceScript sets the reader's text size, width, sidebars and theme
+    // on <html> before paint, so React must not treat the difference from the
+    // prerendered HTML as a hydration error.
     <html lang="en" suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <script dangerouslySetInnerHTML={{ __html: appearanceScript }} />
         <HeadContent />
       </head>
       <body>
         {children}
+        {/* Vercel Web Analytics. On openlakehouse.io/wiki the script and its
+            events go to the main site's /_vercel/insights, since that site
+            proxies only /wiki/* here. */}
+        <Analytics />
         <Scripts />
       </body>
     </html>
@@ -46,15 +50,14 @@ function RootDocument({ children }: { children: ReactNode }) {
 }
 
 function RootLayout() {
+  useSystemTheme();
   return (
-    <SearchProvider>
-      <div className="flex min-h-screen flex-col">
-        <SiteHeader />
-        <main className="flex-1">
-          <Outlet />
-        </main>
-        <SiteFooter />
-      </div>
-    </SearchProvider>
+    <div className="vector-page">
+      <a className="mw-jump-link" href="#content">
+        Jump to content
+      </a>
+      <SiteHeader />
+      <Outlet />
+    </div>
   );
 }

@@ -1,7 +1,9 @@
 // Links in page bodies. A link to another wiki page navigates in the app; a
-// link to a page that doesn't exist is marked, as MediaWiki's red links were;
-// other links are external and get rel="nofollow", as the wiki's did.
+// link to a page that doesn't exist gets MediaWiki's red-link class, "new";
+// other links are external and get rel="nofollow", as the wiki's did, and
+// the class "external" for their icon.
 import { Link } from "@tanstack/react-router";
+import clsx from "clsx";
 import { createContext, useContext, type AnchorHTMLAttributes } from "react";
 
 import { parseWikiPath } from "../../lib/titles";
@@ -20,7 +22,7 @@ export function WikiLink({ href = "", className, children, ...rest }: AnchorHTML
         to="/wiki/$"
         params={{ _splat: key }}
         hash={hash}
-        className={isMissing ? [className, "missing"].filter(Boolean).join(" ") : className}
+        className={clsx(className, isMissing && "new")}
         title={isMissing ? `${key.replace(/_/g, " ")} (page does not exist)` : rest.title}
       >
         {children}
@@ -35,7 +37,7 @@ export function WikiLink({ href = "", className, children, ...rest }: AnchorHTML
     );
   }
   return (
-    <a href={href} className={className} rel="nofollow noopener" {...rest}>
+    <a href={href} className={clsx("external", className)} rel="nofollow noopener" {...rest}>
       {children}
     </a>
   );

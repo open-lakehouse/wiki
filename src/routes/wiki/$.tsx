@@ -3,14 +3,22 @@ import { Suspense } from "react";
 
 import { mdxComponents } from "../../components/mdx";
 import { ArticleLayout } from "../../components/wiki/ArticleLayout";
-import { AlphabeticalIndex, CategoryGrid, ListHeader, ListShell, PageRows, WantedList } from "../../components/wiki/ListPage";
+import {
+  CategoryList,
+  CategoryMembers,
+  RecentChanges,
+  TitleColumns,
+  WantedList,
+  WhatLinksHere,
+} from "../../components/wiki/ListPage";
 import { NotFoundView } from "../../components/wiki/NotFoundView";
+import { PageLayout } from "../../components/wiki/PageLayout";
 import { SearchResults } from "../../components/wiki/SearchResults";
 import { WikiHome } from "../../components/wiki/WikiHome";
 import { usePageModule } from "../../lib/page-modules";
-import type { PageData } from "../../lib/resolve-page";
+import type { PageData, SpecialName } from "../../lib/resolve-page";
 import { pageHead } from "../../lib/seo";
-import { parseWikiPath, wikiHref } from "../../lib/titles";
+import { displayTitle, parseWikiPath, wikiHref } from "../../lib/titles";
 
 // Every wiki URL: /wiki/Apache_Spark, /wiki/Category:Table_formats,
 // /wiki/Open_Lakehouse_Wiki:Glossary, /wiki/Special:AllPages.
@@ -40,7 +48,7 @@ export const Route = createFileRoute("/wiki/$")({
       case "article":
         return pageHead({ path, title: loaderData.article.title, description: loaderData.article.description });
       case "category":
-        return pageHead({ path, title: `Category: ${loaderData.title}`, description: loaderData.description });
+        return pageHead({ path, title: displayTitle(loaderData.key), description: loaderData.description });
       case "special":
         return pageHead({ path, title: loaderData.title, description: loaderData.description, type: "website" });
       default:
@@ -49,6 +57,9 @@ export const Route = createFileRoute("/wiki/$")({
   },
   component: WikiPage,
 });
+
+/** Special pages that open with their description, as MediaWiki's lists do. */
+const WITH_INTRO: ReadonlySet<SpecialName> = new Set(["AllPages", "Categories", "RecentChanges", "WantedPages"]);
 
 function safeDecode(text: string): string {
   try {
@@ -70,7 +81,7 @@ function WikiPage() {
   switch (data.kind) {
     case "home":
       return (
-        <WikiHome data={data.home}>
+        <WikiHome file={data.file} updated={data.updated}>
           <Suspense>
             <Body file={data.file} />
           </Suspense>
@@ -88,43 +99,39 @@ function WikiPage() {
 
     case "category":
       return (
-        <ListShell>
-          <ListHeader eyebrow="Category" title={data.title} description={data.file ? undefined : data.description} />
-          {data.file && (
-            <div className="prose post-article mb-12">
+        <PageLayout
+          page={{
+            key: data.key,
+            ns: "category",
+            title: displayTitle(data.key),
+            file: data.file,
+            updated: data.updated,
+            categories: data.categories,
+            headings: data.headings,
+          }}
+        >
+          <div className="mw-parser-output">
+            {data.file && (
               <Suspense>
                 <Body file={data.file} />
               </Suspense>
-            </div>
-          )}
-          {data.subcategories.length > 0 && (
-            <div className="mb-12">
-              <h2 className="mb-4 text-2xl font-semibold tracking-tight">Subcategories</h2>
-              <CategoryGrid
-                categories={data.subcategories.map((c) => ({
-                  key: c.key,
-                  name: c.title.replace(/^Category:/, ""),
-                  count: 0,
-                  description: c.description,
-                }))}
-              />
-            </div>
-          )}
-          <PageRows pages={data.pages} heading={`Pages in ${data.title}`} empty="No pages in this category yet." />
-        </ListShell>
+            )}
+            <CategoryMembers name={data.title} pages={data.pages} subcategories={data.subcategories} />
+          </div>
+        </PageLayout>
       );
 
     case "special":
       return (
-        <ListShell>
-          <ListHeader eyebrow="Special page" title={data.title} description={data.description} />
-          {data.special === "AllPages" && <AlphabeticalIndex pages={data.pages} />}
-          {data.special === "Categories" && <CategoryGrid categories={data.categories} />}
-          {data.special === "RecentChanges" && <PageRows pages={data.pages} />}
-          {data.special === "WhatLinksHere" && <PageRows pages={data.pages} empty="No pages link here." />}
+        <PageLayout page={{ key: data.key, ns: "special", title: data.title }}>
+          {WITH_INTRO.has(data.special) && <p className="mw-special-intro">{data.description}</p>}
+          {data.special === "AllPages" && <TitleColumns pages={data.pages} />}
+          {data.special === "Categories" && <CategoryList categories={data.categories} />}
+          {data.special === "RecentChanges" && <RecentChanges pages={data.pages} />}
+          {data.special === "WhatLinksHere" && data.target && <WhatLinksHere target={data.target} pages={data.pages} />}
           {data.special === "WantedPages" && <WantedList wanted={data.wanted ?? []} />}
           {data.special === "Search" && <SearchResults query={search ?? ""} />}
-        </ListShell>
+        </PageLayout>
       );
 
     case "missing":
