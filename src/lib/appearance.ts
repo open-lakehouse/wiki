@@ -22,7 +22,7 @@ export type PreferenceValue<N extends PreferenceName> = (typeof PREFERENCES)[N][
 
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
-/** Runs before paint: <html data-text="large" data-toc="unpinned" … class="dark">. */
+/** Runs before paint: <html data-text="large" data-toc="unpinned" ... class="dark">. */
 export const appearanceScript = `(function(){var d=document.documentElement,p=${JSON.stringify(
   Object.entries(PREFERENCES).map(([name, pref]) => [name, pref.key, pref.values, pref.fallback]),
 )};try{for(var i=0;i<p.length;i++){var v=localStorage.getItem(p[i][1]);d.dataset[p[i][0]]=p[i][2].indexOf(v)<0?p[i][3]:v}}catch(e){}var t=d.dataset.theme||"auto";d.classList.toggle("dark",t==="dark"||(t==="auto"&&matchMedia("${DARK_QUERY}").matches))})();`;

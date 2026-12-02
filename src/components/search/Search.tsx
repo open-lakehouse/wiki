@@ -1,7 +1,7 @@
 // Search, as in Vector 2022's header: suggestions from page titles,
 // summaries and categories as you type, from /wiki/search-index.json (loaded
 // on first focus). Enter opens the page with that title, as MediaWiki's "Go"
-// did, or else the results page, Special:Search. ⌘K / Ctrl+K focuses it.
+// did, or else the results page, Special:Search. Cmd+K / Ctrl+K focuses it.
 // Without JavaScript the form still submits to Special:Search.
 import { useNavigate } from "@tanstack/react-router";
 import clsx from "clsx";
@@ -92,7 +92,7 @@ export function SearchBox({ expanded, onExpandedChange }: { expanded: boolean; o
   const q = query.trim();
   const results = useMemo(() => (index && q ? index.search(q, 10) : []), [index, q]);
   const open = menu && q.length > 0;
-  // The suggestions, then "Search for pages containing …".
+  // The suggestions, then "Search for pages containing ...".
   const fullTextIndex = results.length;
 
   const prefetch = () => {
@@ -115,12 +115,15 @@ export function SearchBox({ expanded, onExpandedChange }: { expanded: boolean; o
     void navigate({ to: "/wiki/$", params: { _splat: "Special:Search" }, search: text ? { search: text } : {} });
   };
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault();
     const chosen = open && active >= 0 ? results[active] : undefined;
     if (chosen) return goTo(chosen.key);
     if (open && active === fullTextIndex) return searchFor(q);
-    const exact = index?.exact(q);
+    // Enter can come before the index has loaded, so wait for it (loadIndex
+    // is memoized): a title still opens its page, as MediaWiki's "Go" did.
+    const loaded = q ? await loadIndex().catch(() => undefined) : undefined;
+    const exact = loaded?.exact(q);
     return exact ? goTo(exact.key) : searchFor(q);
   };
 

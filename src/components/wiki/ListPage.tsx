@@ -5,7 +5,7 @@ import { Link } from "@tanstack/react-router";
 
 import { formatDate, formatTime } from "../../lib/dates";
 import type { CategoryCount, PageSummary } from "../../lib/pages";
-import { historyUrl } from "../../lib/site";
+import { historyUrl, sourceFile } from "../../lib/site";
 import { contentFile, displayTitle } from "../../lib/titles";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -116,7 +116,7 @@ export function RecentChanges({ pages }: { pages: PageSummary[] }) {
                 <li key={p.key}>
                   {file && (
                     <>
-                      (<a href={historyUrl(`src/content/${file}`)}>hist</a>) . .{" "}
+                      (<a href={historyUrl(sourceFile(file))}>hist</a>) . .{" "}
                     </>
                   )}
                   <Link to="/wiki/$" params={{ _splat: p.key }}>

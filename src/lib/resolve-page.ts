@@ -17,6 +17,7 @@ import {
   type Page,
   type PageSummary,
 } from "./pages";
+import { SITE_NAME } from "./site";
 import { HOME_KEY, displayTitle, parseTitle, shortTitle } from "./titles";
 
 export type SpecialName = "AllPages" | "Categories" | "RecentChanges" | "WhatLinksHere" | "WantedPages" | "Search";
@@ -133,7 +134,7 @@ export async function resolvePage(key: string): Promise<PageData> {
     return {
       kind: "home",
       key,
-      title: "Open Lakehouse Wiki",
+      title: SITE_NAME,
       description: page.description,
       file: page.file,
       updated: page.updated,

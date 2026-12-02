@@ -8,6 +8,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
+import { WIKITEXT_DIR } from "./titles.ts";
+
 let cache: Map<string, string> | undefined;
 
 function readDates(root: string): Map<string, string> {
@@ -45,14 +47,8 @@ function readDates(root: string): Map<string, string> {
   return dates;
 }
 
-const LEGACY_DIR: Record<string, string> = {
-  wiki: "content/Main",
-  category: "content/Category",
-  project: "content/Open_Lakehouse_Wiki",
-};
-
 /** ISO date of the last change to src/content/<dir>/<name>.mdx, if any. */
 export function lastModified(root: string, dir: string, name: string): string | undefined {
   cache ??= readDates(root);
-  return cache.get(`src/content/${dir}/${name}.mdx`) ?? cache.get(`${LEGACY_DIR[dir]}/${name}.wiki`);
+  return cache.get(`src/content/${dir}/${name}.mdx`) ?? cache.get(`${WIKITEXT_DIR[dir]}/${name}.wiki`);
 }

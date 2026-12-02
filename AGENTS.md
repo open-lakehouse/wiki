@@ -40,8 +40,10 @@ MediaWiki to an MDX site:
 
 **Until the switch-over, `content/**/*.wiki` is the source and the MDX is
 generated from it.** Edit the `.wiki` file and rerun `bun run convert:wiki`;
-edits to the MDX are overwritten. After the switch-over the `.wiki` files go and
-the MDX becomes the source.
+edits to the MDX are overwritten. For the same reason, the site's Edit on
+GitHub, View history and Create on GitHub links open the `.wiki` file
+(`sourceFile` in `src/lib/site.ts`). After the switch-over the `.wiki` files go,
+the MDX becomes the source, and `sourceFile` returns the MDX file.
 
 ## Commands
 

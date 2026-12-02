@@ -16,6 +16,7 @@ import {
   discussionUrl,
   editUrl,
   historyUrl,
+  sourceFile,
   sourceUrl,
 } from "../../lib/site";
 import { HOME_KEY, parseTitle, wikiHref, type Namespace } from "../../lib/titles";
@@ -61,10 +62,11 @@ function views(page: PageChrome): View[] {
   const create = page.missing ? createUrl(page.key) : undefined;
   const list: View[] = [{ label: "Read" }];
   if (page.file) {
-    list.push({ label: "Edit on GitHub", href: editUrl(page.file), title: "Edit this page's MDX file on GitHub" });
-    list.push({ label: "View history", href: historyUrl(page.file), title: "Past changes to this page, on GitHub" });
+    const source = sourceFile(page.file);
+    list.push({ label: "Edit on GitHub", href: editUrl(source), title: "Edit this page's source file on GitHub" });
+    list.push({ label: "View history", href: historyUrl(source), title: "Past changes to this page, on GitHub" });
   } else if (create) {
-    list.push({ label: "Create on GitHub", href: create, title: "Write this page as an MDX file on GitHub" });
+    list.push({ label: "Create on GitHub", href: create, title: "Create this page on GitHub" });
   }
   return list;
 }
@@ -111,7 +113,7 @@ function CopyLink({ url }: { url: string }) {
   );
 }
 
-/** "Tools": what links here, the link, the MDX source, printing. */
+/** "Tools": what links here, the link, the page's source, printing. */
 function PageTools({ page, pageViews }: { page: PageChrome; pageViews: View[] }) {
   const linkable = page.key && page.ns !== "special" && !page.missing;
   return (
@@ -154,7 +156,7 @@ function PageTools({ page, pageViews }: { page: PageChrome; pageViews: View[] })
               </li>
               {page.file && (
                 <li>
-                  <a href={sourceUrl(page.file)}>View MDX source</a>
+                  <a href={sourceUrl(sourceFile(page.file))}>View source</a>
                 </li>
               )}
             </MenuSection>

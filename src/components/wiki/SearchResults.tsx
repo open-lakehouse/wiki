@@ -1,4 +1,4 @@
-// Special:Search?search=…, MediaWiki's results page for the header's search
+// Special:Search?search=..., MediaWiki's results page for the header's search
 // (and where MediaWiki search URLs land). Runs in the browser, on the same
 // index as the suggestions.
 import { Link, useNavigate } from "@tanstack/react-router";

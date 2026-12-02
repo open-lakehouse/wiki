@@ -9,6 +9,11 @@ on GitHub, and send a pull request. The style guide in
 [`STYLE.md`](STYLE.md) still applies: what to write is unchanged, only the
 syntax is.
 
+Until the switch-over from MediaWiki, pages are still written in wikitext in
+`content/`, and `bun run convert:wiki` generates the MDX files from it,
+overwriting any edit made to an MDX file. Until then, the **Edit on GitHub**
+and **Create on GitHub** tabs open the page's `.wiki` file.
+
 ## Files and URLs
 
 | Page | File | URL |
