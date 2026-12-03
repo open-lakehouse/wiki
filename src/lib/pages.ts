@@ -29,6 +29,8 @@ export interface PageSummary {
   categories: string[];
   updated?: string | undefined;
   verified?: string | undefined;
+  /** The key to file the page under in category lists, when it isn't the title. */
+  sort?: string | undefined;
 }
 
 export function summarize(page: Page): PageSummary {
@@ -39,6 +41,7 @@ export function summarize(page: Page): PageSummary {
     categories: page.categories,
     updated: page.updated,
     verified: page.verified?.date,
+    ...(page.sort ? { sort: page.sort } : {}),
   };
 }
 

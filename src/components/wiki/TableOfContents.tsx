@@ -1,22 +1,41 @@
-// "On this page", from the blog redesign: the page's sections, with the one
-// being read highlighted. Second-level sections are indented under theirs.
+// The contents, as in Vector 2022: in the left sidebar when pinned there (on
+// wide screens), or in a menu beside the title. The section being read is
+// bold, and a section's subsections fold away under its arrow.
 import clsx from "clsx";
-import { useEffect, useState } from "react";
+import { ChevronDown, List } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 
+import { setPreference } from "../../lib/appearance";
 import type { Heading } from "../../lib/page-modules";
+import { Dropdown } from "../Dropdown";
 
-/** Index of the last heading scrolled past the top quarter of the window. */
-function useActiveHeading(items: Heading[]) {
-  const [active, setActive] = useState(0);
+interface Section extends Heading {
+  children: Heading[];
+}
+
+/** Second-level sections, each with the third-level ones under it. */
+function sections(items: Heading[]): Section[] {
+  const out: Section[] = [];
+  for (const item of items) {
+    const parent = out.at(-1);
+    if (item.depth > 2 && parent) parent.children.push(item);
+    else out.push({ ...item, children: [] });
+  }
+  return out;
+}
+
+/** The id of the last heading scrolled past the top quarter of the window; "" above the first. */
+function useActiveHeading(items: Heading[]): string {
+  const [active, setActive] = useState("");
   useEffect(() => {
     if (!items.length) return;
     const onScroll = () => {
-      let index = 0;
-      items.forEach((item, i) => {
+      let id = "";
+      for (const item of items) {
         const top = document.getElementById(item.id)?.getBoundingClientRect().top;
-        if (top !== undefined && top < window.innerHeight / 4) index = i;
-      });
-      setActive(index);
+        if (top !== undefined && top < window.innerHeight / 4) id = item.id;
+      }
+      setActive(id);
     };
     window.addEventListener("scroll", onScroll, { passive: true });
     onScroll();
@@ -25,32 +44,122 @@ function useActiveHeading(items: Heading[]) {
   return active;
 }
 
-export function TableOfContents({ items }: { items: Heading[] }) {
+export function TableOfContents({
+  items,
+  placement,
+  onClose,
+}: {
+  items: Heading[];
+  placement: "sidebar" | "dropdown";
+  onClose?: () => void;
+}) {
   const active = useActiveHeading(items);
+  const tree = useMemo(() => sections(items), [items]);
+  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
+  const activeSection = tree.find((s) => s.id === active || s.children.some((c) => c.id === active))?.id;
+
+  const toggle = (id: string) =>
+    setFolded((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
   return (
-    <nav aria-label="On this page">
-      <h2 className="mb-3.5 font-mono text-xs font-medium uppercase tracking-[0.08em] text-muted-foreground">
-        On this page
-      </h2>
-      <ul className="flex flex-col gap-0.5">
-        {items.map((item, i) => (
-          <li key={item.id} className={item.depth > 2 ? "pl-3" : undefined}>
-            <a
-              href={`#${item.id}`}
-              aria-current={i === active ? "location" : undefined}
-              className={clsx(
-                "block rounded-md border-l-2 px-2.5 py-1.5 leading-snug transition-colors",
-                item.depth > 2 ? "text-[0.78rem]" : "text-[0.8125rem]",
-                i === active
-                  ? "border-primary bg-primary/10 text-foreground"
-                  : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
+    <div className="vector-toc">
+      <div className="vector-pinnable-header">
+        <div className="vector-pinnable-header-label">Contents</div>
+        {placement === "dropdown" && (
+          <button
+            type="button"
+            className="vector-pin-button vector-pin-to-sidebar"
+            onClick={() => {
+              setPreference("toc", "pinned");
+              onClose?.();
+            }}
+          >
+            move to sidebar
+          </button>
+        )}
+        <button
+          type="button"
+          className="vector-pin-button"
+          onClick={() => (placement === "sidebar" ? setPreference("toc", "unpinned") : onClose?.())}
+        >
+          hide
+        </button>
+      </div>
+      <ul className="vector-toc-contents">
+        <li className={clsx("vector-toc-list-item", !active && "is-active")}>
+          <a
+            className="vector-toc-link"
+            href="#"
+            onClick={(event) => {
+              event.preventDefault();
+              window.scrollTo({ top: 0 });
+              onClose?.();
+            }}
+          >
+            Beginning
+          </a>
+        </li>
+        {tree.map((section) => {
+          const open = !folded.has(section.id);
+          return (
+            <li
+              key={section.id}
+              className={clsx("vector-toc-list-item vector-toc-level-1", section.id === activeSection && "is-active")}
             >
-              {item.text}
-            </a>
-          </li>
-        ))}
+              {section.children.length > 0 && (
+                <button
+                  type="button"
+                  className="vector-toc-toggle"
+                  aria-expanded={open}
+                  aria-label={`Toggle ${section.text} subsection`}
+                  onClick={() => toggle(section.id)}
+                >
+                  <ChevronDown aria-hidden="true" className={clsx("h-3.5 w-3.5", !open && "-rotate-90")} />
+                </button>
+              )}
+              <a className="vector-toc-link" href={`#${section.id}`} onClick={onClose}>
+                {section.text}
+              </a>
+              {section.children.length > 0 && open && (
+                <ul>
+                  {section.children.map((child) => (
+                    <li
+                      key={child.id}
+                      className={clsx("vector-toc-list-item vector-toc-level-2", child.id === active && "is-active")}
+                    >
+                      <a className="vector-toc-link" href={`#${child.id}`} onClick={onClose}>
+                        {child.text}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          );
+        })}
       </ul>
-    </nav>
+    </div>
+  );
+}
+
+/** The contents button beside the title: on narrow screens, and when the contents aren't pinned. */
+export function TocDropdown({ items }: { items: Heading[] }) {
+  return (
+    <Dropdown
+      className="vector-toc-landmark"
+      label="Toggle the table of contents"
+      button={<List aria-hidden="true" className="h-5 w-5" />}
+      buttonClassName="vector-icon-button"
+    >
+      {(close) => (
+        <nav aria-label="Contents">
+          <TableOfContents items={items} placement="dropdown" onClose={close} />
+        </nav>
+      )}
+    </Dropdown>
   );
 }

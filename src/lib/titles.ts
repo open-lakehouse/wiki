@@ -86,10 +86,17 @@ export function parseWikiPath(splat: string): ParsedTitle {
   return parseTitle(decoded);
 }
 
-/** The content file of a page key, relative to src/content/. */
+/** The MDX file of a page key, from the repository root: src/content/wiki/Apache_Spark.mdx. */
 export function contentFile(key: string): string | undefined {
   const { ns, name } = parseTitle(key);
   if (ns === "special") return undefined;
   const dir = ns === "main" ? "wiki" : ns;
-  return `${dir}/${name}.mdx`;
+  return `src/content/${dir}/${name}.mdx`;
 }
+
+/** The folder of wikitext that each folder of src/content/ is converted from, until the switch-over. */
+export const WIKITEXT_DIR: Record<string, string> = {
+  wiki: "content/Main",
+  category: "content/Category",
+  project: "content/Open_Lakehouse_Wiki",
+};

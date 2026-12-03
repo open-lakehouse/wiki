@@ -1,37 +1,48 @@
-// The infobox (frontmatter `infobox`), rendered in the rail on wide screens
-// and above the article on narrow ones. Values were rendered from inline
+// The infobox (frontmatter `infobox`), floated beside the lead as
+// Template:Infobox software, concept and person drew it: the name in a title
+// bar, then a label and value per row. Values were rendered from inline
 // Markdown at build time (content-collections.ts).
-import clsx from "clsx";
-
 import type { Infobox as InfoboxData } from "../../lib/infobox";
 
-const KIND: Record<InfoboxData["type"], string> = {
-  software: "Software",
-  concept: "Concept",
-  person: "Person",
+/** Rows shown across the box without a label. */
+const SPANNING: Record<string, string> = {
+  logo: "infobox-image",
+  image: "infobox-image",
+  caption: "infobox-caption",
 };
 
-export function Infobox({ infobox, className }: { infobox: InfoboxData; className?: string }) {
+/** As Template:Infobox software: the release date in small type under the latest release. */
+function rows(infobox: InfoboxData): InfoboxData["rows"] {
+  const release = infobox.rows.find((row) => row.key === "latest_release");
+  const date = infobox.rows.find((row) => row.key === "latest_release_date");
+  if (!release || !date) return infobox.rows;
+  return infobox.rows
+    .filter((row) => row !== date)
+    .map((row) => (row === release ? { ...row, html: `${row.html}<br /><small>(${date.html})</small>` } : row));
+}
+
+export function Infobox({ infobox }: { infobox: InfoboxData }) {
   return (
-    <aside
-      aria-label={`${infobox.name} at a glance`}
-      className={clsx("overflow-hidden rounded-2xl border border-border bg-card", className)}
-    >
-      <div className="bg-cta-glow border-b border-border px-5 py-4">
-        <p className="font-mono text-[0.6875rem] uppercase tracking-[0.08em] text-muted-foreground">{KIND[infobox.type]}</p>
-        <p className="mt-1 text-lg font-semibold leading-snug tracking-tight text-foreground">{infobox.name}</p>
-      </div>
-      <dl className="divide-y divide-border">
-        {infobox.rows.map((row) => (
-          <div key={row.key} className="px-5 py-3">
-            <dt className="font-mono text-[0.6875rem] uppercase tracking-[0.06em] text-muted-foreground">{row.label}</dt>
-            <dd
-              className="mt-1 text-sm leading-relaxed text-foreground [&_a]:font-medium [&_a]:text-primary [&_a]:underline [&_a]:decoration-primary/35 [&_a]:underline-offset-2 [&_small]:text-muted-foreground"
-              dangerouslySetInnerHTML={{ __html: row.html }}
-            />
-          </div>
-        ))}
-      </dl>
-    </aside>
+    <table className="infobox">
+      <tbody>
+        <tr>
+          <th colSpan={2} className="infobox-title">
+            {infobox.name}
+          </th>
+        </tr>
+        {rows(infobox).map((row) =>
+          SPANNING[row.key] ? (
+            <tr key={row.key}>
+              <td colSpan={2} className={SPANNING[row.key]} dangerouslySetInnerHTML={{ __html: row.html }} />
+            </tr>
+          ) : (
+            <tr key={row.key}>
+              <th scope="row">{row.label}</th>
+              <td dangerouslySetInnerHTML={{ __html: row.html }} />
+            </tr>
+          ),
+        )}
+      </tbody>
+    </table>
   );
 }

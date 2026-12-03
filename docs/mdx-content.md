@@ -4,10 +4,15 @@ Every wiki page is an MDX file: Markdown with a YAML frontmatter block and a
 few components for things Markdown has no syntax for, such as citations. The
 site builds them into `openlakehouse.io/wiki/<Title>`.
 
-To change a page, use the **Edit this page** link on it, which opens the file
+To change a page, use the **Edit on GitHub** tab on it, which opens the file
 on GitHub, and send a pull request. The style guide in
 [`STYLE.md`](STYLE.md) still applies: what to write is unchanged, only the
 syntax is.
+
+Until the switch-over from MediaWiki, pages are still written in wikitext in
+`content/`, and `bun run convert:wiki` generates the MDX files from it,
+overwriting any edit made to an MDX file. Until then, the **Edit on GitHub**
+and **Create on GitHub** tabs open the page's `.wiki` file.
 
 ## Files and URLs
 
@@ -114,7 +119,7 @@ Each driver serves a web UI on port 4040.<Ref name="cluster" />
 | `<Status state="deprecated" since="Apache Spark 3.4">Use [X](/wiki/X) instead.<Ref … /></Status>` | Whether a feature, API or project is still the recommended choice. Put it at the top of any article whose subject is not plainly active. |
 
 The home page (`src/content/wiki/Main_Page.mdx`) also uses two layout
-components. The site draws the hero and search above them.
+components. The site draws the hero above them.
 
 | Component | For |
 |---|---|

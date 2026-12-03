@@ -40,8 +40,10 @@ MediaWiki to an MDX site:
 
 **Until the switch-over, `content/**/*.wiki` is the source and the MDX is
 generated from it.** Edit the `.wiki` file and rerun `bun run convert:wiki`;
-edits to the MDX are overwritten. After the switch-over the `.wiki` files go and
-the MDX becomes the source.
+edits to the MDX are overwritten. For the same reason, the site's Edit on
+GitHub, View history and Create on GitHub links open the `.wiki` file
+(`sourceFile` in `src/lib/site.ts`). After the switch-over the `.wiki` files go,
+the MDX becomes the source, and `sourceFile` returns the MDX file.
 
 ## Commands
 
@@ -56,8 +58,10 @@ bun run convert:wiki && bun run check:content
 
 ## Conventions
 
-- **Design:** openlakehouse.io's brand tokens (Green primary, Blue accent,
-  Yellow highlight, Navy ink) and its blog-redesign layouts, in
+- **Design:** MediaWiki's Vector 2022 skin, as the wiki looked on MediaWiki
+  with its `content/MediaWiki/Common.css.wiki`: Vector's layout, grays and
+  typography, with openlakehouse.io's brand tokens (Green primary, Blue
+  accent, Yellow highlight, Navy ink) for links, boxes and the Main Page, in
   `src/styles/app.css`. Use the tokens, never hex.
 - **URLs:** exactly MediaWiki's (`/wiki/Apache_Spark`,
   `/wiki/Category:Table_formats`, `/wiki/Open_Lakehouse_Wiki:Glossary`), with
