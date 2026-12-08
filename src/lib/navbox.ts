@@ -68,7 +68,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
   },
   {
     group: "Operations and cost",
-    links: ["Upgrade paths", "Java versions for Spark", "Python versions for PySpark", "Multi-tenancy (data platforms)", "Disaster recovery for table formats", "Table replication", "Out-of-memory errors (Spark)"],
+    links: ["Upgrade paths", "Java versions for Spark", "Python versions for PySpark", "Multi-tenancy (data platforms)", "Disaster recovery for table formats", "Table replication", "Out-of-memory errors (Spark)", "File listing on object storage"],
   },
   { group: "Storage and licensing", links: ["MinIO", "Business Source License"] },
   { group: "People", links: [["Category:People", "People"]] },
