@@ -1,0 +1,109 @@
+---
+title: Hudi indexing
+description: Hudi indexing is the set of mechanisms in Apache Hudi that map record keys to file groups, so that upserts and deletes can find the records they change without scanning the whole table.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Hudi 1.2.1 indexes, configurations, table metadata, metadata indexing and clustering documentation pages; the release-1.2.1 tag of apache/hudi (HoodieIndexConfig.java, HoodieIndex.java, HoodieMetadataConfig.java, MetadataPartitionType.java, HoodieTableMetadataUtil.java, FlinkOptions.java); and the Hudi release notes for 0.11.0, 0.14, 1.0, 1.1 and 1.2
+infobox:
+  type: concept
+  also_known_as: Hudi index
+  field: Table formats, upserts and deletes
+  key_parts: Record key to file group mapping; index types (bloom filter, simple join, bucket, record index); metadata table partitions for record, secondary and expression indexes
+  implementations: "[Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read), [Hudi metadata table](/wiki/Hudi_metadata_table), [Hudi clustering and compaction](/wiki/Hudi_clustering_and_compaction), [Hudi record key and precombine field](/wiki/Hudi_record_key_and_precombine_field)"
+navbox: true
+---
+
+**Hudi indexing** is the set of mechanisms in [Apache Hudi](/wiki/Apache_Hudi) that map record keys to file groups, so that upserts and deletes can find the records they change without scanning the whole table.<Ref name="idx-overview" url="https://hudi.apache.org/docs/indexes" title="Indexes (version 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Hudi uses indexes on the write path.
+
+## Why an index is needed
+
+A record key is mapped to one file group when its first version is written. The mapping rarely changes afterwards. Only clustering, and cross-partition updates implemented as a delete plus an insert, move a key to a different file group.<Ref name="idx-overview" />
+
+The index bounds the cost of an update in two ways. On [copy-on-write](/wiki/Copy-on-write_and_merge-on-read) tables, it avoids joining the incoming records against the whole dataset to find the files to rewrite. On merge-on-read tables, it limits each base file to the updates for records that belong to that base file.<Ref name="idx-overview" />
+
+## Index types
+
+The Spark and Java writers default to `SIMPLE`. The Flink writer defaults to `FLINK_STATE`.<Ref name="idx-config" url="https://hudi.apache.org/docs/configurations" title="All Configurations (version 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In the source, the default for Spark and Java is set in `getDefaultIndexType`, and the Flink option `index.type` defaults to `FLINK_STATE`.<Ref name="src-index-config" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/config/HoodieIndexConfig.java" title="HoodieIndexConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="src-flink" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-flink-datasource/hudi-flink/src/main/java/org/apache/hudi/configuration/FlinkOptions.java" title="FlinkOptions.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> On Flink, `INMEMORY` is an alias for `FLINK_STATE`.<Ref name="idx-overview" />
+
+The `RECORD_INDEX` type is deprecated in favor of `GLOBAL_RECORD_LEVEL_INDEX` (global uniqueness) and `RECORD_LEVEL_INDEX` (uniqueness per partition).<Ref name="src-index-enum" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/index/HoodieIndex.java" title="HoodieIndex.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### Comparison of Spark index types
+
+| Index type | How it locates a record | Global? | Where the index state lives | Partition path updates | Typical fit, as stated by the docs |
+|---|---|---|---|---|---|
+| `BLOOM` | Range pruning on record keys, then bloom filters from data file footers | No; keys must be unique within a partition | Bloom filters and key ranges in the data files | Not applicable | Late-arriving updates to fact tables with ordered keys; de-duplication of event tables with a monotonic key<Ref name="idx-overview" /> |
+| `GLOBAL_BLOOM` | As `BLOOM`, across all partitions | Yes | As `BLOOM` | `hoodie.bloom.index.update.partition.path`, default `true` | Tables where keys must be unique across partitions; the docs warn that the update cost grows with table size<Ref name="idx-overview" /><Ref name="src-index-config" /> |
+| `SIMPLE` | Joins the incoming keys with keys read from the data files | No; keys must be unique within a partition | Record keys in the data files; no separate structure | Not applicable | Random updates to dimension tables that touch most files, where no pruning helps<Ref name="idx-overview" /> |
+| `GLOBAL_SIMPLE` | As `SIMPLE`, across all partitions | Yes | As `SIMPLE` | `hoodie.simple.index.update.partition.path`, default `true` | Decent-sized tables that need global uniqueness<Ref name="idx-overview" /> |
+| `BUCKET` (simple engine) | Hashes the key to one of a fixed number of buckets per partition | No | No stored mapping; the hash selects the bucket | Not described on the indexing page | Large scale, which the docs call the case where it is "particularly advantageous"<Ref name="idx-overview" /> |
+| `BUCKET` (consistent hashing) | As `BUCKET`, with the bucket count resized by clustering | No | Not described on the indexing page | Not described on the indexing page | Partitions whose size grows or is skewed; merge-on-read tables only<Ref name="idx-overview" /> |
+| `RECORD_LEVEL_INDEX` | Record index lookup, unique per partition path and record key | No | Metadata table (record index) | Not described on the indexing page | Very large partitioned datasets<Ref name="idx-overview" /> |
+| `GLOBAL_RECORD_LEVEL_INDEX` | Record index lookup, unique across the table | Yes | `record_index` partition of the metadata table | `hoodie.record.index.update.partition.path`, default `false` | Large tables where index lookup dominates write latency; the docs claim orders-of-magnitude speedups in such deployments<Ref name="idx-overview" /><Ref name="src-index-config" /> |
+| `HBASE` | External HBase table mapping each key to its location | Yes, by nature | External HBase cluster | `hoodie.hbase.index.update.partition.path`, default `false` | Dimension tables, when the operational overhead of HBase is acceptable<Ref name="idx-overview" /> |
+
+The table summarizes the indexing page's descriptions.<Ref name="idx-overview" />
+
+## Global and non-global indexes
+
+A **global** index enforces that each record key exists exactly once in the table, across all partitions. An update that changes a record's partition path can then move the record. The lookup cost grows with the size of the table, because the record may be stored in any partition.<Ref name="idx-overview" />
+
+A **non-global** index enforces uniqueness only within a partition. The lookup touches only the partitions in the incoming batch. The writer must supply the same partition path for a key on every update, because the index does not look in other partitions.<Ref name="idx-overview" />
+
+## Record index
+
+The record index, introduced in Hudi 0.14.0, stores the key-to-location mapping in the `record_index` partition of the [metadata table](/wiki/Hudi_metadata_table) and shards that key space by hash.<Ref name="rn-014" url="https://hudi.apache.org/releases/release-0.14" title="Release 0.14.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="src-metadata-config" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/config/HoodieMetadataConfig.java" title="HoodieMetadataConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The partitioned variant, `RECORD_LEVEL_INDEX`, was introduced in 1.1.0.<Ref name="src-metadata-config" />
+
+The global record index needs the metadata table and its global record index enabled. The docs show these settings for a Spark writer.<Ref name="idx-metadata" url="https://hudi.apache.org/docs/metadata_indexing" title="Indexing (version 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```properties
+hoodie.index.type=GLOBAL_RECORD_LEVEL_INDEX
+hoodie.metadata.enable=true
+hoodie.metadata.global.record.level.index.enable=true
+```
+
+## Bucket index
+
+The bucket index maps a record key to a bucket by hashing, so no lookup is needed. Its `SIMPLE` engine, which is the default value of `hoodie.index.bucket.engine`, uses a fixed number of buckets in every partition. The default bucket count is 256, and the count cannot change once set.<Ref name="idx-config" /><Ref name="src-index-config" /> The partition-level variant allows a different bucket count per partition through regular expressions.<Ref name="idx-overview" />
+
+The `CONSISTENT_HASHING` engine adds dynamic resizing through clustering, between configured minimum and maximum bucket counts. It works only with merge-on-read tables. Flink can schedule the clustering plans, but the docs state that execution currently requires Spark.<Ref name="idx-overview" />
+
+## Secondary and expression indexes
+
+Since Hudi 1.0.0, the metadata table can hold a **secondary index** on a column that is not part of the record key, and an **expression index** on a function of a column.<Ref name="rn-10" url="https://hudi.apache.org/releases/release-1.0" title="Release 1.0.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Each secondary index is stored in a `secondary_index_` partition, and each expression index in an `expr_index_` partition.<Ref name="src-partition-type" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/metadata/HoodieTableMetadataUtil.java" title="HoodieTableMetadataUtil.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The writer keeps them consistent when `hoodie.metadata.index.secondary.enable` (default `true`) and `hoodie.metadata.index.expression.enable` (default `false`) are set. Indexes are created and dropped with SQL `CREATE INDEX` and `DROP INDEX` statements.<Ref name="idx-overview" />
+
+## Compared with Delta Lake and Apache Iceberg
+
+Apache Iceberg stores per-file lower and upper bounds for each column in manifests, which prune data files during planning. These bounds locate files by value range, not by record key.<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Its equality delete files identify rows by the values of one or more columns.<Ref name="ice-spec" />
+
+The Delta Lake protocol defines per-file statistics in `add` actions, and deletion vectors that mark rows by position within one data file.<Ref name="delta-proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Neither the Iceberg specification nor the Delta protocol defines a record-key-to-file lookup structure.
+
+The Hudi indexing page argues that designs without an indexing component, which it names as Apache Hive and Apache Iceberg, must merge every base file against all incoming updates and deletes. This is the project's own comparison.<Ref name="idx-overview" />
+
+## Configuration
+
+Index settings are set on the writer. The most common keys and their defaults are:
+
+| Key | Default | Purpose |
+|---|---|---|
+| `hoodie.index.type` | Set by engine: `SIMPLE` on Spark and Java | Index type |
+| `hoodie.index.class` | empty | A custom index class; takes precedence over `hoodie.index.type` |
+| `hoodie.bloom.index.prune.by.ranges` | `true` | Prune files by record key ranges for `BLOOM` |
+| `hoodie.metadata.index.bloom.filter.enable` | `false` | Store bloom filters in the metadata table |
+| `index.type` (Flink) | `FLINK_STATE` | Index type of the Flink write job |
+
+<Ref name="idx-config" /><Ref name="src-index-config" /><Ref name="src-flink" />
+
+## See also
+
+- [Hudi metadata table](/wiki/Hudi_metadata_table)
+- [Hudi clustering and compaction](/wiki/Hudi_clustering_and_compaction)
+- [Hudi timeline](/wiki/Hudi_timeline)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Small files problem](/wiki/Small_files_problem)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />
