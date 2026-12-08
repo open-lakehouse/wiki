@@ -1,0 +1,85 @@
+---
+title: Apache NiFi
+description: Apache NiFi is an open source system for automating the flow of data between systems, in which users build dataflows as graphs of processors and queues in a browser interface and NiFi records the provenance of every piece of data it handles.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the nifi.apache.org download page and NiFi overview and user guide, the NiFi release notes wiki (2.0.0-M1, 2.0.0, 2.7.0, 2.13.0), README.md, pom.xml, the nifi-registry README and python-developer-guide.adoc at tag rel/nifi-2.13.0, the projects.apache.org record, the Apache Incubator status page and NiFi proposal, and NIFI-12049, NIFI-12079, NIFI-12006, NIFI-11772 and NIFI-15062
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation)"
+  initial_release: 2014 (open sourced by the National Security Agency)
+  latest_release: "2.13.0"
+  latest_release_date: "2026-11-26"
+  written_in: Java
+  type_of: Dataflow automation system
+  license: Apache License 2.0
+  website: "[nifi.apache.org](https://nifi.apache.org)"
+  repo: "[github.com/apache/nifi](https://github.com/apache/nifi)"
+  related: "[Data ingestion](/wiki/Data_ingestion), [Apache Kafka](/wiki/Apache_Kafka), [Apache SeaTunnel](/wiki/Apache_SeaTunnel)"
+navbox: true
+---
+
+**Apache NiFi** is an open source system for automating the flow of data between systems, in which users build dataflows as graphs of processors and queues in a browser interface and NiFi records the provenance of every piece of data it handles.<Ref name="readme" url="https://github.com/apache/nifi/blob/rel/nifi-2.13.0/README.md" title="README.md (tag rel/nifi-2.13.0)" publisher="Apache NiFi on GitHub" accessDate="2026-12-08" /><Ref name="overview" url="https://nifi.apache.org/docs/nifi-docs/html/overview.html" title="Apache NiFi Overview" publisher="Apache Software Foundation" accessDate="2026-12-08" /> NiFi moves, routes and transforms data as it flows, rather than running scheduled batch jobs. In an [open lakehouse](/wiki/Open_lakehouse) it is one of the tools used for [data ingestion](/wiki/Data_ingestion), for example to collect files, logs or events and deliver them to object storage, [Apache Kafka](/wiki/Apache_Kafka) or [Apache Iceberg](/wiki/Apache_Iceberg) tables.
+
+## Concepts
+
+NiFi's design is built on a small set of terms, defined in the project's overview:<Ref name="overview" />
+
+| Term | Meaning |
+|---|---|
+| **FlowFile** | One object moving through the system: a map of key-value attributes plus content of zero or more bytes. |
+| **Processor** | The component that does the work: it creates, routes, transforms or sends FlowFiles, or mediates between systems. |
+| **Connection** | The link between two processors. Each connection is a queue, which lets processors run at different rates. |
+| **Flow Controller** | The scheduler that knows how processors connect and allocates threads to them. |
+| **Process Group** | A set of processors and connections that receives data through input ports and sends it through output ports, so that flows can be composed. |
+
+A flow is built and changed in the browser while it runs; NiFi also exposes a REST API for orchestration and monitoring.<Ref name="readme" /> Processors and controller services (shared resources such as connection pools or record readers) are loaded as plugins.<Ref name="readme" />
+
+## Back pressure and repositories
+
+Because each connection is a queue, NiFi can apply **back pressure**: when a queue reaches a limit, NiFi stops scheduling the component that feeds it. NiFi can also age data off a queue after it reaches a set age.<Ref name="overview" /><Ref name="userguide" url="https://nifi.apache.org/docs/nifi-docs/html/user-guide.html" title="Apache NiFi User Guide" publisher="Apache Software Foundation" accessDate="2026-12-08" /> By default each new connection has a back pressure object threshold of 10,000 FlowFiles and a data size threshold of 1 GB.<Ref name="userguide" />
+
+A NiFi node keeps its state in three repositories. The **FlowFile repository** tracks the state of active FlowFiles, by default in a persistent write-ahead log. The **content repository** holds the content bytes, by default as blocks on the file system. The **provenance repository** stores provenance events, which are indexed and searchable.<Ref name="overview" />
+
+## Provenance
+
+NiFi records a provenance event for each processing decision, with the FlowFile's metadata and content, so that users can search the history of a piece of data and see its lineage as a graph from source to destination.<Ref name="readme" /> The provenance repository is bounded: by default NiFi keeps provenance data for 24 hours or up to 1 GB, and the user guide advises changing both settings to suit a production environment.<Ref name="userguide" />
+
+## NiFi Registry and versioned flows
+
+**NiFi Registry** is a subproject that stores shared resources, such as versioned flow definitions, for one or more NiFi or MiNiFi instances.<Ref name="registry" url="https://github.com/apache/nifi/blob/rel/nifi-2.13.0/nifi-registry/nifi-registry-assembly/README.md" title="Apache NiFi Registry README (tag rel/nifi-2.13.0)" publisher="Apache NiFi on GitHub" accessDate="2026-12-08" /> A process group can be put under version control through a registry client, after which changes are committed as new versions.<Ref name="userguide" /> NiFi 2.0.0 added a registry client for GitLab, alongside the existing registry clients.<Ref name="relnotes" url="https://cwiki.apache.org/confluence/display/NIFI/Release+Notes" title="Apache NiFi Release Notes" publisher="Apache Software Foundation" accessDate="2026-12-08" /> **MiNiFi** is a related edge agent for collecting data close to where it is produced.<Ref name="projects" url="https://projects.apache.org/json/projects/nifi.json" title="Apache NiFi project record" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## NiFi 2
+
+NiFi 2.0.0, the first general availability release of the 2.x line, was released on 4 November 2024, after four milestone releases that began with 2.0.0-M1 on 25 November 2023.<Ref name="relnotes" /> The main changes were:
+
+- **Java 21.** NiFi 2.x requires Java 21 (NIFI-12049); the 2.13.0 build sets Java 21 as the compiler release and minimum build version.<Ref url="https://issues.apache.org/jira/browse/NIFI-12049" title="NIFI-12049: Make NiFi 2.x depend on Java 21" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" /><Ref url="https://github.com/apache/nifi/blob/rel/nifi-2.13.0/pom.xml" title="pom.xml (tag rel/nifi-2.13.0)" publisher="Apache NiFi on GitHub" accessDate="2026-12-08" />
+- **Python processors.** 2.0.0-M1 added a native Python API for processors.<Ref name="relnotes" /> A Python processor runs in a Python process that talks to the Java process over local sockets; the Java side keeps the flow definition and the FlowFiles. A processor subclasses a type such as `FlowFileTransform`, `RecordTransform` or `FlowFileSource`.<Ref name="pyguide" url="https://github.com/apache/nifi/blob/rel/nifi-2.13.0/nifi-docs/src/main/asciidoc/python-developer-guide.adoc" title="NiFi Python Developer's Guide (tag rel/nifi-2.13.0)" publisher="Apache NiFi on GitHub" accessDate="2026-12-08" /> Python 3.10 or later is an optional dependency.<Ref name="readme" />
+- **Removed features.** 2.0.0-M1 removed the variable registry (replaced by parameter contexts), XML templates (replaced by JSON flow definitions) and the `flow.xml.gz` flow configuration (replaced by `flow.json.gz`).<Ref url="https://issues.apache.org/jira/browse/NIFI-12079" title="NIFI-12079: Remove Variables / Variable Registry" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" /><Ref url="https://issues.apache.org/jira/browse/NIFI-12006" title="NIFI-12006: Remove Templates from Framework and UI" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" /><Ref url="https://issues.apache.org/jira/browse/NIFI-11772" title="NIFI-11772: Remove flow.xml support from NiFi 2.0" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" /><Ref url="https://cwiki.apache.org/confluence/display/NIFI/Deprecated+Components+and+Features" title="Deprecated Components and Features" publisher="Apache NiFi wiki" accessDate="2026-12-08" /> Many processors were also removed, among them the original `PutIceberg` processor and the HBase and Kudu components.<Ref name="relnotes" />
+
+NiFi 1.28 is the last minor release of the 1.x series; the download page gives its end of support as 8 December 2024, with critical fixes only considered on an exceptional basis.<Ref name="download" url="https://nifi.apache.org/download/" title="Download Apache NiFi" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Use in an open lakehouse
+
+NiFi 2.7.0 added a `PutIcebergRecord` processor, with controller services for Iceberg catalogs and file storage (NIFI-15062).<Ref url="https://issues.apache.org/jira/browse/NIFI-15062" title="NIFI-15062: Add PutIcebergRecord Processor and Controller Services" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" /> At the 2.13.0 tag the Iceberg bundle includes a REST catalog service and storage modules for AWS, Azure and Google Cloud Storage.<Ref url="https://github.com/apache/nifi/tree/rel/nifi-2.13.0/nifi-extension-bundles/nifi-iceberg-bundle" title="nifi-iceberg-bundle (tag rel/nifi-2.13.0)" publisher="Apache NiFi on GitHub" accessDate="2026-12-08" /> NiFi also ships a Kafka bundle, so a common pattern is for NiFi to collect and route data into Kafka or object storage, and for other engines to load or transform it into lakehouse tables.
+
+NiFi is a dataflow tool rather than a workflow scheduler: it runs continuously and moves each FlowFile as it arrives, while orchestrators such as [Apache Airflow](/wiki/Apache_Airflow) start and order batch tasks. Connector-based ingestion tools such as [Airbyte](/wiki/Airbyte), [dlt](</wiki/Dlt_(data_load_tool)>) and [Apache SeaTunnel](/wiki/Apache_SeaTunnel) cover overlapping ground with a different model, in which a job copies data from a source connector to a destination connector.
+
+## History
+
+NiFi was developed at the United States National Security Agency (NSA), where it had been in development since late 2006 and was earlier called Niagarafiles. The NSA submitted the code to the [Apache Software Foundation](/wiki/Apache_Software_Foundation) under a software grant.<Ref url="https://cwiki.apache.org/confluence/display/INCUBATOR/NiFiProposal" title="NiFi Proposal" publisher="Apache Incubator wiki" accessDate="2026-12-08" /> NiFi entered the Apache Incubator on 24 November 2014, published its first incubating release, 0.0.1, on 29 January 2015, and graduated as a top-level project on 15 July 2015.<Ref url="https://incubator.apache.org/projects/nifi.html" title="NiFi Project Incubation Status" publisher="Apache Incubator" accessDate="2026-12-08" />
+
+The latest release on 8 December 2026 is NiFi 2.13.0, released on 26 November 2026.<Ref name="download" /><Ref name="projects" /> NiFi is released under the Apache License 2.0.<Ref name="projects" />
+
+## See also
+
+- [Data ingestion](/wiki/Data_ingestion)
+- [Airbyte](/wiki/Airbyte)
+- [Apache SeaTunnel](/wiki/Apache_SeaTunnel)
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [Apache Airflow](/wiki/Apache_Airflow)
+
+## References
+
+<References />
