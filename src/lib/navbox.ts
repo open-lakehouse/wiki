@@ -14,7 +14,23 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
   { group: "Table formats", links: ["Apache Iceberg", "Delta Lake", "Apache Hudi", "Apache Parquet"] },
   {
     group: "Catalogs",
-    links: ["Unity Catalog", "Apache Polaris", "Iceberg REST catalog", "Hive Metastore", "Project Nessie"],
+    links: [
+      "Unity Catalog",
+      "Apache Polaris",
+      "Iceberg REST catalog",
+      "Hive Metastore",
+      "Project Nessie",
+      "AWS Glue Data Catalog",
+      "Lakekeeper",
+      "Apache Gravitino",
+      "Catalog federation",
+      "Three-level namespace",
+      "Multi-engine access",
+    ],
+  },
+  {
+    group: "Governance and security",
+    links: ["Credential vending", "Remote signing", "Fine-grained access control", "Row-level security"],
   },
   { group: "Engines", links: ["Apache Spark", "Spark Connect", "DuckDB", "Trino", "Apache Hive"] },
   {
@@ -34,6 +50,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Small files problem",
       "Iceberg File Format API",
       "INT96 timestamp",
+      "Hive-style partitioning",
     ],
   },
   {
