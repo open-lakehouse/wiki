@@ -1,0 +1,86 @@
+---
+title: Row-level security
+description: Row-level security (RLS) is access control that decides, row by row, which rows of a table a user may see or change, usually by attaching a boolean filter expression to the table that the database or query engine applies to every query.
+categories: [Concepts, Glossary terms, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: the PostgreSQL 18 row security and CREATE POLICY docs and the PostgreSQL 9.5 release notes; Trino 484 file-based, OPA and Ranger access control docs; RangerPolicy.java and ranger-servicedef-hive.json at release-ranger-2.9.0 and RANGER-908, RANGER-909; the Apache Kyuubi Spark AuthZ docs; the Databricks row filters docs; the Snowflake row access policies docs; rest-catalog-open-api.yaml at tag apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: RLS, row filter, row access policy
+  field: Data governance
+  key_parts: A boolean filter expression, the table it is bound to, the user or roles it applies to, an enforcement point
+  implementations: "PostgreSQL, [Trino](/wiki/Trino), Apache Ranger, [Unity Catalog](/wiki/Unity_Catalog) (Databricks), Snowflake, [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) read restrictions"
+  related: "[Fine-grained access control](/wiki/Fine-grained_access_control), [Column masking](/wiki/Column_masking), [Data catalog](/wiki/Data_catalog)"
+navbox: true
+---
+
+**Row-level security** (RLS) is access control that decides, row by row, which rows of a table a user may see or change, usually by attaching a boolean filter expression to the table that the database or query engine applies to every query. Two users who run the same `SELECT` on a table with row-level security can get different rows back, without either query naming the filter. Row-level security is one form of [fine-grained access control](/wiki/Fine-grained_access_control); the other common form is [column masking](/wiki/Column_masking).
+
+## How it works
+
+Every implementation has the same parts. A **policy** or **row filter** is a boolean expression over the table's columns, often comparing a column with the current user or a group membership. The policy is bound to a table, and optionally limited to some users, roles or commands. At query time the system adds the expression to the query, so that rows for which it is not true are dropped before the user's own conditions run.
+
+PostgreSQL's documentation describes this behaviour precisely. The policy expression is evaluated for each row before any conditions or functions from the user's query, except for functions marked leakproof, and rows for which it does not return true are not processed.<Ref name="pgrls" url="https://www.postgresql.org/docs/18/ddl-rowsecurity.html" title="5.9. Row Security Policies (PostgreSQL 18)" publisher="The PostgreSQL Global Development Group" accessDate="2026-12-08" /> The ordering matters: if a user's own function ran first, it could see, and leak, rows the policy hides.
+
+## In databases
+
+PostgreSQL added row-level security in version 9.5, released on 7 January 2016, with the commands `CREATE POLICY`, `ALTER POLICY` and `DROP POLICY` and `ALTER TABLE ... ENABLE ROW LEVEL SECURITY`.<Ref name="pg95" url="https://www.postgresql.org/docs/9.5/release-9-5.html" title="Release 9.5" publisher="The PostgreSQL Global Development Group" accessDate="2026-12-08" /> In PostgreSQL:<Ref name="pgrls" />
+
+- A table with row security enabled and no policies uses a default-deny policy: no rows are visible or can be changed.
+- A policy can apply to all commands or to one of `SELECT`, `INSERT`, `UPDATE` or `DELETE`. A `USING` expression controls which existing rows are visible, and a `WITH CHECK` expression controls which new rows may be written.
+- Permissive policies (the default) are combined with `OR`; restrictive policies are combined with `AND`.
+- Superusers and roles with the `BYPASSRLS` attribute always bypass row security. Table owners normally bypass it too, unless the table is set to `FORCE ROW LEVEL SECURITY`.
+
+Snowflake implements row-level security as **row access policies**, which are schema-level objects. A policy controls the rows returned by `SELECT` and the rows selected by `UPDATE`, `DELETE` and `MERGE`. At query time, Snowflake builds a dynamic secure view of the table with the policy expression applied.<Ref name="sf" url="https://docs.snowflake.com/en/user-guide/security-row-intro" title="Understanding row access policies" publisher="Snowflake" accessDate="2026-12-08" />
+
+## In lakehouse catalogs and engines
+
+In a lakehouse, the data lives in open files that several engines read, so row-level security has to be applied by whichever engine runs the query. The policy can be stored in the engine, in a separate policy service, or in the catalog.
+
+- **Trino** gets row filters from its access control plugin. The file-based plugin takes a `filter` expression per table rule.<Ref name="trinofile" url="https://trino.io/docs/current/security/file-system-access-control.html" title="File-based access control (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> The Open Policy Agent plugin fetches filters from an OPA endpoint; each filter behaves like an additional `WHERE` clause, and several filters can apply to one table.<Ref name="trinoopa" url="https://trino.io/docs/current/security/opa-access-control.html" title="Open Policy Agent access control (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> The Ranger plugin applies Ranger row-filter policies.<Ref name="trinoranger" url="https://trino.io/docs/current/security/ranger-access-control.html" title="Ranger access control (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+- **Apache Ranger** stores row-filter policies centrally and pushes them to plugins in each engine. Row filtering was added to the policy model and the Hive plugin in Ranger 0.6.0.<Ref name="r908" url="https://issues.apache.org/jira/browse/RANGER-908" title="RANGER-908: Ranger policy model to support row-filtering" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="r909" url="https://issues.apache.org/jira/browse/RANGER-909" title="RANGER-909: Ranger Hive plugin to support row-filtering" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In Ranger 2.9.0's Hive service definition, row filters are defined on a database and table and apply to the `select` access type.<Ref name="rhive" url="https://github.com/apache/ranger/blob/release-ranger-2.9.0/agents-common/src/main/resources/service-defs/ranger-servicedef-hive.json" title="ranger-servicedef-hive.json (release-ranger-2.9.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Apache Spark** has row-level filtering through the Apache Kyuubi Spark AuthZ plugin, a Spark SQL extension that enforces Ranger policies.<Ref name="kyuubi" url="https://kyuubi.readthedocs.io/en/master/security/authorization/spark/overview.html" title="Kyuubi AuthZ Plugin For Spark SQL" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Unity Catalog on Databricks** uses row filters: SQL user-defined functions that return a boolean, bound to a table with `ALTER TABLE ... SET ROW FILTER`. Rows for which the function returns false are excluded. Row filters cannot be applied to a view.<Ref name="dbx" url="https://docs.databricks.com/aws/en/tables/row-and-column-filters" title="Row filters and column masks" publisher="Databricks" accessDate="2026-12-08" />
+- **The Iceberg REST catalog specification**, from Apache Iceberg 1.12.0, lets a catalog return a `required-row-filter` with a loaded table. Column references in it use field IDs, so the filter survives column renames, and a reader that supports the feature must fail the query rather than return unfiltered rows if it cannot apply the filter.<Ref name="irc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="Apache Iceberg REST Catalog API (rest-catalog-open-api.yaml, tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Comparison of implementations
+
+| Implementation | Where the policy is stored | How a rule is written | What it restricts | Who enforces it |
+|---|---|---|---|---|
+| PostgreSQL | The database, per table | `CREATE POLICY ... USING (...) WITH CHECK (...)`<Ref name="pgpolicy" url="https://www.postgresql.org/docs/18/sql-createpolicy.html" title="CREATE POLICY (PostgreSQL 18)" publisher="The PostgreSQL Global Development Group" accessDate="2026-12-08" /> | Rows read and rows written, per command<Ref name="pgrls" /> | The database |
+| Snowflake | A schema-level row access policy object | A policy expression bound to table or view columns | Rows returned by `SELECT`, and rows selected by `UPDATE`, `DELETE` and `MERGE`<Ref name="sf" /> | The database |
+| Trino (file-based) | A rules file on the coordinator | A SQL `filter` expression per table rule<Ref name="trinofile" /> | Rows read | Trino |
+| Trino (OPA) | Open Policy Agent | Expressions returned by an OPA endpoint<Ref name="trinoopa" /> | Rows read | Trino |
+| Apache Ranger (Hive, Trino, Spark through Kyuubi) | Ranger Admin | A row-filter policy whose items give users or groups a filter expression<Ref name="rpolicy" url="https://github.com/apache/ranger/blob/release-ranger-2.9.0/agents-common/src/main/java/org/apache/ranger/plugin/model/RangerPolicy.java" title="RangerPolicy.java (release-ranger-2.9.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Rows read (`select`)<Ref name="rhive" /> | The engine's Ranger plugin |
+| Unity Catalog on Databricks | The catalog, per table | A SQL UDF set with `SET ROW FILTER`<Ref name="dbx" /> | Rows read | Databricks compute |
+| Iceberg REST read restrictions | The catalog | An Iceberg predicate over field IDs<Ref name="irc" /> | Rows read | Any reader that supports read restrictions<Ref name="irc" /> |
+
+## Limits
+
+Row-level security in a lakehouse holds only as long as the restricted user cannot read the files some other way. A storage credential for a table grants access to whole objects, not rows, so a user who holds one can read every row directly from object storage. For this reason, catalogs that use [credential vending](/wiki/Credential_vending) have to decide whether to vend credentials for tables that carry row filters; see [fine-grained access control](/wiki/Fine-grained_access_control#In_storage).
+
+## Example
+
+The PostgreSQL documentation's basic example lets members of the `managers` role see and change only the rows of their own accounts:<Ref name="pgrls" />
+
+```sql
+CREATE TABLE accounts (manager text, company text, contact_email text);
+ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;
+CREATE POLICY account_managers ON accounts TO managers
+    USING (manager = current_user);
+```
+
+Because the policy has no `WITH CHECK` clause, PostgreSQL uses the `USING` expression for writes as well, so a manager cannot insert or update rows that belong to another manager.<Ref name="pgrls" />
+
+## See also
+
+- [Fine-grained access control](/wiki/Fine-grained_access_control)
+- [Column masking](/wiki/Column_masking)
+- [Credential vending](/wiki/Credential_vending)
+- [Data catalog](/wiki/Data_catalog)
+- [Trino](/wiki/Trino)
+
+## References
+
+<References />
