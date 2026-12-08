@@ -66,7 +66,15 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["Category:Deprecated", "All deprecated"],
     ],
   },
-  { group: "Storage and licensing", links: ["MinIO", "Business Source License"] },
+  {
+    group: "Storage and licensing",
+    links: [
+      "Object storage",
+      "Amazon S3 consistency model",
+      "MinIO",
+      "Business Source License",
+    ],
+  },
   { group: "People", links: [["Category:People", "People"]] },
   {
     group: "Reference",
