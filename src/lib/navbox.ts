@@ -16,7 +16,10 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     group: "Catalogs",
     links: ["Unity Catalog", "Apache Polaris", "Iceberg REST catalog", "Hive Metastore", "Project Nessie"],
   },
-  { group: "Engines", links: ["Apache Spark", "Spark Connect", "DuckDB", "Trino", "Apache Hive"] },
+  {
+    group: "Engines",
+    links: ["Apache Spark", "Spark Connect", "DuckDB", "Trino", "Presto", "Apache Hive"],
+  },
   {
     group: "Pipelines and orchestration",
     links: ["Spark Declarative Pipelines", "Structured Streaming", "Apache Airflow"],
