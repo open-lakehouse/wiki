@@ -1,0 +1,84 @@
+---
+title: Object storage
+description: Object storage is a way of storing data as whole objects, each with a key and metadata, in a flat namespace reached over an HTTP API. Lakehouses use it, most often through the Amazon S3 API, as the shared, durable layer that holds their table files.
+categories: [Concepts, Glossary terms, Object storage]
+verified:
+  date: "2026-12-08"
+  against: the Amazon S3 User Guide (What is Amazon S3, object key naming, multipart upload limits, performance guidelines, data consistency model), the Amazon S3 pricing page, the Google Cloud Storage consistency page, the Azure Data Lake Storage hierarchical namespace page, the Apache Iceberg spec at apache-iceberg-1.12.0 and the Hadoop S3A docs at rel/release-3.2.0 and the Hadoop FileSystem specification at rel/release-3.5.0
+infobox:
+  type: concept
+  also_known_as: Object store, blob storage
+  field: Data storage
+  key_parts: Buckets, objects, keys, metadata, an HTTP API
+  implementations: "Amazon S3, Google Cloud Storage, Azure Blob Storage, [Ceph](/wiki/Ceph) (RGW), [SeaweedFS](/wiki/SeaweedFS), [Apache Ozone](/wiki/Apache_Ozone), [MinIO](/wiki/MinIO)"
+  related: "[Amazon S3 consistency model](/wiki/Amazon_S3_consistency_model), [Storage and compute separation](/wiki/Storage_and_compute_separation), [HDFS](/wiki/HDFS), [Open table format](/wiki/Open_table_format)"
+navbox: true
+---
+
+**Object storage** is a way of storing data as whole objects, each with a key and metadata, in a flat namespace that clients reach over an HTTP API. An object store does not offer a file system's directories, in-place edits or atomic renames; it offers writes and reads of complete objects, at large scale and low cost. Lakehouses use object storage, most often through the Amazon S3 API, as the shared and durable layer that holds their data and metadata files, while [open table formats](/wiki/Open_table_format) add table semantics on top.
+
+## How object storage works
+
+In Amazon S3, the service whose API most other object stores copy, data lives in **buckets**. A bucket holds **objects**, and an object is the data plus metadata that describes it. Each object has a **key** that identifies it uniquely within its bucket; with versioning on, a version ID identifies each version of a key.<Ref name="s3what" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html" title="What is Amazon S3?" publisher="Amazon Web Services" accessDate="2026-12-08" /> S3 is a REST service: clients create, read and delete buckets and objects with ordinary HTTP requests, usually through an SDK.<Ref name="s3what" />
+
+The namespace is flat. S3's documentation says there is no hierarchy of subbuckets or subfolders; a key such as `sales/2026/part-0001.parquet` is one name, and tools show "folders" by splitting keys on a delimiter such as `/`. Keys are up to 1,024 bytes long and are sorted lexicographically by their UTF-8 bytes, which is the order in which listings return them.<Ref name="keys" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-keys.html" title="Naming Amazon S3 objects" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+Objects are written whole. A large object is uploaded in parts with a multipart upload, then assembled by S3; S3 allows up to 10,000 parts of 5 MiB to 5 GiB each.<Ref url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html" title="Amazon S3 multipart upload limits" publisher="Amazon Web Services" accessDate="2026-12-08" /> Reads can request a byte range, which is what lets an engine read only the footer and the needed column chunks of an [Apache Parquet](/wiki/Apache_Parquet) file.
+
+## Semantics that differ from a file system
+
+| | POSIX file system or [HDFS](/wiki/HDFS) | Object store (S3 API) |
+|---|---|---|
+| **Namespace** | Real directories | Flat keys; directories are a naming convention<Ref name="keys" /> |
+| **Writes** | Append and, on POSIX, in-place edits | Whole objects only; replace by overwriting the key |
+| **Rename** | Atomic for a file or a directory<Ref name="fsspec" url="https://github.com/apache/hadoop/blob/rel/release-3.5.0/hadoop-common-project/hadoop-common/src/site/markdown/filesystem/introduction.md" title="The Hadoop FileSystem API Definition: Introduction (Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | No rename; a "directory rename" is a copy and delete of every object, not atomic<Ref name="s3a32" url="https://github.com/apache/hadoop/blob/rel/release-3.2.0/hadoop-tools/hadoop-aws/src/site/markdown/tools/hadoop-aws/index.md" title="Hadoop-AWS module: Integration with Amazon Web Services (Hadoop 3.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Concurrency control** | Locks or leases | No locks; last writer wins, with optional conditional writes per key<Ref name="consistency" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html#ConsistencyModel" title="What is Amazon S3? (Amazon S3 data consistency model)" publisher="Amazon Web Services" accessDate="2026-12-08" /> |
+| **Multi-object atomicity** | Some operations (such as directory rename on HDFS) | None; updates are per key<Ref name="consistency" /> |
+| **Access** | Mounted, system calls | HTTP requests, each with latency and a price |
+
+Consistency is no longer one of the differences on the large cloud stores. Amazon S3 has been strongly consistent for reads and listings after writes and deletes since December 2020, and Google Cloud Storage documents the same for object reads and listings.<Ref name="consistency" /><Ref url="https://docs.cloud.google.com/storage/docs/consistency" title="Consistency (Cloud Storage)" publisher="Google Cloud" accessDate="2026-12-08" /> The history is on the [Amazon S3 consistency model](/wiki/Amazon_S3_consistency_model) page.
+
+Some object stores add a file-system layer. Azure Data Lake Storage, for example, offers a hierarchical namespace on top of Azure Blob Storage, so that renaming or deleting a directory updates one entry instead of every object under it; Microsoft's documentation names Hive and Spark jobs that rename their output at the end as the workloads that benefit.<Ref url="https://learn.microsoft.com/en-us/azure/storage/blobs/data-lake-storage-namespace" title="Azure Data Lake Storage hierarchical namespace" publisher="Microsoft" accessDate="2026-12-08" />
+
+## Performance
+
+Object storage trades latency for throughput and scale. AWS documents small-object latencies of roughly 100 to 200 milliseconds for S3, and request rates of at least 3,500 PUT, COPY, POST or DELETE and 11,000 GET or HEAD requests per second per partitioned prefix, scaling higher as traffic grows. While S3 scales a prefix, clients can receive `503 Slow Down` errors.<Ref name="perf" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance.html" title="Best practices design patterns: optimizing Amazon S3 performance" publisher="Amazon Web Services" accessDate="2026-12-08" /> Analytics engines hide the latency by reading many objects in parallel; AWS notes that data lake applications aggregate throughput across many instances.<Ref name="perf" />
+
+Because every request costs time, a table made of many tiny files is slow to read: see [small files problem](/wiki/Small_files_problem). Lower-latency storage classes exist for hot data, such as [S3 Express One Zone](/wiki/S3_Express_One_Zone).
+
+## Costs
+
+Cloud object stores charge separately for several things, and the split matters for lakehouse design. On Amazon S3 the main items are storage (per GB-month, by storage class), requests (per thousand, by request type), data retrieval for some classes, and data transfer out.<Ref name="pricing" url="https://aws.amazon.com/s3/pricing/" title="Amazon S3 pricing" publisher="Amazon Web Services" accessDate="2026-12-08" /> Data transferred in from the internet, and data transferred from S3 to other AWS services in the same Region, is not charged.<Ref name="pricing" /> The result is that storing data is cheap, but a workload that makes many small requests, or that reads data from another Region or cloud, can cost more in requests and transfer than in storage.
+
+S3 also offers storage classes for colder data, from S3 Standard-IA and One Zone-IA to the S3 Glacier classes, and S3 Intelligent-Tiering, which moves objects between access tiers as their access pattern changes.<Ref name="s3what" /> See [tiered storage](/wiki/Tiered_storage).
+
+## Why lakehouses use object storage
+
+- **Storage apart from compute.** Data on an object store outlives any cluster, and many engines can read the same files. This is the basis of [storage and compute separation](/wiki/Storage_and_compute_separation).
+- **Open formats on a common API.** Engines such as [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino) and [DuckDB](/wiki/DuckDB) all read Parquet files over the S3 API, so a table is not tied to one engine.
+- **Table formats fit object semantics.** The [Apache Iceberg](/wiki/Apache_Iceberg) spec asks storage only for in-place writes (files are never changed after they are written), seekable reads and deletes, and says these fit object stores such as S3. It tracks files in metadata instead of listing directories, and commits by swapping a metadata pointer in a catalog instead of renaming files.<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Delta Lake](/wiki/Delta_Lake) and [Apache Hudi](/wiki/Apache_Hudi) likewise keep a log of the files in each version.
+- **Durability and scale without operating a file system.** A cloud object store is a managed service. Self-hosted stores such as [Ceph](/wiki/Ceph), [SeaweedFS](/wiki/SeaweedFS) and [Apache Ozone](/wiki/Apache_Ozone) offer the S3 API on owned hardware, as [HDFS](/wiki/HDFS) clusters did for earlier data lakes.
+
+## Example
+
+The same Parquet file, read by DuckDB from an S3 bucket, after loading its `httpfs` extension:
+
+```sql
+INSTALL httpfs;
+LOAD httpfs;
+SELECT count(*) FROM 's3://example-bucket/sales/2026/part-0001.parquet';
+```
+
+## See also
+
+- [Amazon S3 consistency model](/wiki/Amazon_S3_consistency_model)
+- [S3 Express One Zone](/wiki/S3_Express_One_Zone)
+- [Storage and compute separation](/wiki/Storage_and_compute_separation)
+- [Tiered storage](/wiki/Tiered_storage)
+- [HDFS](/wiki/HDFS)
+- [MinIO](/wiki/MinIO)
+- [Category:Object storage](/wiki/Category:Object_storage)
+
+## References
+
+<References />
