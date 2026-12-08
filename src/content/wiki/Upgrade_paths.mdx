@@ -1,0 +1,52 @@
+---
+title: Upgrade paths
+description: Upgrade paths in the open lakehouse are the routes for moving engines such as Apache Spark, their language runtimes, and table formats such as Apache Iceberg and Delta Lake to newer versions. This hub page links to the detailed guides.
+categories: [Apache Spark, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Spark versioning policy and news list on spark.apache.org, the Apache Iceberg table spec (format versioning) and TableMetadata.java and docs/docs/configuration.md at apache-iceberg-1.12.0, and the Delta Lake "How does Delta Lake manage feature compatibility?" and "Drop Delta table features" pages
+navbox: true
+---
+
+**Upgrade paths** in the [open lakehouse](/wiki/Open_lakehouse) are the routes for moving engines such as [Apache Spark](/wiki/Apache_Spark), their language runtimes, and table formats such as [Apache Iceberg](/wiki/Apache_Iceberg) and [Delta Lake](/wiki/Delta_Lake) to newer versions. Engine upgrades change behaviour and platform requirements; table format upgrades change what every reader and writer of a table must support. This page is a hub: it lists the questions to check and links to the pages that answer them.
+
+## Apache Spark
+
+| Question | Page |
+|---|---|
+| What breaks when moving from Spark 3.5 to Spark 4? | [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration) |
+| Which Java versions does each Spark release support? | [Java versions for Spark](/wiki/Java_versions_for_Spark) |
+| Which Python versions does each PySpark release support? | [Python versions for PySpark](/wiki/Python_versions_for_PySpark) |
+| Which Scala version must libraries be built for? | [Scala 2.12 and 2.13 in Spark](/wiki/Scala_2.12_and_2.13_in_Spark) |
+| What changed in SQL semantics? | [Spark SQL ANSI mode](/wiki/Spark_SQL_ANSI_mode) |
+| Which features were removed or deprecated? | [Apache Mesos support in Spark](/wiki/Apache_Mesos_support_in_Spark), [SparkR](/wiki/SparkR), [Category:Deprecated](/wiki/Category:Deprecated) |
+
+Spark versions are numbered `[MAJOR].[FEATURE].[MAINTENANCE]`. Under the versioning policy, major releases may include breaking changes and API removals, feature releases may add public APIs but not change or remove them, and maintenance releases contain only bug fixes and security patches.<Ref name="policy" url="https://spark.apache.org/versioning-policy.html" title="Versioning Policy" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The policy also says that feature releases must not change SQL semantics, execution behaviour or configuration defaults, so most behaviour changes arrive with a major release.<Ref name="policy" />
+
+Starting with Spark 4.3.0, the policy plans a feature release every three months and a major release every twelve months. The last feature release of each major line is the long-term support (LTS) release and is maintained for 18 months; other release branches are maintained for 6 months. For the 4.x line the LTS is planned to be Spark 4.5.0, and the 4.2.x line keeps the 18-month window it was promised before the change.<Ref name="policy" /> As an exception, Spark 3.5.x has an extended LTS period that ends in November 2027, during which it receives only security fixes.<Ref name="policy" /> When this page was checked, the latest releases were Spark 4.3.0 (30 October 2026) and Spark 3.5.10 (22 November 2026).<Ref url="https://spark.apache.org/news/index.html" title="News" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Table formats
+
+Upgrading the engine library that reads a table and upgrading the table itself are separate steps. A newer library can usually read older tables; upgrading a table's format or protocol version can lock out older readers and writers, so it is done only after every engine that uses the table supports the new version.
+
+### Apache Iceberg format versions
+
+An Iceberg table records its format version in its metadata, set by the `format-version` table property, which defaults to 2 since Iceberg 1.4.0.<Ref name="iceconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="docs/docs/configuration.md at apache-iceberg-1.12.0" publisher="GitHub (apache/iceberg)" accessDate="2026-12-08" /> Version 1 defines analytic tables, version 2 adds row-level deletes, and version 3 adds new types and capabilities; version 4 is under active development and has not been formally adopted.<Ref name="icespec" url="https://iceberg.apache.org/spec/#format-versioning" title="Iceberg Table Spec: Format Versioning" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The spec increments the version only for changes that older readers would not read correctly, and version 1 data and metadata files stay valid after a table is upgraded to version 2, so an upgrade does not rewrite the metadata tree.<Ref name="icespec" />
+
+The Iceberg Java library allows a table's format version to be raised but rejects a downgrade with the error "Cannot downgrade".<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java at apache-iceberg-1.12.0" publisher="GitHub (apache/iceberg)" accessDate="2026-12-08" />
+
+### Delta Lake protocol versions and table features
+
+A Delta table declares a read protocol and a write protocol, as minimum reader and writer versions or as a list of table features. Delta Lake features are backwards compatible, so a newer Delta Lake release can read and write tables written by an older one; enabling some features breaks forward compatibility, and every workload that uses the table must then run a Delta Lake version that supports them.<Ref name="deltaver" url="https://docs.delta.io/versioning/" title="How does Delta Lake manage feature compatibility?" publisher="Delta Lake" accessDate="2026-12-08" /> The Delta Lake documentation warns that protocol version upgrades are irreversible.<Ref name="deltaver" /> Since Delta Lake 4.0.0 some table features can be removed with `ALTER TABLE ... DROP FEATURE`, with a legacy implementation available since Delta Lake 3.0.0.<Ref url="https://docs.delta.io/delta-drop-feature/" title="Drop Delta table features" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## See also
+
+- [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration)
+- [Java versions for Spark](/wiki/Java_versions_for_Spark)
+- [Python versions for PySpark](/wiki/Python_versions_for_PySpark)
+- [Open table format](/wiki/Open_table_format)
+- [Disaster recovery for table formats](/wiki/Disaster_recovery_for_table_formats)
+
+## References
+
+<References />
