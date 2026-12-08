@@ -67,7 +67,16 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   { group: "Storage and licensing", links: ["Open source license", "Open core", "Business Source License", "MinIO"] },
-  { group: "Open source governance", links: ["Apache voting", "Release candidate (ASF)", "SPIP", "JIRA (Apache)"] },
+  {
+    group: "Open source governance",
+    links: [
+      "Vendor neutrality",
+      "Apache voting",
+      "Release candidate (ASF)",
+      "SPIP",
+      "JIRA (Apache)",
+    ],
+  },
   { group: "People", links: [["Category:People", "People"]] },
   {
     group: "Reference",
