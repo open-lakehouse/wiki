@@ -1,0 +1,81 @@
+---
+title: S3 Express One Zone
+description: S3 Express One Zone is an Amazon S3 storage class that keeps objects in one AWS Availability Zone, in a bucket type called a directory bucket, for single-digit millisecond access. Lakehouses use it for hot or temporary data rather than as the only copy of a table.
+categories: [Object storage]
+verified:
+  date: "2026-12-08"
+  against: the Amazon S3 User Guide (High performance workloads, Differences for directory buckets, Directory bucket naming rules, data consistency model), the RenameObject API reference, the AWS announcements of 28 November 2023 and 21 November 2024, HADOOP-18996, apache/iceberg PR 11021 and the Delta Lake protocol at v4.4.1
+infobox:
+  type: software
+  developer: Amazon Web Services
+  initial_release: 28 November 2023
+  type_of: Single-Availability-Zone storage class of Amazon S3, stored in directory buckets
+  license: Proprietary (cloud service)
+  website: "[S3 Express One Zone documentation](https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-bucket-high-performance.html)"
+  related: "[Object storage](/wiki/Object_storage), [Amazon S3 consistency model](/wiki/Amazon_S3_consistency_model), [Tiered storage](/wiki/Tiered_storage)"
+navbox: true
+---
+
+**S3 Express One Zone** is an Amazon S3 storage class that keeps objects in a single AWS Availability Zone, in a separate bucket type called a **directory bucket**, so that compute in the same zone can read and write them with single-digit millisecond latency.<Ref name="hp" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-bucket-high-performance.html" title="High performance workloads (S3 Express One Zone)" publisher="Amazon Web Services" accessDate="2026-12-08" /> It speaks the S3 API, but directory buckets differ from ordinary S3 buckets in naming, listing order, authorization and supported features. In a lakehouse it is a fast tier for hot or temporary data, not a replacement for the multi-zone storage that usually holds a table's only durable copy.
+
+## History
+
+AWS announced S3 Express One Zone on 28 November 2023, available at launch in four Regions: US East (N. Virginia), US West (Oregon), Asia Pacific (Tokyo) and Europe (Stockholm). The announcement claimed data access up to 10 times faster and request costs 50% lower than S3 Standard.<Ref name="launch" url="https://aws.amazon.com/about-aws/whats-new/2023/11/amazon-s3-express-one-zone-storage-class/" title="Announcing the new Amazon S3 Express One Zone high performance storage class" publisher="Amazon Web Services" date="2023-11-28" accessDate="2026-12-08" /> The current S3 User Guide gives request costs 80% lower than S3 Standard.<Ref name="hp" />
+
+In November 2024 AWS added appends: an application can add data to the end of an existing object in a directory bucket, which S3 had never allowed before.<Ref name="append" url="https://aws.amazon.com/about-aws/whats-new/2024/11/amazon-s3-express-one-zone-append-data-object/" title="Amazon S3 Express One Zone now supports the ability to append data to an object" publisher="Amazon Web Services" date="2024-11-21" accessDate="2026-12-08" /> Later, a `RenameObject` API was added that renames an object within a directory bucket, with optional `If-None-Match` and `If-Match` conditions on the destination; it is supported only for the S3 Express One Zone storage class.<Ref name="rename" url="https://docs.aws.amazon.com/AmazonS3/latest/API/API_RenameObject.html" title="RenameObject (Amazon S3 API Reference)" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+## How it works
+
+- **One Availability Zone.** The customer picks the Region and Availability Zone when creating a directory bucket. Data is stored redundantly on several devices within that zone, but not across zones. The class is designed for 99.95% availability within the zone, and AWS recommends placing the bucket in the same zone as the EC2, EKS or ECS compute that uses it.<Ref name="hp" />
+- **Directory buckets.** Directory buckets organize keys into real directories instead of the flat namespace of general purpose buckets.<Ref name="s3what" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html" title="What is Amazon S3?" publisher="Amazon Web Services" accessDate="2026-12-08" /> A bucket's name ends with the zone ID and `--x-s3`, for example `analytics-cache--usw2-az1--x-s3`, and it must be unique within its zone.<Ref url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-bucket-naming-rules.html" title="Directory bucket naming rules" publisher="Amazon Web Services" accessDate="2026-12-08" />
+- **Regional and Zonal endpoints.** Bucket operations such as `CreateBucket` go to a Regional endpoint; object operations such as `PutObject` go to a Zonal endpoint.<Ref name="hp" />
+- **Session-based authorization.** Clients call `CreateSession` to get temporary credentials scoped to one directory bucket, which expire after 5 minutes. The AWS SDKs create and refresh sessions automatically.<Ref name="hp" />
+- **Consistency.** As in the rest of S3, PUT and DELETE requests on directory buckets are strongly read-after-write consistent.<Ref name="hp" /> See [Amazon S3 consistency model](/wiki/Amazon_S3_consistency_model).
+
+## Differences from general purpose buckets
+
+| | General purpose bucket (S3 Standard) | Directory bucket (S3 Express One Zone) |
+|---|---|---|
+| **Placement** | Redundant across Availability Zones<Ref name="s3what" /> | One Availability Zone, chosen by the customer<Ref name="hp" /> |
+| **Namespace** | Flat keys; "folders" are a naming convention<Ref name="s3what" /> | Hierarchical directories<Ref name="s3what" /> |
+| **`ListObjectsV2` order** | Lexicographic by key<Ref name="keys" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-keys.html" title="Naming Amazon S3 objects" publisher="Amazon Web Services" accessDate="2026-12-08" /> | Not lexicographic; prefixes must end in `/`, the only allowed delimiter<Ref name="diff" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-differences.html" title="Differences for directory buckets" publisher="Amazon Web Services" accessDate="2026-12-08" /> |
+| **Append and rename** | Not supported | Append to an existing object; `RenameObject` within the bucket<Ref name="append" /><Ref name="rename" /> |
+| **Versioning, replication, Object Lock, object tags, lifecycle transitions, event notifications** | Supported | Not supported<Ref name="diff" /> |
+| **Encryption** | SSE-S3, SSE-KMS, DSSE-KMS and SSE-C | SSE-S3 (default) and SSE-KMS only; DSSE-KMS and SSE-C are not supported<Ref name="hp" /><Ref name="diff" /> |
+
+Directory buckets also use random ETags instead of MD5 checksums, and deleting the last object under a directory also deletes the now-empty directories in its path.<Ref name="diff" />
+
+## Use in a lakehouse
+
+AWS describes the class as suited to analytics and machine learning workloads with many small or random accesses, and lists Amazon EMR, Athena, Glue and SageMaker among the services that work with it.<Ref name="hp" /> In open source, the Hadoop S3A connector gained full support for S3 Express One Zone in Hadoop 3.4.0 (HADOOP-18996), which lets [Apache Spark](/wiki/Apache_Spark) jobs read and write directory buckets through `s3a://` paths.<Ref url="https://issues.apache.org/jira/browse/HADOOP-18996" title="HADOOP-18996: S3A to provide full support for S3 Express One Zone" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Apache Iceberg](/wiki/Apache_Iceberg)'s `S3FileIO` was changed in Iceberg 1.7.0 to list directory buckets correctly, by ending listing prefixes with `/` (PR 11021).<Ref url="https://github.com/apache/iceberg/pull/11021" title="AWS: Support S3 directory bucket listing (#11021)" publisher="GitHub (apache/iceberg)" date="2024-10-24" accessDate="2026-12-08" />
+
+Three properties decide whether a lakehouse workload fits:
+
+- **Durability scope.** Data in a directory bucket is not stored across Availability Zones, and the S3 console asks the user to acknowledge that in an Availability Zone outage the data might be unavailable or lost.<Ref url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-bucket-create.html" title="Creating directory buckets in an Availability Zone" publisher="Amazon Web Services" accessDate="2026-12-08" /> It fits data that can be recreated or that also has a durable copy elsewhere, such as intermediate and [shuffle](/wiki/Shuffle) data, caches of hot files, staging files for ingest, and training data that ML jobs read repeatedly.
+- **Listing order.** Formats and tools that find files by listing in key order may not work. The [Delta Lake](/wiki/Delta_Lake) protocol notes that its checkpoint-based log discovery relies on storage systems with lexicographically sorted, paginated listing.<Ref url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md#last-checkpoint-file" title="Delta Transaction Log Protocol (v4.4.1), Last Checkpoint File" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Iceberg tracks files in metadata and does not depend on listing order for reads.
+- **Missing features.** No versioning, replication, Object Lock or lifecycle transitions means that backups, retention and tiering to colder classes have to be handled by the application.<Ref name="diff" /> See [tiered storage](/wiki/Tiered_storage).
+
+## Example
+
+Creating a directory bucket and copying a Parquet file into it with the AWS CLI:
+
+```bash
+aws s3api create-bucket \
+  --bucket analytics-cache--usw2-az1--x-s3 \
+  --create-bucket-configuration \
+  'Location={Type=AvailabilityZone,Name=usw2-az1},Bucket={DataRedundancy=SingleAvailabilityZone,Type=Directory}' \
+  --region us-west-2
+
+aws s3 cp part-0001.parquet s3://analytics-cache--usw2-az1--x-s3/sales/part-0001.parquet
+```
+
+## See also
+
+- [Object storage](/wiki/Object_storage)
+- [Amazon S3 consistency model](/wiki/Amazon_S3_consistency_model)
+- [Tiered storage](/wiki/Tiered_storage)
+- [Storage and compute separation](/wiki/Storage_and_compute_separation)
+
+## References
+
+<References />

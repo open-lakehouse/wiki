@@ -71,6 +71,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     links: [
       "Object storage",
       "Amazon S3 consistency model",
+      "S3 Express One Zone",
       "MinIO",
       "Business Source License",
     ],
