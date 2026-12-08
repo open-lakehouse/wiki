@@ -1,0 +1,88 @@
+---
+title: Parquet footer
+description: The Parquet footer is the file metadata at the end of an Apache Parquet file, a Thrift-encoded FileMetaData structure followed by its length and the magic bytes PAR1, which a reader must parse before it can read any data.
+categories: [Concepts, Glossary terms, Apache Parquet]
+verified:
+  date: "2026-12-08"
+  against: README.md, PageIndex.md, Encryption.md and parquet.thrift at apache-parquet-format-2.14.0; apache/parquet-format issue 530 and pull requests 564 and 623; cpp/src/parquet/file_reader.cc and properties.h at apache-arrow-26.0.1; ParquetProperties.java at apache-parquet-1.18.2; the Apache Iceberg spec at apache-iceberg-1.12.0; the example was run with PyArrow 26.0.0
+infobox:
+  type: concept
+  also_known_as: File metadata, FileMetaData
+  field: Data storage formats
+  key_parts: FileMetaData (schema, row groups, column chunk metadata, key-value metadata), 4-byte length, magic PAR1
+  implementations: "[Apache Parquet](/wiki/Apache_Parquet)"
+  related: "[Parquet row group](/wiki/Parquet_row_group), [Parquet page and page index](/wiki/Parquet_page_and_page_index), [Parquet modular encryption](/wiki/Parquet_modular_encryption)"
+navbox: true
+---
+
+The **Parquet footer** is the file metadata at the end of an [Apache Parquet](/wiki/Apache_Parquet) file, a Thrift-encoded `FileMetaData` structure followed by its length and the magic bytes `PAR1`, which a reader must parse before it can read any data. The footer holds the schema and, for every [row group](/wiki/Parquet_row_group) and column, where the column chunk starts and what statistics it has.<Ref name="readme" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/README.md" title="parquet-format README (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Writing the metadata last lets a writer produce a file in one pass, but it also means that reading any part of a file starts with reading and decoding its footer. For files with many columns and row groups, that step can dominate the cost of a small read.
+
+## Layout
+
+A Parquet file ends with:<Ref name="readme" />
+
+```text
+... column chunks ...
+File Metadata            (Thrift FileMetaData, TCompactProtocol)
+4-byte length of the file metadata, little endian
+4-byte magic number "PAR1"
+```
+
+All Thrift structures in Parquet are serialized with the compact protocol.<Ref name="readme" /> The `FileMetaData` structure contains:<Ref name="thrift" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/src/main/thrift/parquet.thrift" title="parquet.thrift (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Field | Contents |
+|---|---|
+| `version` | File version; writers should write 1, and readers should accept 1 and 2 |
+| `schema` | The schema tree, flattened depth-first into a list of `SchemaElement` |
+| `num_rows` | Rows in the file |
+| `row_groups` | One `RowGroup` per row group, each with one `ColumnChunk` per column |
+| `key_value_metadata` | Optional application metadata, for example a serialized Arrow or Spark schema |
+| `created_by` | The writing application and version |
+| `column_orders` | The sort order used for each column's statistics |
+| `encryption_algorithm`, `footer_signing_key_metadata` | Only in encrypted files with a plaintext footer |
+
+Each `ColumnChunk` carries a `ColumnMetaData` with the column's type, encodings, path in the schema, codec, value count, sizes, page offsets, statistics, and optional bloom filter and size statistics. It also records the offsets and lengths of the column's [page index](/wiki/Parquet_page_and_page_index).<Ref name="thrift" />
+
+## Reading cost
+
+To open a file, a reader reads the last 8 bytes to get the metadata length and check the magic number, then reads and decodes the metadata. Only then does it know where the column chunks it needs are.<Ref name="readme" /> Arrow C++ reduces the round trips by reading the last 64 KiB of the file speculatively (`kDefaultFooterReadSize`); if the metadata is longer, it issues a second read for the rest.<Ref name="arrowreader" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/cpp/src/parquet/file_reader.cc" title="parquet/file_reader.cc (apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="arrowprops" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/cpp/src/parquet/properties.h" title="parquet/properties.h (apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Because `row_groups` holds one `ColumnChunk` per column per row group, the footer grows with the product of the two.<Ref name="thrift" /> PyArrow 26.0.0, with its default settings, wrote these footers for files of INT64 columns with 100 rows per row group:
+
+| Columns | Row groups | Footer size |
+|---|---|---|
+| 10 | 1 | 2,011 bytes |
+| 10 | 100 | 109,618 bytes |
+| 1,000 | 1 | 191,763 bytes |
+| 1,000 | 100 | 11,170,456 bytes |
+
+A reader that needs a few columns of such a file still reads the whole footer first. Arrow C++ guards against corrupt or hostile footers with decoding limits, by default 100,000,000 bytes for strings and 1,000,000 elements for containers.<Ref name="arrowprops" />
+
+## Keeping footers small
+
+- **Fewer, larger row groups.** Each row group adds a full set of column chunk entries.<Ref name="thrift" />
+- **Truncated statistics.** Long string minimum and maximum values are stored in the footer; writers can truncate them, and the `is_min_value_exact` and `is_max_value_exact` flags record that they did.<Ref name="thrift" /> parquet-java does not truncate row group statistics by default, but truncates page index bounds to 64 bytes.<Ref name="pjprops" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-column/src/main/java/org/apache/parquet/column/ParquetProperties.java" title="ParquetProperties.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Index data outside the footer.** The page index is stored near the footer but outside `FileMetaData`, so that readers that do not need it do not pay to read or decode it.<Ref name="pageindex" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/PageIndex.md" title="Parquet Page Index (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Statistics in table metadata.** [Table formats](/wiki/File_format_vs_table_format) keep per-file statistics in their own metadata, so planners can skip whole files without opening their footers. Iceberg manifests, for example, store column sizes, value counts and lower and upper bounds for each data file.<Ref name="iceberg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Some systems also wrote summary `_metadata` files that combined the footers of many Parquet files. The specification notes that these were never formally specified and may be problematic for correctness, and that `ColumnChunk.file_path` has no other known use.<Ref name="thrift" />
+
+## Proposals for a new footer
+
+The Parquet community is discussing changes to the footer for wide files. Issue 530 on apache/parquet-format proposes an optional footer encoded with FlatBuffers, citing files with thousands of leaf columns, which it notes are increasingly common in AI datasets, and the serial dependency between resolving the footer and reading data.<Ref url="https://github.com/apache/parquet-format/issues/530" title="Add FlatBuffers footer to speed up metadata parsing (apache/parquet-format#530)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Related open pull requests propose a modular footer Thrift definition (#623) and making `ColumnMetaData.path_in_schema` optional (#564).<Ref url="https://github.com/apache/parquet-format/pull/623" title="GH-622: Modular footer thrift definition (apache/parquet-format#623)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://github.com/apache/parquet-format/pull/564" title="GH-563: Make ColumnMetaData.path_in_schema optional (apache/parquet-format#564)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> As of parquet-format 2.14.0 none of these is part of the specification.
+
+## Failure and encryption
+
+The footer is a single point of failure: if the file metadata is corrupt, the whole file is lost, and if an error happens while the footer is being written, all the data already written is unreadable.<Ref name="readme" /> In [encrypted](/wiki/Parquet_modular_encryption) files the footer can itself be encrypted; such files end with the magic bytes `PARE` instead of `PAR1`, which tells older readers that they cannot read the file.<Ref url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/Encryption.md" title="Parquet Modular Encryption (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Parquet row group](/wiki/Parquet_row_group)
+- [Parquet page and page index](/wiki/Parquet_page_and_page_index)
+- [Parquet modular encryption](/wiki/Parquet_modular_encryption)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />
