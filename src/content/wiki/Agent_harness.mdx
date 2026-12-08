@@ -1,0 +1,94 @@
+---
+title: Agent harness
+description: An agent harness is the software that runs a large language model in a loop, executes the tool calls the model requests, manages its context and enforces the permission policy set by the operator.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: "the Claude Code documentation on permissions, permission modes, hooks and sandboxing (code.claude.com); the OpenAI Codex agent approvals and security documentation (learn.chatgpt.com); the Anthropic engineering posts Building effective agents and Effective harnesses for long-running agents; the Model Context Protocol architecture and tools pages"
+infobox:
+  type: concept
+  field: AI agents
+  key_parts: "Model loop, tool execution, context management, permission policy, hooks, sandbox"
+  implementations: "Claude Code, OpenAI Codex CLI, Claude Agent SDK"
+  related: "[Agentic lakehouse](/wiki/Agentic_lakehouse), [Tool calling](/wiki/Tool_calling), [Agent sandbox](/wiki/Agent_sandbox), [MCP tool safety](/wiki/MCP_tool_safety), [Model Context Protocol](/wiki/Model_Context_Protocol)"
+navbox: true
+---
+
+An **agent harness** is the software that runs a large language model (LLM) in a loop, carries out the tool calls the model asks for, returns the results to the model, manages what the model sees and enforces the permission policy that the operator sets. The model only produces text, including text that requests an action. The harness decides whether that action runs, where it runs and what the model is told afterwards.<Ref name="effective" url="https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents" title="Effective harnesses for long-running agents" publisher="Anthropic" date="2025-11-26" accessDate="2026-12-08" />
+
+## What the harness does
+
+A harness performs five jobs around the model.
+
+- **Model calls.** It sends the conversation and the tool definitions to the model and reads the reply.
+- **Tool execution.** It parses each requested tool call, checks it, runs it and returns the output as a new message.
+- **Context management.** It decides what stays in the model's context window. Long sessions are condensed (a step often called compaction), and state that must survive is written to files outside the window.<Ref name="effective" />
+- **Permission policy.** For each call it decides whether to allow the call, ask a person, or deny it.<Ref name="cc-perm" url="https://code.claude.com/docs/en/permissions" title="Configure permissions" publisher="Anthropic" accessDate="2026-12-08" />
+- **Hooks and sandboxing.** It runs custom checks before or after a call, and it can restrict which files and network hosts a process reaches.<Ref name="cc-sandbox" url="https://code.claude.com/docs/en/sandboxing" title="Sandboxing" publisher="Anthropic" accessDate="2026-12-08" />
+
+## The loop
+
+Anthropic's engineering guide calls a harness the surrounding system that runs the model in a loop, gives it tools and manages its context.<Ref name="effective" /> The core loop is short. The following pseudocode is illustrative and does not come from any product.
+
+```python
+messages = [user_request]
+while True:
+    reply = model(messages, tools=tool_definitions)
+    if not reply.tool_calls:
+        break                          # the model answered in plain text
+    for call in reply.tool_calls:
+        decision = policy(call)        # "allow", "ask" or "deny"
+        if decision == "ask":
+            decision = ask_person(call)
+        if decision == "allow":
+            result = run_in_sandbox(call)
+        else:
+            result = "denied by policy"
+        messages.append(result)
+```
+
+Each pass through the loop is one model call. The loop ends when the model replies without a tool request.
+
+## Permission policy
+
+The permission policy is the part of the harness that most distinguishes it from a plain chat interface. A rule can allow a tool call, require a person to approve it, or deny it. Claude Code evaluates its rules in a fixed order: deny rules first, then ask rules, then allow rules. The first matching rule decides the outcome, and a more specific allow rule does not override a broader deny rule.<Ref name="cc-perm" />
+
+Harnesses also offer permission modes that set the default for a session. Claude Code lists the modes `default`, `acceptEdits`, `plan`, `auto`, `dontAsk` and `bypassPermissions`. Its documentation says that the `auto` mode uses a separate classifier model to review each action, which reduces prompts but does not guarantee safety, and that `bypassPermissions` should be used only in isolated environments such as containers or virtual machines.<Ref name="cc-modes" url="https://code.claude.com/docs/en/permission-modes" title="Permission modes" publisher="Anthropic" accessDate="2026-12-08" /><Ref name="cc-perm" />
+
+OpenAI's Codex CLI separates two settings. The approval policy controls when the agent asks before acting, with the values `on-request` and `never` in the current documentation. The sandbox mode controls what the agent can touch, with the values `read-only`, `workspace-write` and `danger-full-access`. The documentation states that the agent runs with network access turned off by default.<Ref name="codex" url="https://learn.chatgpt.com/docs/agent-approvals-security" title="Agent approvals and security" publisher="OpenAI" accessDate="2026-12-08" />
+
+| Harness | Approval settings | Sandbox settings |
+|---|---|---|
+| Claude Code | Permission modes and allow, ask and deny rules | Filesystem and network restrictions through the sandbox setting |
+| Codex CLI | `on-request`, `never` | `read-only`, `workspace-write`, `danger-full-access` |
+
+Rules are enforced by the harness, not by the model. A prompt or a project instruction file can shape what the model attempts, but it does not change the rules that the harness applies.<Ref name="cc-perm" />
+
+## Hooks
+
+A hook is a command or handler that the harness runs at a defined point in the loop. Claude Code's hooks reference lists events such as `PreToolUse`, which runs before a permission prompt, and `PostToolUse`, which runs after a tool call finishes.<Ref name="cc-hooks" url="https://code.claude.com/docs/en/hooks" title="Hooks reference" publisher="Anthropic" accessDate="2026-12-08" />
+
+For a `PreToolUse` hook, the harness reads a decision of `allow`, `deny` or `ask`. A command hook that exits with code 2 blocks the tool call. A hook decision does not override a deny rule: a matching deny rule still blocks the call even when the hook returns `allow`.<Ref name="cc-perm" /> Hooks therefore add checks, but they do not replace the policy.
+
+## How it differs from related terms
+
+- **Model.** The model generates text and tool requests. It executes nothing on its own. The harness supplies the execution.
+- **Agent.** Anthropic's engineering guide defines agents as systems in which LLMs dynamically direct their own processes and tool usage, in contrast to workflows, in which LLMs and tools follow predefined code paths.<Ref name="bae" url="https://www.anthropic.com/engineering/building-effective-agents" title="Building effective agents" publisher="Anthropic" date="2024-12-19" accessDate="2026-12-08" /> The harness is the runtime that makes the agent operate. The same harness can run an agent or a fixed workflow.
+- **Tool calling.** Tool calling is the model's ability to emit a structured request for a named function. The harness receives that request and decides whether and how to execute it.
+- **Model Context Protocol (MCP).** MCP defines how tools and data are exposed by servers. In the MCP architecture, the host is the LLM application that creates clients, enforces security policy and obtains consent, which is the role a harness plays for MCP servers.<Ref name="mcp-arch" url="https://modelcontextprotocol.io/specification/2026-07-28/architecture" title="Architecture" publisher="Model Context Protocol" accessDate="2026-12-08" />
+
+## Context across sessions
+
+Anthropic's post on long-running agents describes a harness whose sessions each start with a fresh context window. Its recommended pattern keeps state in files and git history: an initial session creates a progress log and a feature list, and each later session reads those files and the git log, makes one incremental change and ends with a commit and a progress update.<Ref name="effective" /> This is one way a harness keeps work consistent when no single context window can hold the whole task.
+
+## See also
+
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+- [Tool calling](/wiki/Tool_calling)
+- [Agent sandbox](/wiki/Agent_sandbox)
+- [MCP tool safety](/wiki/MCP_tool_safety)
+- [Model Context Protocol](/wiki/Model_Context_Protocol)
+
+## References
+
+<References />
