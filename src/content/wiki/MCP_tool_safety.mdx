@@ -1,0 +1,112 @@
+---
+title: MCP tool safety
+description: MCP tool safety is the set of controls that decide whether an AI agent may call a tool exposed through the Model Context Protocol, and whether the call runs, waits for a person or is refused.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: "the Model Context Protocol tools page and security best practices page for revision 2026-07-28, the ToolAnnotations definition in the 2025-06-18 schema, and the Claude Code permissions documentation (code.claude.com)"
+infobox:
+  type: concept
+  field: AI agents, Data governance
+  key_parts: "Tool annotations, allow, ask and deny decisions, server-side validation, catalog grants, human approval"
+  implementations: "Claude Code permission rules, server-side input checks in MCP servers, catalog and storage grants"
+  related: "[Model Context Protocol](/wiki/Model_Context_Protocol), [Agent harness](/wiki/Agent_harness), [Agent sandbox](/wiki/Agent_sandbox), [MCP server](/wiki/MCP_server), [Agentic lakehouse](/wiki/Agentic_lakehouse)"
+navbox: true
+---
+
+**MCP tool safety** is the set of controls that decide whether an AI agent may call a tool exposed through the [Model Context Protocol](/wiki/Model_Context_Protocol) (MCP), and whether the call runs, waits for a person to approve it or is refused. For data tools, such as a query tool or a table writer, the controls decide which statements run, which namespaces they can change and which irreversible steps need a human decision. The controls operate in several places: the [agent harness](/wiki/Agent_harness), the MCP server and the data catalog.
+
+## Why tool calls need a policy
+
+In MCP, tools are designed to be model-controlled: the model can discover and invoke them based on context and the user's prompts. The specification does not mandate a user interaction model, but it says that for safety there should always be a human in the loop with the ability to deny tool invocations. Clients should show which tools are exposed, mark invocations clearly and ask for confirmation on operations.<Ref name="mcp-tools" url="https://modelcontextprotocol.io/specification/2026-07-28/server/tools" title="Tools" publisher="Model Context Protocol" accessDate="2026-12-08" />
+
+The specification splits the duties. Servers must validate all tool inputs, implement access controls, rate limit invocations and sanitize outputs. Clients should prompt for confirmation on sensitive operations, show tool inputs before the call, validate results before passing them to the model, time out calls and log usage for audit.<Ref name="mcp-tools" />
+
+## Tool annotations
+
+A tool may carry annotations that describe its behaviour. The 2025-06-18 revision of the schema defines four hints.<Ref name="mcp-schema" url="https://modelcontextprotocol.io/specification/2025-06-18/schema" title="Schema Reference" publisher="Model Context Protocol" accessDate="2026-12-08" />
+
+| Hint | Meaning in the specification | Default |
+|---|---|---|
+| `readOnlyHint` | The tool does not modify its environment | `false` |
+| `destructiveHint` | The tool may perform destructive updates; meaningful only when `readOnlyHint` is false | `true` |
+| `idempotentHint` | Repeated calls with the same arguments have no additional effect; meaningful only when `readOnlyHint` is false | `false` |
+| `openWorldHint` | The tool may interact with an open set of external entities, such as the web | `true` |
+
+The schema states that all annotations are hints and may not describe the tool faithfully. The 2026-07-28 tools page goes further: clients must consider annotations untrusted unless they come from trusted servers.<Ref name="mcp-tools" /> A policy should therefore use annotations as one input and not as the only check. A server that reports `readOnlyHint: true` on a tool that deletes rows is not made safe by that report.
+
+## Three decisions
+
+A policy assigns each call one of three decisions.
+
+- **Allow.** The call runs without a prompt. Suitable for read-only metadata lookups and for writes confined to a namespace that the agent owns.
+- **Ask.** The harness pauses and a person approves or refuses the call. Suitable for writes to shared tables, pipeline runs in production and any step that cannot be undone.
+- **Deny.** The call never runs. Suitable for operations that agents have no need for, such as dropping a table.
+
+In Claude Code, rules are written per tool, in the form `mcp__<server>__<tool>`. Deny rules are checked before ask rules, and ask rules before allow rules, so a deny rule wins over a matching allow rule.<Ref name="cc-perm" url="https://code.claude.com/docs/en/permissions" title="Configure permissions" publisher="Anthropic" accessDate="2026-12-08" /> A rule written with only a server name, or with the glob `mcp__*`, covers every tool of that server or of all servers.
+
+## Where enforcement belongs
+
+A harness rule matches the tool name. Claude Code's documentation says that matching a parameter of an MCP tool requires a deny rule passed with `--disallowedTools`, and that parameter rules for built-in tools use a different form.<Ref name="cc-perm" /> A harness rule can therefore say "run_sql needs approval" but cannot tell that a statement is a read. The check that depends on the content of an argument has to live in the MCP server or in the data platform.
+
+The practical split follows from that. The harness controls which tool may be called. The server controls what the tool accepts and returns, and runs each call with credentials that carry only the grants needed. The catalog controls which namespaces and tables those credentials can change, as described in [Agent sandbox](/wiki/Agent_sandbox).
+
+## Lakehouse examples
+
+Suppose a server exposes the following tools over a [data catalog](/wiki/Data_catalog). The policy below is an example of how the three decisions can be assigned, not a recommendation for any product.
+
+| Tool | Example use | Decision | Reason |
+|---|---|---|---|
+| `describe_table` | Read a table's schema | Allow | Metadata only; `readOnlyHint` is true |
+| `run_readonly_query` | `SELECT` against lakehouse tables | Allow | The server runs it with a read-only role, so the database refuses writes |
+| `write_sandbox_table` | Insert into a table in a sandbox namespace | Allow | The credentials grant write access to that namespace only |
+| `run_sql` | Arbitrary SQL | Ask | The client cannot classify the text, so a person decides |
+| `run_pipeline` | Update a production pipeline | Ask | Writes shared data; a run cannot be undone by the agent |
+| `drop_table` | `DROP TABLE` | Deny | Destructive and not needed by agents |
+
+The same policy as a Claude Code settings file looks like this. It uses the `permissions` keys named in the Claude Code documentation.
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "mcp__lakehouse__describe_table",
+      "mcp__lakehouse__run_readonly_query",
+      "mcp__lakehouse__write_sandbox_table"
+    ],
+    "ask": [
+      "mcp__lakehouse__run_sql",
+      "mcp__lakehouse__run_pipeline"
+    ],
+    "deny": [
+      "mcp__lakehouse__drop_table"
+    ]
+  }
+}
+```
+
+Two design points make such a policy hold. First, the tool set is split by risk, so that a read-only query is a separate tool from a general SQL tool. The harness can then allow one and ask about the other. Second, the server validates the namespace of every write against the caller's grants. The MCP specification notes that a handle returned by one call is an ordinary string, and that the server must check authorization on every call rather than trust possession of it.<Ref name="mcp-tools" />
+
+## Human approval for irreversible steps
+
+The 2026-07-28 revision lets a server pause a tool call and ask the client for more input. The server replies with an `InputRequiredResult` containing an elicitation request, and the client retries the call with the answer.<Ref name="mcp-tools" /> A server can use this to require a person's confirmation before an irreversible write, for example a form that asks the approver to type the target table name. Approval in the client and a check in the server can both apply to the same call.
+
+## Results from tools are untrusted input
+
+A tool result is data that the model reads, and it may contain text written by a third party, such as a row in a table. The specification asks clients to validate tool results before passing them to the model and asks servers to sanitize outputs. These steps reduce but do not remove the risk that instructions inside a result influence the model. A policy that keeps write tools behind an ask decision limits what such an instruction can cause.<Ref name="mcp-tools" />
+
+## Limits
+
+Tool policies control access to tools; they do not check whether the data written is correct. A tool that is allowed to write to a sandbox namespace can still write wrong values. Annotations are hints and cannot be relied on from untrusted servers. Name-based rules also need review when a server adds or renames a tool.
+
+## See also
+
+- [Model Context Protocol](/wiki/Model_Context_Protocol)
+- [Agent harness](/wiki/Agent_harness)
+- [Agent sandbox](/wiki/Agent_sandbox)
+- [MCP server](/wiki/MCP_server)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+
+## References
+
+<References />
