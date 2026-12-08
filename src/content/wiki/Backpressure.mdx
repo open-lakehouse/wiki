@@ -1,0 +1,83 @@
+---
+title: Backpressure
+description: In stream processing, backpressure is the way a pipeline slows the stages that produce data when a later stage cannot keep up, so that data waits upstream instead of overflowing memory.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the Spark 4.3.0 Structured Streaming guide, Kafka integration guide and configuration page, the Spark 4.3.0 DStreams guide, the Delta Lake streaming docs, the Apache Flink 2.3 back pressure, network memory tuning and checkpointing-under-backpressure pages, the Flink network stack blog post (2019) and the Apache Kafka 4.4 design page
+infobox:
+  type: concept
+  also_known_as: Back pressure, flow control
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Source rate limits, bounded buffers, credits, pull-based consumers
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming), [Spark Streaming (DStreams)](</wiki/Spark_Streaming_(DStreams)>), [Apache Flink](/wiki/Apache_Flink), [Apache Kafka](/wiki/Apache_Kafka) consumers"
+  related: "[Stream processing](/wiki/Stream_processing), [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>), [Streaming checkpoint](/wiki/Streaming_checkpoint)"
+navbox: true
+---
+
+In [stream processing](/wiki/Stream_processing), **backpressure** is the way a pipeline slows the stages that produce data when a later stage cannot keep up, so that data waits upstream instead of overflowing memory. The term describes both the condition (a slow operator holding back the ones before it) and the mechanisms that cause it on purpose. Engines differ in where they apply it: [Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark) limits how much each micro-batch reads from the source, while [Apache Flink](/wiki/Apache_Flink) limits how much data each operator may send to the next one.
+
+## Why streaming systems need it
+
+A stream has no end, so a stage that is slower than its input either buffers without limit, drops data or makes its input slow down. Backpressure is the third choice. The Flink documentation describes a back pressured task as one that produces data faster than the operators after it can consume; the pressure propagates against the direction of the data, from sinks back toward sources.<Ref name="flinkbp" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/ops/monitoring/back_pressure/" title="Monitoring Back Pressure (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+When the source is a durable log such as [Apache Kafka](/wiki/Apache_Kafka), slowing down is safe: unread records stay in the log, and the consumer reads them later. The Kafka design documentation gives this as a reason for its pull model. In a push system the broker controls the rate, and a consumer slower than the producer is overwhelmed; in a pull system the consumer falls behind and catches up when it can.<Ref name="kafkadesign" url="https://kafka.apache.org/44/design/design/" title="Design (Apache Kafka 4.4 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The growing gap between the newest record and the consumer's position is usually monitored as consumer lag.
+
+## Structured Streaming: rate limits per micro-batch
+
+In Structured Streaming's default micro-batch mode, a batch starts only after the previous one finishes. With a processing-time trigger, if a batch takes longer than the interval, the next batch starts as soon as the previous one completes instead of queueing more batches.<Ref name="ssapis" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html" title="Structured Streaming: APIs on DataFrames and Datasets (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Each batch reads the new data that is available when it is planned, so a slow query reads larger batches rather than buffering inside Spark.
+
+To keep batch size bounded, Structured Streaming offers per-source options that cap how much one trigger reads. These are static limits set by the user, not a feedback loop:
+
+| Source | Options | Default |
+|---|---|---|
+| Kafka | `maxOffsetsPerTrigger` caps the offsets per trigger, split across topic partitions in proportion to their volume; `minOffsetsPerTrigger` waits for a minimum, up to `maxTriggerDelay`<Ref name="sskafka" url="https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-kafka-integration.html" title="Structured Streaming + Kafka Integration Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | No cap; `maxTriggerDelay` is 15 minutes<Ref name="sskafka" /> |
+| Files | `maxFilesPerTrigger` or `maxBytesPerTrigger` (only one of the two); a batch always reads at least one file<Ref name="ssapis" /> | No cap<Ref name="ssapis" /> |
+| [Delta Lake](/wiki/Delta_Lake) table | `maxFilesPerTrigger` and `maxBytesPerTrigger` (a soft maximum); both may be set<Ref name="deltastream" url="https://docs.delta.io/delta-streaming/" title="Table streaming reads and writes" publisher="Delta Lake" accessDate="2026-12-08" /> | 1000 files; no byte cap<Ref name="deltastream" /> |
+
+The older [Spark Streaming (DStreams)](</wiki/Spark_Streaming_(DStreams)>) API had an automatic mechanism. Setting `spark.streaming.backpressure.enabled` (added in Spark 1.5, default `false`) makes Spark adjust the receiving rate from batch scheduling delays and processing times, bounded by `spark.streaming.receiver.maxRate` and `spark.streaming.kafka.maxRatePerPartition` when they are set.<Ref name="sconf" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="dstreams" url="https://spark.apache.org/docs/4.3.0/streaming-programming-guide.html" title="Spark Streaming Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Spark 4.3.0 configuration page lists these settings only under Spark Streaming, and the Structured Streaming guide does not describe an equivalent.<Ref name="sconf" /><Ref name="ssapis" />
+
+## Flink: credit-based flow control
+
+Flink runs long-lived operators that exchange data through network buffers. A task that has no free output buffer is blocked, and Flink counts it as back pressured.<Ref name="flinkbp" /> Before Flink 1.5, many logical channels shared one TCP connection, so one slow receiver that stopped reading could also stall other receivers on the same connection.<Ref name="flinknet" url="https://flink.apache.org/2019/06/05/a-deep-dive-into-flinks-network-stack/" title="A Deep-Dive into Flink's Network Stack" publisher="Apache Software Foundation (Apache Flink blog)" date="2019-06-05" accessDate="2026-12-08" />
+
+Flink 1.5 introduced **credit-based flow control**. Each receiving channel has its own exclusive buffers plus access to a shared pool of floating buffers, and it announces free buffers to the sender as credits, one credit per buffer. The sender forwards a buffer only when it holds a credit, and tells the receiver how large its backlog is so that the receiver can ask for floating buffers. When a receiver falls behind, its credit drops to zero and only that logical channel stops; the shared connection keeps serving others.<Ref name="flinknet" />
+
+Two later features deal with the side effects of backpressure. **Buffer debloating**, added in Flink 1.14 and enabled with `taskmanager.network.memory.buffer-debloat.enabled`, sizes in-flight buffers so that they can be consumed within a target time.<Ref name="flinknetmem" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/deployment/memory/network_mem_tuning/" title="Network memory tuning guide (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> **Unaligned checkpoints**, available since Flink 1.11, store in-flight buffers in the checkpoint so that checkpoint barriers do not wait behind back pressured data.<Ref name="flinkcp" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/ops/state/checkpointing_under_backpressure/" title="Checkpointing under backpressure (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Each Flink subtask reports `backPressuredTimeMsPerSecond`, `idleTimeMsPerSecond` and `busyTimeMsPerSecond`, which add up to about 1000 ms, and the web UI shows the back pressure state of each task.<Ref name="flinkbp" />
+
+## Comparison
+
+|  | Structured Streaming (micro-batch) | Spark Streaming (DStreams) | Apache Flink |
+|---|---|---|---|
+| **Where data waits** | In the source (for example, unread Kafka offsets) | In the source, behind a rate-limited receiver | In bounded network buffers between operators, then in the source |
+| **Mechanism** | Next batch starts after the previous one; optional per-trigger read limits<Ref name="ssapis" /> | Rate controller from batch delay and processing time<Ref name="sconf" /> | Credit-based flow control between subtasks<Ref name="flinknet" /> |
+| **Automatic?** | Limits are static options | Yes, when `spark.streaming.backpressure.enabled` is true<Ref name="sconf" /> | Yes, always on in the network stack<Ref name="flinknet" /> |
+| **Main signal to watch** | Batch duration against the trigger interval; source lag | Scheduling delay | `backPressuredTimeMsPerSecond` and the web UI<Ref name="flinkbp" /> |
+
+## Example
+
+A Structured Streaming query that reads at most 100,000 Kafka offsets per micro-batch, across all partitions of the topic:
+
+```python
+events = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "broker:9092")
+    .option("subscribe", "events")
+    .option("maxOffsetsPerTrigger", 100000)
+    .load()
+)
+```
+
+## See also
+
+- [Stream processing](/wiki/Stream_processing)
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>)
+- [Spark Streaming (DStreams)](</wiki/Spark_Streaming_(DStreams)>)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+
+## References
+
+<References />
