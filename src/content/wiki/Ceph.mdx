@@ -1,0 +1,79 @@
+---
+title: Ceph
+description: Ceph is an open source, distributed storage system that provides object, block and file storage from one cluster. Its Ceph Object Gateway (RGW) exposes an Amazon S3 compatible API, which lets lakehouse engines and table formats keep their files on self-hosted Ceph clusters.
+categories: [Object storage]
+verified:
+  date: "2026-12-08"
+  against: the Ceph releases index and the Tentacle docs (intro, Ceph Object Gateway, S3 API compatibility), COPYING and README.md at the v21.2.0 tag of ceph/ceph, the USENIX OSDI 2006 paper page and Red Hat's 30 April 2014 press release
+infobox:
+  type: software
+  developer: Ceph community (Ceph Foundation)
+  latest_release: 21.2.0 (Umbrella)
+  latest_release_date: "2026-10-28"
+  written_in: C++, Python
+  type_of: Distributed object, block and file storage
+  license: LGPL 2.1 or LGPL 3.0 (most code)
+  website: "[ceph.io](https://ceph.io)"
+  repo: "[github.com/ceph/ceph](https://github.com/ceph/ceph)"
+  related: "[Object storage](/wiki/Object_storage), [MinIO](/wiki/MinIO), [SeaweedFS](/wiki/SeaweedFS), [Apache Ozone](/wiki/Apache_Ozone)"
+navbox: true
+---
+
+**Ceph** is an open source, distributed storage system that provides object storage, block devices and a file system from one cluster of commodity servers.<Ref name="intro" url="https://docs.ceph.com/en/tentacle/start/" title="Intro to Ceph (Ceph Tentacle documentation)" publisher="Ceph" accessDate="2026-12-08" /> Its object interface, the **Ceph Object Gateway** (RGW, for RADOS Gateway), implements a large subset of the Amazon S3 API.<Ref name="gloss" url="https://docs.ceph.com/en/tentacle/glossary/" title="Ceph Glossary (Ceph Tentacle documentation)" publisher="Ceph" accessDate="2026-12-08" /><Ref name="rgw" url="https://docs.ceph.com/en/tentacle/radosgw/" title="Ceph Object Gateway (Ceph Tentacle documentation)" publisher="Ceph" accessDate="2026-12-08" /> In an [open lakehouse](/wiki/Open_lakehouse) that runs on owned hardware, RGW can be the S3 endpoint where engines and [open table formats](/wiki/Open_table_format) keep their data and metadata files.
+
+## History
+
+Ceph began as research at the University of California, Santa Cruz. Sage Weil and his co-authors described it in the paper "Ceph: A Scalable, High-Performance Distributed File System", presented at the 7th USENIX Symposium on Operating Systems Design and Implementation (OSDI) in November 2006.<Ref url="https://www.usenix.org/conference/osdi-06/ceph-scalable-high-performance-distributed-file-system" title="Ceph: A Scalable, High-Performance Distributed File System (OSDI '06)" publisher="USENIX" accessDate="2026-12-08" />
+
+Weil founded Inktank in 2012 to drive adoption of Ceph. Red Hat announced on 30 April 2014 that it would acquire Inktank for about US$175 million in cash.<Ref url="https://www.redhat.com/en/about/press-releases/red-hat-acquire-inktank-provider-ceph" title="Red Hat to Acquire Inktank, Provider of Ceph" publisher="Red Hat" date="2014-04-30" accessDate="2026-12-08" /> The Ceph Foundation, a group of member organizations under the Linux Foundation, supports the project.<Ref url="https://ceph.io/en/foundation/" title="Ceph Foundation" publisher="Ceph" accessDate="2026-12-08" />
+
+## Architecture
+
+Ceph stores all data as objects in logical storage pools on its base layer, RADOS (Reliable Autonomic Distributed Object Store).<Ref name="gloss" /> A cluster runs several kinds of daemons:<Ref name="intro" />
+
+- **Monitors** (`ceph-mon`) keep the maps of the cluster's state and handle authentication.
+- **Managers** (`ceph-mgr`) track runtime metrics and host modules such as the web dashboard.
+- **OSDs** (object storage daemons, `ceph-osd`) store the data, replicate it, and recover and rebalance it after failures.
+- **Metadata servers** (`ceph-mds`) are needed only for the Ceph File System (CephFS).
+
+Ceph has no central table of where objects live. Its CRUSH (Controlled Replication Under Scalable Hashing) algorithm computes which placement group holds an object and which OSDs hold that placement group, which lets the cluster scale, rebalance and recover without a lookup service.<Ref name="intro" />
+
+On top of RADOS sit three interfaces: RBD for block devices, CephFS for a POSIX file system, and RGW for objects.<Ref name="intro" /> RGW is built on `librados` and can share a cluster with CephFS and RBD clients.<Ref name="rgw" />
+
+## Ceph Object Gateway (RGW)
+
+RGW offers two HTTP APIs: one compatible with a large subset of the Amazon S3 API, and one compatible with a large subset of the OpenStack Swift API. The two share a namespace, so an object written through one can be read through the other.<Ref name="rgw" />
+
+Ceph publishes a table of the S3 features that RGW supports. In the Tentacle documentation it lists bucket versioning, lifecycle rules, multipart uploads, bucket notifications, bucket and object policies and object tagging as supported, and bucket replication as partial ("permitted only across zones").<Ref name="s3compat" url="https://docs.ceph.com/en/tentacle/radosgw/s3/" title="Ceph Object Gateway S3 API (Ceph Tentacle documentation)" publisher="Ceph" accessDate="2026-12-08" /> Behaviour that the table does not list, such as conditional writes, should be checked against the documentation for the Ceph release in use before a table format relies on it.
+
+## Use in an open lakehouse
+
+Engines reach RGW the same way as any S3-compatible server: by pointing their S3 client at the RGW endpoint, usually with path-style access. For [Apache Iceberg](/wiki/Apache_Iceberg)'s `S3FileIO` in [Apache Spark](/wiki/Apache_Spark):
+
+```text
+spark.sql.catalog.lake.io-impl               org.apache.iceberg.aws.s3.S3FileIO
+spark.sql.catalog.lake.s3.endpoint           http://rgw.example.internal:8080
+spark.sql.catalog.lake.s3.path-style-access  true
+```
+
+Because Ceph also offers block and file storage, a single cluster can hold lakehouse tables in RGW, virtual machine or Kubernetes volumes in RBD, and shared directories in CephFS.<Ref name="rgw" /> The S3 API covers what the table formats need from storage; the [Amazon S3 consistency model](/wiki/Amazon_S3_consistency_model) and S3's limits are properties of Amazon's service, and on RGW the equivalent guarantees are Ceph's own.
+
+## License
+
+Most of Ceph is dual-licensed under the GNU Lesser General Public License version 2.1 or 3.0. Some code is in the public domain or under BSD-style licenses, some headers are under the GPL, and the documentation is under CC BY-SA 3.0. Contributors keep their copyright; no assignment is required.<Ref url="https://github.com/ceph/ceph/blob/v21.2.0/README.md" title="README.md (ceph/ceph, v21.2.0)" publisher="GitHub (ceph/ceph)" accessDate="2026-12-08" /><Ref url="https://github.com/ceph/ceph/blob/v21.2.0/COPYING" title="COPYING (ceph/ceph, v21.2.0)" publisher="GitHub (ceph/ceph)" accessDate="2026-12-08" />
+
+## Releases
+
+Ceph names each major release (Squid is 19, Tentacle 20, Umbrella 21). Version X.0 is a development checkpoint, X.1 a release candidate and X.2 and later are stable releases for production. As of December 2026 the active releases are Umbrella (21.2.0, first released 28 October 2026), Tentacle (20.2.5) and Squid (19.2.7), whose estimated end of life was 2 December 2026.<Ref name="releases" url="https://docs.ceph.com/en/latest/releases/" title="Ceph Releases (index)" publisher="Ceph" accessDate="2026-12-08" />
+
+## See also
+
+- [Object storage](/wiki/Object_storage)
+- [MinIO](/wiki/MinIO)
+- [SeaweedFS](/wiki/SeaweedFS)
+- [Apache Ozone](/wiki/Apache_Ozone)
+- [HDFS](/wiki/HDFS)
+
+## References
+
+<References />
