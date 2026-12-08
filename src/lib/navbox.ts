@@ -78,6 +78,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   { group: "People", links: [["Category:People", "People"]] },
+  { group: "Organizations", links: ["Uber", ["Category:Organizations", "All organizations"]] },
   {
     group: "Reference",
     links: [
