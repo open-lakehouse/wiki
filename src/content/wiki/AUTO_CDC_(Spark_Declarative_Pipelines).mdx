@@ -1,0 +1,128 @@
+---
+title: AUTO CDC (Spark Declarative Pipelines)
+description: AUTO CDC is the Spark Declarative Pipelines API that applies a stream of change events to a target streaming table by key and sequence value, as slowly changing dimension type 1 or type 2.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-08"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide, the Spark 4.2.0 and 4.3.0 release notes, SPARK-58321, and at tag v4.3.0 python/pyspark/pipelines/api.py, SqlBaseParser.g4 and the autocdc package in sql/pipelines (ChangeArgs.scala, AutoCdcReservedNames.scala, Scd2BatchProcessor.scala), plus the Databricks AUTO CDC documentation for the API's history
+infobox:
+  type: concept
+  also_known_as: Auto CDC, AutoCDC, create_auto_cdc_flow
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.2.0 (SCD type 1); Spark 4.3.0 (SCD type 2)
+  key_parts: Keys, sequencing expression, delete condition, column selection, SCD type, tracked history columns
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Change data capture](/wiki/Change_data_capture), [Slowly changing dimension](/wiki/Slowly_changing_dimension), [Streaming table](/wiki/Streaming_table)"
+navbox: true
+---
+
+**AUTO CDC** is the [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) API that applies a stream of change events to a target [streaming table](/wiki/Streaming_table) by key and sequence value, as [slowly changing dimension](/wiki/Slowly_changing_dimension) type 1 or type 2.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> It replaces hand-written `MERGE` logic for [change data capture](/wiki/Change_data_capture) feeds: SDP matches events to rows, applies them in sequence order, and discards stale or duplicate events. AUTO CDC was added in Spark 4.2.0 with SCD type 1, and Spark 4.3.0 added SCD type 2.<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Keys and sequencing
+
+An AUTO CDC flow needs two things. The **keys** are the columns that identify a row across events. The **sequencing expression** orders the events for each key; for each key, the event with the highest sequence value is the current state.<Ref name="sdp" /> The expression can be any SQL expression over the source columns, such as a version number, a commit timestamp or a struct of both. It must be orderable, never null, and keep the same type across runs; each violation fails the run with its own error.<Ref name="sdp" />
+
+Because events are ordered by sequence value and not by arrival, the source does not need to be sorted or deduplicated. With type 1, an event older than the state already applied for its key is discarded, within a micro-batch and across runs, and a redelivered event converges to the same result. Ties on the sequence value within a micro-batch are broken arbitrarily, so the expression should be unique per event within a key.<Ref name="sdp" />
+
+## Python API
+
+In Python, the target is declared with `dp.create_streaming_table` and the flow with `dp.create_auto_cdc_flow`. The parameters at the v4.3.0 tag are:<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="pyspark/pipelines/api.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Parameter | Required | Meaning |
+|---|---|---|
+| `target` | Yes | The streaming table to maintain |
+| `source` | Yes | The streaming dataset of change events |
+| `keys` | Yes | Key columns, as unqualified names or `Column` objects |
+| `sequence_by` | Yes | Expression that orders events per key |
+| `apply_as_deletes` | No | Boolean expression that marks delete events |
+| `column_list` / `except_column_list` | No | Columns to keep or drop in the target (only one of the two) |
+| `stored_as_scd_type` | No | `1` or `2`; when not given, the server default applies |
+| `track_history_column_list` / `track_history_except_column_list` | No | Type 2 only: which columns open a new history row |
+| `name` | No | Flow name; defaults to the target name |
+| `spark_conf` | No | Spark settings for this flow |
+
+Without `column_list` or `except_column_list`, every source column is written to the target, including the operation column of the change feed; the guide's examples drop it with `except_column_list=["op"]`.<Ref name="sdp" />
+
+## SQL syntax
+
+SQL has two forms: `CREATE FLOW name AS AUTO CDC INTO target ...` for a target already declared with `CREATE STREAMING TABLE`, and `CREATE STREAMING TABLE target FLOW AUTO CDC ...`, which declares both.<Ref name="sdp" /> After `FROM STREAM(source)` and `KEYS (...)`, which come first, the grammar at the v4.3.0 tag accepts these clauses in any order:<Ref name="grammar" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+- `SEQUENCE BY expr`
+- `APPLY AS DELETE WHEN condition`
+- `COLUMNS (col, ...)` or `COLUMNS * EXCEPT (col, ...)`
+- `STORED AS SCD TYPE 1` or `STORED AS SCD TYPE 2`
+- `TRACK HISTORY ON (col, ...)` or `TRACK HISTORY ON * EXCEPT (col, ...)`
+
+```sql
+CREATE STREAMING TABLE customers
+FLOW AUTO CDC
+FROM STREAM(cdc_events)
+KEYS (id)
+APPLY AS DELETE WHEN op = 'DELETE'
+SEQUENCE BY version
+COLUMNS * EXCEPT (op)
+STORED AS SCD TYPE 2;
+```
+
+## SCD type 1 and type 2
+
+With **type 1**, the target keeps one row per key with its latest values; an update overwrites the row and a delete removes it.<Ref name="sdp" />
+
+With **type 2**, the target keeps the history of each key as versioned rows bounded by `__START_AT` and `__END_AT`.<Ref name="jira58321" url="https://issues.apache.org/jira/browse/SPARK-58321" title="SPARK-58321: Wire SCD2 AutoCDC streaming write and enable SCD2 end to end" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" /><Ref name="r430" /> In the v4.3.0 source, `__START_AT` holds the sequence value from which a row is current, and `__END_AT` holds the sequence value at which it stopped being current, or null while it is still active.<Ref name="scd2" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/autocdc/Scd2BatchProcessor.scala" title="Scd2BatchProcessor.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Type 2 opens a new history row only when a **tracked** column changes. Consecutive upserts for a key that agree on every tracked column are coalesced into one row. By default every selected column that is neither a key nor a framework column is tracked; `track_history_column_list` or `TRACK HISTORY ON` narrows the set.<Ref name="api" /><Ref name="changeargs" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/autocdc/ChangeArgs.scala" title="ChangeArgs.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A late event with an older sequence value is placed into the history at its sequence position rather than appended as the newest row.<Ref name="scd2" />
+
+As of Spark 4.3.0, the programming guide documents type 1 in detail and notes that type 2 is also supported, with SPARK-58570 tracking its documentation.<Ref name="sdp" />
+
+## Requirements and limits
+
+The Spark 4.3.0 guide lists these requirements:<Ref name="sdp" />
+
+- The target must be a streaming table, not a materialized view, and must have no other flows writing to it.
+- The target's connector must implement the Data Source V2 `SupportsRowLevelOperations` interface, because AUTO CDC applies each micro-batch with `MERGE`. Spark's built-in file formats, including Parquet, do not qualify; supporting `MERGE INTO` through a planner extension is not enough. The guide names Apache Iceberg as a usual choice.
+- The source must be read as a stream.
+- The catalog must keep table metadata between runs; Spark's default session catalog does not.
+- Changing the keys between runs fails with `AUTOCDC_INVALID_STATE.KEY_SCHEMA_DRIFT` and needs a full refresh of the target.
+
+AUTO CDC reserves the column prefix `__spark_autocdc_`: it adds an internal `__spark_autocdc_metadata` column to the target, and a source column with that prefix fails the flow.<Ref name="sdp" /><Ref name="reserved" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/autocdc/AutoCdcReservedNames.scala" title="AutoCdcReservedNames.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The type 2 columns `__START_AT` and `__END_AT` are also reserved, and the source is checked for them separately.<Ref name="scd2" />
+
+## History
+
+SDP grew out of Databricks' declarative pipeline product (see [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)), which has an API of the same name. The Databricks documentation states that the AUTO CDC APIs replace the APPLY CHANGES APIs with the same syntax.<Ref name="dbx" url="https://docs.databricks.com/aws/en/ldp/cdc" title="The AUTO CDC APIs: Simplify change data capture with pipelines" publisher="Databricks documentation" accessDate="2026-12-08" /> In Apache Spark, AUTO CDC is tracked under SPARK-56249 and shipped in Spark 4.2.0 as part of a wider change data capture effort that also added the SQL `CHANGES` clause for reading row-level changes.<Ref name="r420" /> The Spark 4.3.0 release added SCD type 2 for Python, SQL and Spark Connect, and the `spark_conf` parameter.<Ref name="r430" />
+
+## Example
+
+A type 1 flow in Python that keeps the latest state of each customer, from the Spark 4.3.0 guide:<Ref name="sdp" />
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+
+@dp.table
+def cdc_events() -> DataFrame:
+    return spark.readStream.table("cdc_source")
+
+dp.create_streaming_table("customers")
+
+dp.create_auto_cdc_flow(
+    target="customers",
+    source="cdc_events",
+    keys=["id"],
+    sequence_by="version",
+    apply_as_deletes="op = 'DELETE'",
+    except_column_list=["op"],
+    stored_as_scd_type=1,
+)
+```
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Streaming table](/wiki/Streaming_table)
+- [Slowly changing dimension](/wiki/Slowly_changing_dimension)
+- [Change data capture](/wiki/Change_data_capture)
+- [Debezium](/wiki/Debezium)
+
+## References
+
+<References />
