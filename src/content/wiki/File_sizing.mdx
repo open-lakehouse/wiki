@@ -1,0 +1,76 @@
+---
+title: File sizing
+description: File sizing is the choice of how large the data files of a lakehouse table should be, and the writer settings and compaction jobs that keep them near that size.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Iceberg configuration, Spark writes and Spark procedures documentation (latest, 1.12.x), the Delta Lake optimizations documentation and DeltaSQLConf.scala at v4.4.1, the Apache Hudi file sizing documentation, the Trino 484 Iceberg connector, Hive connector and file formats documentation, SQLConf.scala at the v4.3.0 tag of apache/spark, ParquetWriter.java at apache-parquet-1.18.2, and the Apache Parquet configurations page
+infobox:
+  type: concept
+  also_known_as: Target file size
+  field: Data storage, table maintenance
+  key_parts: Target file size, row group size, write distribution, compaction
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Hudi](/wiki/Apache_Hudi), [Trino](/wiki/Trino), [Apache Spark](/wiki/Apache_Spark)"
+  related: "[Small files problem](/wiki/Small_files_problem), [Apache Parquet](/wiki/Apache_Parquet), [Partitioning strategy](/wiki/Partitioning_strategy), [Clustering](/wiki/Clustering)"
+navbox: true
+---
+
+**File sizing** is the choice of how large the data files of a lakehouse table should be, and the writer settings and compaction jobs that keep them near that size. Files that are too small add metadata, requests and tasks (the [small files problem](/wiki/Small_files_problem)); files that are too large can limit read parallelism and make each rewrite of a file, such as a copy-on-write update, more expensive. Each [open table format](/wiki/Open_table_format) and engine has its own default target.
+
+## Default target sizes
+
+| Project | Setting | Default | What it controls |
+|---|---|---|---|
+| [Apache Iceberg](/wiki/Apache_Iceberg) | `write.target-file-size-bytes` | 512 MB | Writers roll over to a new data file at about this size<Ref name="ice-conf" url="https://iceberg.apache.org/docs/latest/configuration/" title="Configuration" publisher="Apache Iceberg" accessDate="2026-12-08" /> |
+| Apache Iceberg | `write.delete.target-file-size-bytes` | 64 MB | Target for delete files<Ref name="ice-conf" /> |
+| Apache Iceberg | `rewrite_data_files` `target-file-size-bytes` | The table's target (512 MB) | Output of compaction<Ref name="ice-proc" url="https://iceberg.apache.org/docs/latest/spark-procedures/" title="Spark Procedures" publisher="Apache Iceberg" accessDate="2026-12-08" /> |
+| [Delta Lake](/wiki/Delta_Lake) | `spark.databricks.delta.optimize.maxFileSize` | 1 GB | Output of `OPTIMIZE`<Ref name="dconf" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/sources/DeltaSQLConf.scala" title="DeltaSQLConf.scala (Delta Lake v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" /> |
+| Delta Lake | `spark.databricks.delta.autoCompact.maxFileSize` | 128 MB | Output of auto compaction<Ref name="dconf" /><Ref name="delta-opt" url="https://docs.delta.io/optimizations-oss/" title="Optimizations" publisher="Delta Lake" accessDate="2026-12-08" /> |
+| Delta Lake | `spark.databricks.delta.optimizeWrite.binSize` | 512 MiB | In-memory size of each file under optimized writes<Ref name="delta-opt" /> |
+| [Apache Hudi](/wiki/Apache_Hudi) | `hoodie.parquet.max.file.size` | 120 MB | Target size of Parquet base files during writes<Ref name="hudi-size" url="https://hudi.apache.org/docs/file_sizing" title="File Sizing" publisher="Apache Hudi" accessDate="2026-12-08" /> |
+| Apache Hudi | `hoodie.parquet.small.file.limit` | 100 MB | Files below this are topped up by later inserts<Ref name="hudi-size" /> |
+| [Trino](/wiki/Trino) (Iceberg) | `iceberg.target-max-file-size` | 1 GB | Target maximum size of written files<Ref name="trino-ice" url="https://trino.io/docs/current/connector/iceberg.html" title="Iceberg connector (Trino 484)" publisher="Trino" accessDate="2026-12-08" /> |
+| Trino (Iceberg) | `optimize` `file_size_threshold` | 100 MB | Files below this are merged by `ALTER TABLE ... EXECUTE optimize`<Ref name="trino-ice" /> |
+| Trino (Hive) | `hive.target-max-file-size` | 1 GB | Best-effort maximum size of new files<Ref name="trino-hive" url="https://trino.io/docs/current/connector/hive.html" title="Hive connector (Trino 484)" publisher="Trino" accessDate="2026-12-08" /> |
+
+The defaults are starting points. They say nothing about the right size for a given table, which depends on how it is read and written (see below).
+
+## File size and row group size
+
+A [Parquet](/wiki/Apache_Parquet) file is split into row groups, and each row group into column chunks and pages. Row group size is a separate setting from file size. Parquet-java's writer defaults to 128 MB row groups and 1 MB pages.<Ref name="pqw" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ParquetWriter.java" title="ParquetWriter.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Iceberg's `write.parquet.row-group-size-bytes` also defaults to 128 MB, and Trino's `parquet.writer.row-group-size` to 128 MB.<Ref name="ice-conf" /><Ref name="trino-ff" url="https://trino.io/docs/current/object-storage/file-formats.html" title="Object storage file formats (Trino 484)" publisher="Trino" accessDate="2026-12-08" /> The Parquet project's own guidance recommends larger row groups, 512 MB to 1 GB, for more sequential I/O, at the cost of more buffering on write.<Ref name="pq-conf" url="https://parquet.apache.org/docs/file-format/configurations/" title="Configurations" publisher="Apache Parquet" accessDate="2026-12-08" />
+
+On the read side, [Apache Spark](/wiki/Apache_Spark) packs at most `spark.sql.files.maxPartitionBytes` (default 128 MB) into one read task, so a file larger than that can be read by several tasks.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Choosing a size
+
+- **Larger files** mean less metadata to plan with and fewer requests to object storage, and suit large scans.<Ref name="hudi-size" />
+- **Smaller files** suit tables that are updated often with copy-on-write, because an update rewrites every file it touches (see [copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)). Ingestion also prefers small files, for parallelism and freshness; Hudi's documentation describes this as the main trade-off against query performance, which degrades with many small files.<Ref name="hudi-cluster" url="https://hudi.apache.org/docs/clustering" title="Clustering" publisher="Apache Hudi" accessDate="2026-12-08" />
+- **Partitioning** bounds file size from above: a file cannot span a partition, so a partition holding 50 MB of data produces files of at most 50 MB.<Ref name="ice-writes" url="https://iceberg.apache.org/docs/latest/spark-writes/" title="Spark Writes" publisher="Apache Iceberg" accessDate="2026-12-08" /> See [partitioning strategy](/wiki/Partitioning_strategy).
+
+## Why writers miss the target
+
+A target is an upper bound that the writer rolls over at; it does not merge data. In Spark, a file cannot be larger than the task that writes it, and the on-disk file is much smaller than the task's in-memory rows because it is compressed and columnar. The Iceberg documentation gives the example that a 100 MB Spark task produces a file much smaller than 100 MB, and smaller still if the task writes to several partitions.<Ref name="ice-writes" />
+
+To get files near the target, the data has to be shuffled so that each task receives enough rows for one partition. Iceberg does this with `write.distribution-mode`; adaptive query execution then sizes tasks toward `spark.sql.adaptive.advisoryPartitionSizeInBytes`. Because that setting measures shuffle data, not the compressed output, it must be set larger than the desired file size.<Ref name="ice-writes" /> Delta Lake's optimized writes add the same kind of shuffle before writing.<Ref name="delta-opt" /> Hudi tops up small files during inserts and upserts, but not during `bulk_insert`.<Ref name="hudi-size" />
+
+## Fixing sizes after the fact
+
+Compaction rewrites files toward the target. Iceberg's `rewrite_data_files` rewrites files below 75% or above 180% of the target by default, Delta Lake's `OPTIMIZE` bin-packs small files, Hudi's clustering service stitches small files together, and Trino's `optimize` merges files under its threshold.<Ref name="ice-proc" /><Ref name="delta-opt" /><Ref name="hudi-size" /><Ref name="trino-ice" />
+
+```sql
+-- Apache Iceberg (Spark SQL): change the table's target, then compact
+ALTER TABLE db.events SET TBLPROPERTIES ('write.target-file-size-bytes' = '268435456');
+CALL catalog.system.rewrite_data_files(table => 'db.events');
+```
+
+## See also
+
+- [Small files problem](/wiki/Small_files_problem)
+- [Partitioning strategy](/wiki/Partitioning_strategy)
+- [Clustering](/wiki/Clustering)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Apache Parquet](/wiki/Apache_Parquet)
+
+## References
+
+<References />
