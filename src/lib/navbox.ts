@@ -34,6 +34,9 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Small files problem",
       "Iceberg File Format API",
       "INT96 timestamp",
+      "File sizing",
+      "Partitioning strategy",
+      "Clustering",
     ],
   },
   {
@@ -64,6 +67,18 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Spark 3 to Spark 4 migration",
       "Scala 2.12 and 2.13 in Spark",
       ["Category:Deprecated", "All deprecated"],
+    ],
+  },
+  {
+    group: "Performance and cost",
+    links: [
+      "Query performance tuning",
+      "Statistics collection",
+      "Cost of a query",
+      ["Benchmark (data systems)", "Benchmarks"],
+      "TPC-H",
+      "TPC-DS",
+      "ClickBench",
     ],
   },
   { group: "Storage and licensing", links: ["MinIO", "Business Source License"] },
