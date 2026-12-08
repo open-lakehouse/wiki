@@ -1,0 +1,91 @@
+---
+title: Apache Ozone
+description: Apache Ozone is an open source, distributed object store from the Hadoop ecosystem that serves the same data through an Amazon S3 compatible API and Hadoop compatible file system interfaces. It separates namespace management from block management to scale beyond HDFS.
+categories: [Object storage]
+verified:
+  date: "2026-12-08"
+  against: README.md and the docs sources (Overview, Prefix FSO, Ozone S3 Gateway, Ofs, Erasure Coding, S3 conditional requests design) at the ozone-2.2.2 tag of apache/ozone, the Ozone 2.2.2 docs and download page, the HDDS release versions in Apache JIRA, HDFS-7240, HDDS-3816, HDDS-13117 and the ASF board minutes index for Ozone
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation)"
+  initial_release: 0.2.1 (alpha), 1 October 2018; 1.0.0, 3 September 2020
+  latest_release: 2.2.2
+  latest_release_date: "2026-10-29"
+  written_in: Java
+  type_of: Distributed object store with S3 and Hadoop file system interfaces
+  license: Apache License 2.0
+  website: "[ozone.apache.org](https://ozone.apache.org)"
+  repo: "[github.com/apache/ozone](https://github.com/apache/ozone)"
+  related: "[HDFS](/wiki/HDFS), [Object storage](/wiki/Object_storage), [Ceph](/wiki/Ceph), [SeaweedFS](/wiki/SeaweedFS)"
+navbox: true
+---
+
+**Apache Ozone** is an open source, distributed object store from the Hadoop ecosystem that serves the same data through an Amazon S3 compatible API and through Hadoop compatible file system interfaces.<Ref name="readme" url="https://github.com/apache/ozone/blob/ozone-2.2.2/README.md" title="README.md (apache/ozone, ozone-2.2.2)" publisher="GitHub (apache/ozone)" accessDate="2026-12-08" /> It was designed to scale past the limits of [HDFS](/wiki/HDFS) by separating namespace management from block management, and aims at billions of objects.<Ref name="overview" url="https://github.com/apache/ozone/blob/ozone-2.2.2/hadoop-hdds/docs/content/concept/Overview.md" title="Ozone Overview (Ozone 2.2.2 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In a lakehouse built on Hadoop-era infrastructure, Ozone lets existing Spark and Hive jobs keep using a file system path while newer engines and table formats use the S3 API on the same cluster.
+
+## History
+
+Ozone grew out of HDFS-7240, "Scaling HDFS", opened in October 2014. The issue proposed a new block layer that groups blocks into containers, which shrinks the block-to-location map and the number of block reports that the HDFS NameNode has to process, with a scalable namespace on top.<Ref url="https://issues.apache.org/jira/browse/HDFS-7240" title="HDFS-7240: Scaling HDFS" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Ozone's work is tracked in the HDDS project in Apache JIRA. The first release, 0.2.1 (alpha), came out on 1 October 2018, and 1.0.0 on 3 September 2020.<Ref name="versions" url="https://issues.apache.org/jira/projects/HDDS?selectedItem=com.atlassian.jira.jira-projects-plugin:release-page" title="HDDS project releases" publisher="Apache Software Foundation (JIRA)" accessDate="2026-12-08" />
+
+The ASF board approved the establishment of the Apache Ozone project, making it a top-level project apart from Apache Hadoop, on 21 October 2020.<Ref url="https://www.apache.org/foundation/board/minutes/Ozone.html" title="Board minutes: Ozone" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Erasure coding arrived in Ozone 1.3.0 (HDDS-3816), released in December 2022.<Ref url="https://issues.apache.org/jira/browse/HDDS-3816" title="HDDS-3816: Erasure Coding" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="versions" /> The latest release is 2.2.2, published on 29 October 2026.<Ref url="https://ozone.apache.org/download/" title="Apache Ozone downloads" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Architecture
+
+Ozone organizes data into **volumes**, **buckets** and **keys**. An administrator creates volumes, which are also the unit of storage accounting; users create buckets in a volume, and data is stored as keys in buckets.<Ref name="overview" />
+
+The main services are:<Ref name="overview" /><Ref name="docs" url="https://ozone.apache.org/docs/" title="Apache Ozone documentation (2.2.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+- **Ozone Manager** (OM), which manages the namespace: volumes, buckets and keys.
+- **Storage Container Manager** (SCM), which manages the block space. Blocks are grouped into larger **containers**, and SCM tracks containers instead of individual blocks.
+- **Datanodes**, which store the containers and their blocks.
+- **Recon**, a management service with a unified API and user interface.
+- The **S3 Gateway**, a stateless service that translates S3 requests into Ozone operations.
+
+OM and SCM replicate their metadata with Apache Ratis, a Raft implementation, which Ozone also uses for consistency when data on Datanodes is modified.<Ref name="overview" /> The README describes Ozone as strongly consistent.<Ref name="readme" /> Data is replicated three ways with Ratis by default (`RATIS/THREE`), or erasure coded, for example with 6 data and 3 parity blocks, which uses half the disk space of three copies for warm and cold data.<Ref url="https://github.com/apache/ozone/blob/ozone-2.2.2/hadoop-hdds/docs/content/feature/ErasureCoding.md" title="Erasure Coding (Ozone 2.2.2 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Bucket layouts
+
+Each Ozone bucket has a metadata layout chosen when it is created, and the choice decides whether it behaves more like an object store or a file system:<Ref name="fso" url="https://github.com/apache/ozone/blob/ozone-2.2.2/hadoop-hdds/docs/content/feature/PrefixFSO.md" title="Prefix based File System Optimization (Ozone 2.2.2 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| | `OBJECT_STORE` (OBS) | `FILE_SYSTEM_OPTIMIZED` (FSO) |
+|---|---|---|
+| **Metadata** | Each key stored under its full path name | Directories and files in separate tables, keyed by the parent directory's ID and the name |
+| **Directory rename and delete** | Per key | Atomic, in constant time, at any level |
+| **Best for** | S3 clients; default for buckets created through the S3 Gateway<Ref name="s3g" url="https://github.com/apache/ozone/blob/ozone-2.2.2/hadoop-hdds/docs/content/concept/OzoneS3Gateway.md" title="Ozone S3 Gateway (Ozone 2.2.2 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Hadoop compatible file system access, especially with many files in deep directories; some irregular S3 key names may be rejected or normalized |
+
+A third value, `LEGACY`, also exists. When neither the client nor the cluster configuration names a layout, Ozone uses `FILE_SYSTEM_OPTIMIZED`.<Ref name="fso" />
+
+## Interfaces
+
+- **S3.** The S3 Gateway supports bucket and object operations, listing and multipart uploads. By default every S3 bucket lives in a volume named `/s3v`. Gateways keep no state, so several can run behind a load balancer, and object data flows between the gateway and the Datanodes without passing through OM.<Ref name="s3g" />
+- **Hadoop compatible file systems.** `ofs://` gives one file system view over all volumes and buckets, and `o3fs://` covers a single bucket. Apache Spark, YARN and Hive work against these without changes.<Ref name="ofs" url="https://github.com/apache/ozone/blob/ozone-2.2.2/hadoop-hdds/docs/content/interface/Ofs.md" title="Ofs (Hadoop compatible) (Ozone 2.2.2 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Use in an open lakehouse
+
+Ozone gives a self-hosted Hadoop estate a path from HDFS to object storage without moving to a cloud. Jobs that write through a Hadoop file system and rely on directory renames can use FSO buckets over `ofs://`, where renames are atomic. Engines and table formats that use S3, such as [Apache Iceberg](/wiki/Apache_Iceberg)'s `S3FileIO`, can point at the S3 Gateway.
+
+S3 conditional requests, which some table formats use for commits on object storage (see [Amazon S3 consistency model](/wiki/Amazon_S3_consistency_model)), are not yet exposed by the S3 Gateway in Ozone 2.2.2. A design to add them was accepted in November 2025, and the work is tracked in HDDS-13117, still in progress.<Ref url="https://github.com/apache/ozone/blob/ozone-2.2.2/hadoop-hdds/docs/content/design/s3-conditional-requests.md" title="S3 Conditional Requests Design (Ozone 2.2.2 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://issues.apache.org/jira/browse/HDDS-13117" title="HDDS-13117: Add support for S3 conditional requests" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Example
+
+Creating an FSO bucket and reading it from Spark over `ofs://`:
+
+```bash
+ozone sh volume create /analytics
+ozone sh bucket create /analytics/lake --layout FILE_SYSTEM_OPTIMIZED
+```
+
+```python
+df = spark.read.parquet("ofs://omservice/analytics/lake/sales/")
+```
+
+## See also
+
+- [HDFS](/wiki/HDFS)
+- [Object storage](/wiki/Object_storage)
+- [Storage and compute separation](/wiki/Storage_and_compute_separation)
+- [Ceph](/wiki/Ceph)
+- [SeaweedFS](/wiki/SeaweedFS)
+
+## References
+
+<References />
