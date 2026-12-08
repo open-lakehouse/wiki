@@ -1,0 +1,100 @@
+---
+title: Expectations (Spark Declarative Pipelines)
+description: "An expectation is a named data quality rule on a pipeline dataset: a SQL condition checked for every record, with an action that keeps, drops or fails on bad records. Expectations are a Databricks Lakeflow pipelines feature and are not part of open source Apache Spark 4.3.0."
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-08"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide, `python/pyspark/pipelines/__init__.py` and `SqlBaseParser.g4` at tag v4.3.0 of apache/spark, the SPARK JIRA Declarative Pipelines component, and the Databricks pages "Manage data quality with pipeline expectations", "Expectation recommendations and advanced patterns", the Lakeflow pipelines Python language reference and the pipeline event log schema
+infobox:
+  type: concept
+  also_known_as: Pipeline expectations, data quality constraints
+  field: Data quality, [declarative pipelines](/wiki/Spark_Declarative_Pipelines)
+  key_parts: Name, constraint (SQL boolean expression), action (warn, drop or fail)
+  implementations: Databricks Lakeflow pipelines (`dp.expect`, `CONSTRAINT ... EXPECT`); not in Apache Spark 4.3.0
+  related: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Data quality checks](/wiki/Data_quality_checks), [Great Expectations](/wiki/Great_Expectations)"
+navbox: true
+---
+
+In declarative data pipelines, an **expectation** is a named data quality rule attached to a dataset: a SQL boolean condition that is checked for every record the pipeline writes, together with an action that decides whether a failing record is kept, dropped, or stops the update. Expectations are a feature of Databricks Lakeflow pipelines, which are built on [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP).<Ref name="dbx-exp" url="https://docs.databricks.com/aws/en/ldp/expectations" title="Manage data quality with pipeline expectations" publisher="Databricks" accessDate="2026-12-08" /> They are not part of open source [Apache Spark](/wiki/Apache_Spark): Spark 4.3.0 has no expectation API in Python or SQL.<Ref name="pyref" url="https://docs.databricks.com/aws/en/ldp/developer/python-ref" title="Lakeflow pipelines Python language reference" publisher="Databricks" accessDate="2026-12-08" /><Ref name="init" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/__init__.py" title="python/pyspark/pipelines/__init__.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Are expectations part of Apache Spark?
+
+No. The `pyspark.pipelines` module at tag v4.3.0 exports `append_flow`, `create_auto_cdc_flow`, `create_streaming_table`, `materialized_view`, `table`, `temporary_view` and `create_sink`, and no expectation decorator.<Ref name="init" /> The Spark SQL grammar at the same tag has no `EXPECT` or `ON VIOLATION` clause, and the Spark 4.3.0 Declarative Pipelines programming guide does not describe expectations.<Ref name="grammar" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The Databricks Python reference lists `@dp.expect(...)` among the features that are not part of Apache Spark, and its comparison of the two marks expectations as unavailable in Apache Spark.<Ref name="pyref" /> A pipeline that uses expectations therefore runs only on Lakeflow pipelines. In open source SDP, the same checks have to be written as filters in the dataset's query, or run by a separate tool such as [Great Expectations](/wiki/Great_Expectations); see [Data quality checks](/wiki/Data_quality_checks).
+
+## Parts of an expectation
+
+An expectation has three parts:<Ref name="dbx-exp" />
+
+- **Name.** A label used to track the expectation and report its metrics. It must be unique within one dataset, and the same name can be reused on other datasets.
+- **Constraint.** A SQL conditional expression that evaluates to true or false for each record. It cannot contain custom Python functions, calls to external services, or subqueries that reference other tables.
+- **Action.** What happens to a record that fails the constraint: warn, drop or fail.
+
+## Syntax
+
+In Python the pipeline module is `pyspark.pipelines`, imported as `dp`; Databricks previously called the module `dlt`.<Ref name="pyref" /> Expectations are decorators stacked on a dataset definition. The `expect_all` variants take a dictionary of names to constraints and exist only in Python.<Ref name="dbx-exp" />
+
+| Action | Python | SQL | Effect on a failing record |
+|---|---|---|---|
+| Warn (default) | `@dp.expect`, `@dp.expect_all` | `CONSTRAINT name EXPECT (cond)` | Written to the target; counted in the metrics |
+| Drop | `@dp.expect_or_drop`, `@dp.expect_all_or_drop` | `... ON VIOLATION DROP ROW` | Removed before the write; the count of dropped records is logged |
+| Fail | `@dp.expect_or_fail`, `@dp.expect_all_or_fail` | `... ON VIOLATION FAIL UPDATE` | Stops the update |
+
+Source: Databricks, "Manage data quality with pipeline expectations".<Ref name="dbx-exp" />
+
+### Example
+
+This Lakeflow pipeline table keeps customers with an out-of-range age, drops rows without an ID, and fails the update if any row has a negative balance:
+
+```python
+from pyspark import pipelines as dp
+
+@dp.table
+@dp.expect("valid_age", "age BETWEEN 0 AND 120")
+@dp.expect_or_drop("has_id", "customer_id IS NOT NULL")
+@dp.expect_or_fail("non_negative_balance", "balance >= 0")
+def customers():
+    return spark.readStream.table("raw.customers")
+```
+
+In SQL, constraints go in the column list of the dataset definition, separated by commas:<Ref name="dbx-exp" />
+
+```sql
+CREATE OR REFRESH STREAMING TABLE customers (
+  CONSTRAINT valid_age EXPECT (age BETWEEN 0 AND 120),
+  CONSTRAINT has_id EXPECT (customer_id IS NOT NULL) ON VIOLATION DROP ROW,
+  CONSTRAINT non_negative_balance EXPECT (balance >= 0) ON VIOLATION FAIL UPDATE
+)
+AS SELECT * FROM STREAM(raw.customers);
+```
+
+## Failure modes
+
+**Warn** never stops the pipeline. Bad records reach the target table and are visible only through the metrics, so a warn expectation is a monitor, not a guard.<Ref name="dbx-exp" />
+
+**Drop** silently removes records from the target. The number of dropped records is recorded, but the records themselves are not kept. To keep them for inspection, the Databricks documentation describes a quarantine pattern, in which the same rules route valid and invalid records to separate datasets.<Ref name="dbx-exp" /><Ref name="patterns" url="https://docs.databricks.com/aws/en/ldp/expectation-patterns" title="Expectation recommendations and advanced patterns" publisher="Databricks" accessDate="2026-12-08" />
+
+**Fail** stops the update when one record fails. For a table update the system rolls back the transaction atomically, and the data has to be fixed or the rule changed before the update is run again. In a triggered pipeline, the failure of one flow does not fail other flows running in parallel; in a continuous pipeline, the failure stops the flow and every flow that depends on it.<Ref name="dbx-exp" /> Metrics are not recorded for fail expectations.<Ref name="dbx-exp" />
+
+## Metrics and the event log
+
+For warn and drop expectations, the pipeline records how many records passed and failed each expectation. The metrics appear in the pipeline UI and in the pipeline event log.<Ref name="dbx-exp" /> In the event log, each `flow_progress` event has a `data_quality` object with `dropped_records` and, per expectation, the expectation's name, its dataset, and the counts of passed and failed records.<Ref name="schema" url="https://docs.databricks.com/aws/en/ldp/monitor-event-log-schema" title="Pipeline event log schema" publisher="Databricks" accessDate="2026-12-08" />
+
+## Limitations
+
+- Expectations can be defined only on streaming tables, materialized views and temporary views.<Ref name="dbx-exp" />
+- They are not supported with `AUTO CDC FROM SNAPSHOT`, or on tables targeted by `REPLACE WHERE` flows.<Ref name="dbx-exp" />
+- Metrics are missing when a flow uses an unsupported operator, when the flow writes to a sink, or when the run had no updates. Because views are computed only when queried, a view's metrics can be missing or reported several times.<Ref name="dbx-exp" />
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Data quality checks](/wiki/Data_quality_checks)
+- [Great Expectations](/wiki/Great_Expectations)
+- [Data contract](/wiki/Data_contract)
+- [Medallion architecture](/wiki/Medallion_architecture)
+
+## References
+
+<References />
