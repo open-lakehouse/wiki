@@ -1,0 +1,90 @@
+---
+title: S3 conditional writes
+description: "S3 conditional writes are Amazon S3 write requests that succeed only if a precondition holds: If-None-Match fails the write when the key already exists, and If-Match fails it unless the ETag matches. Table formats use them to commit to S3 without a lock service."
+categories: [Concepts, Glossary terms, Table formats, Object storage]
+verified:
+  date: "2026-12-08"
+  against: "the Amazon S3 user guide pages on conditional writes and on enforcing them with bucket policies, the AWS What's New posts of 2024-08-20 and 2024-11-25, HADOOP-19256 and `Constants.java` at tag rel/release-3.5.0 of apache/hadoop, the Delta Lake storage configuration docs and PROTOCOL.md at tag v4.4.1, `storage/S3_NATIVE_PUT_IF_ABSENT.md` at commit 0c7adf1 of delta-io/delta (checked absent from tags v4.4.1, v4.4.0 and v4.3.0), and the Apache Hudi 1.2.1 concurrency control docs"
+infobox:
+  type: concept
+  also_known_as: Conditional PUT, put-if-absent, compare-and-swap on S3
+  field: "[Object storage](/wiki/Category:Object_storage)"
+  introduced: Amazon S3, 20 August 2024 (If-None-Match); 25 November 2024 (If-Match)
+  key_parts: "`If-None-Match: *`, `If-Match: <ETag>`, HTTP 412 Precondition Failed, HTTP 409 Conflict"
+  implementations: "Amazon S3; Hadoop S3A 3.4.2 and 3.5.0; Delta Lake native S3 LogStore (unreleased); Apache Hudi storage-based lock provider"
+  related: "[Atomic rename and object storage](/wiki/Atomic_rename_and_object_storage), [Optimistic concurrency control](/wiki/Optimistic_concurrency_control), [Commit conflict](/wiki/Commit_conflict)"
+navbox: true
+---
+
+**S3 conditional writes** are Amazon S3 write requests that carry a precondition and fail instead of overwriting when it does not hold. With the HTTP header `If-None-Match: *`, a write fails if an object with the same key already exists; with `If-Match` and an entity tag (ETag), it fails unless the current object's ETag matches.<Ref name="aws-cw" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html" title="How to prevent object overwrites with conditional writes" publisher="Amazon Web Services" accessDate="2026-12-08" /> They give S3 the mutual exclusion that table format commits need, which S3 lacked because it has no atomic rename (see [Atomic rename and object storage](/wiki/Atomic_rename_and_object_storage)).
+
+## History
+
+AWS announced support for `If-None-Match` on `PutObject` and `CompleteMultipartUpload` on 20 August 2024, in all AWS Regions at no additional charge.<Ref name="aws-aug" url="https://aws.amazon.com/about-aws/whats-new/2024/08/amazon-s3-conditional-writes/" title="Amazon S3 now supports conditional writes" publisher="Amazon Web Services" date="2024-08-20" accessDate="2026-12-08" /> On 25 November 2024 it added `If-Match`, which checks that an object is unmodified before replacing it, for general purpose and directory buckets.<Ref name="aws-nov" url="https://aws.amazon.com/about-aws/whats-new/2024/11/amazon-s3-functionality-conditional-writes/" title="Amazon S3 adds new functionality for conditional writes" publisher="Amazon Web Services" date="2024-11-25" accessDate="2026-12-08" /> The user guide now also lists `CopyObject` among the operations that accept both headers.<Ref name="aws-cw" />
+
+## How do the two headers behave?
+
+| | `If-None-Match: *` | `If-Match: <ETag>` |
+|---|---|---|
+| **Succeeds when** | No current object has the key (or the current version is a delete marker) | An object with the key exists and its ETag matches |
+| **Fails with** | `412 Precondition Failed` if the key exists | `412 Precondition Failed` if the ETag differs; `404 Not Found` if there is no current object |
+| **Concurrent delete** | `409 Conflict` if a delete of the object succeeds first | `404 Not Found` if a delete of the object succeeds first |
+| **Permissions** | `s3:PutObject` | `s3:PutObject` and `s3:GetObject` |
+| **Use in a table format** | Create the next commit file only if no one else has (put-if-absent) | Replace a pointer or lock file only if it is unchanged (compare-and-swap) |
+
+The first four rows are from the S3 user guide.<Ref name="aws-cw" /> When several conditional writes race for the same key, the first to finish succeeds and the rest get `412`. In-progress multipart uploads are not considered: if another client writes the key while a multipart upload is running, the conditional `CompleteMultipartUpload` fails with `412`. A `PutObject` may be retried after a `409`, but a multipart upload must be started again from `CreateMultipartUpload`. Conditional requests must be signed with AWS Signature Version 4.<Ref name="aws-cw" />
+
+A bucket owner can require conditional writes with a bucket policy on the condition keys `s3:if-none-match` and `s3:if-match`, exempting the multipart steps with `s3:ObjectCreationOperation`. With such a policy, copy operations into the bucket or prefix fail.<Ref name="aws-enforce" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html" title="Enforce conditional writes on Amazon S3 buckets" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+### Example
+
+The AWS CLI form of a put-if-absent write:
+
+```bash
+aws s3api put-object --bucket my-bucket \
+  --key tables/events/_delta_log/00000000000000000042.json \
+  --body commit.json --if-none-match "*"
+```
+
+If version 42 already exists, the request fails with `412 Precondition Failed` and the writer must treat it as a lost race.
+
+## Use in table format commits
+
+A table commit on object storage needs some way for exactly one writer to win the next version ([optimistic concurrency control](/wiki/Optimistic_concurrency_control)). Conditional writes supply it inside S3 itself, where formats previously needed an external service.
+
+### Delta Lake
+
+[Delta Lake](/wiki/Delta_Lake) commits by creating the next numbered JSON file in `_delta_log`, and writers must never overwrite an existing entry.<Ref name="delta-protocol" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md, Delta Lake 4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> The released Delta storage documentation still says S3 lacks mutual exclusion: by default concurrent writes must come from a single Spark driver, and an experimental LogStore uses DynamoDB for multi-cluster writes.<Ref name="delta-storage" url="https://docs.delta.io/delta-storage/" title="Storage configuration" publisher="Delta Lake" accessDate="2026-12-08" />
+
+On its development branch, Delta added a native S3 LogStore, `io.delta.storage.S3LogStore`, in November 2026. It writes each log file through Hadoop S3A with `If-None-Match: *`, maps a lost race to `FileAlreadyExistsException` so the normal Delta conflict check runs, and requires S3A 3.4.2 or later with `fs.s3a.create.conditional.enabled` left on. Its design notes warn that an unconditional writer can still overwrite a conditionally created object, so native and legacy single-driver writers must not be mixed, and that S3-compatible services other than AWS general purpose buckets are not qualified. The feature is not in Delta Lake 4.4.1, the latest release as of December 2026.<Ref name="delta-native" url="https://github.com/delta-io/delta/blob/0c7adf171be79bea45857377a00d167cce0866c6/storage/S3_NATIVE_PUT_IF_ABSENT.md" title="Native S3 put-if-absent LogStore (storage/S3_NATIVE_PUT_IF_ABSENT.md)" publisher="Delta Lake project" date="2026-11-12" accessDate="2026-12-08" />
+
+The Delta protocol's catalog-managed tables also allow a catalog that uses put-if-absent to ratify and publish a commit in one step by writing the commit file directly.<Ref name="delta-protocol" />
+
+### Hadoop S3A
+
+The Hadoop S3A connector added support for S3 conditional writes in HADOOP-19256, fixed in Hadoop 3.4.2 and 3.5.0.<Ref name="hadoop-19256" url="https://issues.apache.org/jira/browse/HADOOP-19256" title="HADOOP-19256: S3A: Support S3 Conditional Writes" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" /> The option `fs.s3a.create.conditional.enabled` defaults to `true` in 3.5.0.<Ref name="s3a-constants" url="https://github.com/apache/hadoop/blob/rel/release-3.5.0/hadoop-tools/hadoop-aws/src/main/java/org/apache/hadoop/fs/s3a/Constants.java" title="Constants.java (hadoop-aws, Apache Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### Apache Hudi
+
+[Apache Hudi](/wiki/Apache_Hudi) has a storage-based lock provider that keeps a single lock file in the table's `.hoodie/` directory and uses conditional writes on it so that only one writer holds the lock, with heartbeat renewal and expiry. It is supported on S3, GCS and Azure storage and removes the need for DynamoDB, ZooKeeper or Hive Metastore locks.<Ref name="hudi-cc" url="https://hudi.apache.org/docs/concurrency_control" title="Concurrency Control (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### Apache Iceberg
+
+[Apache Iceberg](/wiki/Apache_Iceberg) commits by swapping a metadata pointer held by a catalog, not by creating files with a fixed name, so the spec's commit protocol does not require S3 conditional writes; the rename-based "file system tables" scheme is deprecated and called unsafe on object stores.<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Limitations
+
+- A condition protects only against writers that also use it. A plain `PUT` from another client still overwrites the object, unless a bucket policy requires conditional headers.<Ref name="aws-enforce" /><Ref name="delta-native" />
+- A request can succeed while its response is lost; a retry then sees `412` from its own earlier write. Delta's design notes handle this by tagging each write with a unique ID and reading it back.<Ref name="delta-native" />
+- Support in S3-compatible stores such as [MinIO](/wiki/MinIO) is a property of each product and has to be checked separately.
+
+## See also
+
+- [Atomic rename and object storage](/wiki/Atomic_rename_and_object_storage)
+- [Optimistic concurrency control](/wiki/Optimistic_concurrency_control)
+- [Commit conflict](/wiki/Commit_conflict)
+- [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log)
+
+## References
+
+<References />
