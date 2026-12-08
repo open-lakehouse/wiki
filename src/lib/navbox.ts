@@ -11,7 +11,31 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     group: "Concepts",
     links: ["Open lakehouse", "Agentic lakehouse", "Open table format", "Data catalog", "Medallion architecture"],
   },
-  { group: "Table formats", links: ["Apache Iceberg", "Delta Lake", "Apache Hudi", "Apache Parquet"] },
+  {
+    group: "Table formats",
+    links: [
+      "Apache Iceberg",
+      "Delta Lake",
+      "Apache Hudi",
+      "Apache Parquet",
+      "PyIceberg",
+      ["Iceberg-rust", "iceberg-rust"],
+      "Iceberg Go",
+      "Delta UniForm",
+    ],
+  },
+  {
+    group: "Table format internals",
+    links: [
+      "Iceberg view spec",
+      "Puffin file format",
+      "Iceberg statistics files (Puffin)",
+      "Delta Lake transaction log",
+      "Delta Lake checkpoint",
+      "Delta table features",
+      "Delta column mapping",
+    ],
+  },
   {
     group: "Catalogs",
     links: ["Unity Catalog", "Apache Polaris", "Iceberg REST catalog", "Hive Metastore", "Project Nessie"],
@@ -34,6 +58,10 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Small files problem",
       "Iceberg File Format API",
       "INT96 timestamp",
+      "Liquid clustering",
+      "Z-ordering",
+      "Orphan files",
+      "Snapshot expiration",
     ],
   },
   {
