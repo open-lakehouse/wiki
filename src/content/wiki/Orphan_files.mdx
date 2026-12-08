@@ -1,0 +1,90 @@
+---
+title: Orphan files
+description: In an open table format, orphan files are files in a table's storage location that no table metadata references, usually left behind by failed or abandoned writes. They take up storage but are never read.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: Apache Iceberg 1.12.0 (docs/docs/maintenance.md, docs/docs/spark-procedures.md, docs/docs/configuration.md at tag apache-iceberg-1.12.0), Delta Lake 4.4.1 (PROTOCOL.md and the table utility commands documentation at tag v4.4.1), and Apache Hudi 1.2.1 (HoodieCleanConfig.java and HoodieFailedWritesCleaningPolicy.java at tag release-1.2.1, and the markers documentation)
+infobox:
+  type: concept
+  also_known_as: Orphaned files, unreferenced files
+  field: Table formats, table maintenance
+  key_parts: Directory listing, comparison with reachable files, age threshold (retention interval)
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) remove_orphan_files, [Delta Lake](/wiki/Delta_Lake) VACUUM, [Apache Hudi](/wiki/Apache_Hudi) rollback with markers"
+  related: "[Snapshot expiration](/wiki/Snapshot_expiration), [Small files problem](/wiki/Small_files_problem), [Time travel (SQL)](</wiki/Time_travel_(SQL)>)"
+navbox: true
+---
+
+In an [open table format](/wiki/Open_table_format), **orphan files** are files in a table's storage location that no table metadata references, usually left behind by failed or abandoned writes. They take up storage but are never read, because readers find data files through the metadata and not by listing directories.<Ref name="ice-maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Removing them means listing the storage, subtracting every file the metadata can still reach, and deleting the rest. The hard part is choosing an age threshold so that files of writes still in progress are not deleted.
+
+## How orphan files appear
+
+Table formats write data files first and make them visible with a later metadata commit. The Delta Lake protocol describes this two-phase pattern: writers optimistically write new data files, then commit by adding a log entry that records which files to add and remove.<Ref name="delta-proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> If the commit never happens, the files already written are orphans.
+
+Common causes are:
+
+- **Failed tasks and jobs.** The Iceberg documentation states that task or job failures in Spark and other distributed engines can leave files that table metadata does not reference.<Ref name="ice-maint" />
+- **Task retries and speculative execution.** The Hudi documentation notes that a failed Spark task can leave partial data files when it is retried, and that speculative execution can produce several successful attempts that write the same data into different files.<Ref name="hudi-markers" url="https://hudi.apache.org/docs/markers" title="Marker Mechanism (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-08" />
+- **Untracked metadata files.** An Iceberg table writes a new metadata JSON file on every commit. With `write.metadata.delete-after-commit.enabled` at its default of `false`, files that fall out of the `metadata-log` (which tracks `write.metadata.previous-versions-max` files, default 100) are not deleted and can only be removed by orphan file deletion.<Ref name="ice-maint" />
+- **Gaps in expiration.** The Iceberg documentation says that in some cases snapshot expiration cannot determine that a file is no longer needed, leaving it for orphan cleanup.<Ref name="ice-maint" />
+
+Orphan files are different from files that are no longer in the current version but are still referenced by older versions. Those files support [time travel](</wiki/Time_travel_(SQL)>) and are removed by [snapshot expiration](/wiki/Snapshot_expiration) or `VACUUM` once they fall outside the retention period.
+
+## Comparison across formats
+
+| | Apache Iceberg | Delta Lake | Apache Hudi |
+|---|---|---|---|
+| Main mechanism | `remove_orphan_files` procedure (Spark action `deleteOrphanFiles`)<Ref name="ice-proc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `VACUUM` command<Ref name="delta-util" url="https://docs.delta.io/delta-utility/" title="Table utility commands" publisher="Delta Lake" accessDate="2026-12-08" /> | Rollback of failed commits, using marker files to find the files they wrote<Ref name="hudi-markers" /> |
+| How candidates are found | Lists the table location (or a given `location`) and compares it with the files the metadata references; a `file_list_view` can replace the listing<Ref name="ice-proc" /> | Default (full) mode lists the table directory and finds files not referenced by the table; `LITE` mode uses the transaction log instead of a listing; `USING INVENTORY` takes a provided file list<Ref name="delta-util" /> | A marker is created when a file write starts and removed when the commit succeeds, so leftover markers identify incomplete files without a full listing<Ref name="hudi-markers" /> |
+| Age threshold | `older_than`, default 3 days ago<Ref name="ice-proc" /> | Retention threshold, default 7 days (`delta.deletedFileRetentionDuration`)<Ref name="delta-util" /><Ref name="delta-props" url="https://docs.delta.io/table-properties/" title="Delta table properties reference" publisher="Delta Lake" accessDate="2026-12-08" /> | Not age-based for eager cleaning; with the `LAZY` policy, after the failed writer's heartbeat times out<Ref name="hudi-failed" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/model/HoodieFailedWritesCleaningPolicy.java" title="HoodieFailedWritesCleaningPolicy.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Runs automatically | No; recommended periodically<Ref name="ice-maint" /> | No; `VACUUM` is not triggered automatically<Ref name="delta-util" /> | Yes; `hoodie.clean.failed.writes.policy` defaults to `EAGER` (clean failed writes inline after every write), and is inferred as `LAZY` for multi-writer concurrency modes<Ref name="hudi-clean" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/config/HoodieCleanConfig.java" title="HoodieCleanConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="hudi-failed" /> |
+| Dry run | `dry_run => true`<Ref name="ice-proc" /> | `VACUUM ... DRY RUN`<Ref name="delta-util" /> | n/a |
+| Also removes old, superseded files | No; that is `expire_snapshots`<Ref name="ice-proc" /> | Yes; the same command removes files removed from the table longer ago than the retention threshold<Ref name="delta-util" /> | No; that is the cleaner<Ref name="hudi-clean" /> |
+
+In Delta Lake one command handles both kinds of unreferenced file, while Iceberg and Hudi separate the cleanup of failed writes from the expiry of old versions.
+
+## Safe removal windows
+
+A file being written by a job that has not yet committed looks exactly like an orphan. Deleting it corrupts the table when that job commits. The retention interval must therefore be longer than any write can take.
+
+- **Iceberg.** The maintenance documentation warns that removing orphan files with a retention interval shorter than the time expected for any write to complete is dangerous, because in-progress files can be considered orphaned and deleted; the default interval is 3 days.<Ref name="ice-maint" />
+- **Delta Lake.** The documentation recommends a retention interval of at least 7 days, longer than the longest running concurrent transaction and the longest period any stream can lag behind the latest update. Delta Lake has a safety check against dangerous `VACUUM` commands, which can be turned off by setting `spark.databricks.delta.retentionDurationCheck.enabled` to `false`.<Ref name="delta-util" />
+- **Hudi.** The `LAZY` policy cleans failed writes only after the writer's heartbeat has timed out, when the cleaning service runs, and Hudi requires this policy when multiple writers are enabled.<Ref name="hudi-failed" />
+
+<Warning>
+Both Iceberg and Delta Lake can delete live data when the listing and the metadata disagree. Iceberg compares paths as strings, so a file whose path has changed form (for example after an HDFS authority change) does not match its metadata entry, and the documentation warns that this leads to data loss when orphan removal runs.<Ref name="ice-maint" /> The `remove_orphan_files` options `equal_schemes`, `equal_authorities` and `prefix_mismatch_mode` (default `ERROR`) control how such mismatches are handled.<Ref name="ice-proc" /> Delta Lake's `VACUUM` removes all files in directories it does not manage, except directories whose names begin with `_`, so other data such as streaming checkpoints must not be kept in the table directory under other names.<Ref name="delta-util" />
+</Warning>
+
+Garbage collection can also be switched off for an Iceberg table: the table property `gc.enabled` (default `true`) allows operations such as expiring snapshots and removing orphan files.<Ref name="ice-config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Examples
+
+```sql
+-- Apache Iceberg (Spark): list candidates first, then remove files older than the default 3 days
+CALL catalog_name.system.remove_orphan_files(table => 'db.sample', dry_run => true);
+CALL catalog_name.system.remove_orphan_files(table => 'db.sample');
+
+-- Delta Lake: list, then delete unreferenced files older than the retention threshold
+VACUUM events DRY RUN;
+VACUUM events;
+VACUUM events LITE;  -- uses the transaction log instead of listing the directory
+```
+
+The Iceberg forms are taken from the Spark procedures documentation and the Delta forms from the Delta Lake utility commands documentation.<Ref name="ice-proc" /><Ref name="delta-util" />
+
+## Cost
+
+Finding orphans requires a listing of the whole table location, which is slow on object storage with many files. The Iceberg documentation notes that the action can take a long time on tables with many data and metadata files, and that it usually does not need to run often.<Ref name="ice-maint" /> Both projects offer ways around the full listing: Iceberg's `file_list_view` and `prefix_listing` options, and Delta Lake's `LITE` mode and inventory tables.<Ref name="ice-proc" /><Ref name="delta-util" />
+
+## See also
+
+- [Snapshot expiration](/wiki/Snapshot_expiration)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+- [Small files problem](/wiki/Small_files_problem)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log)
+- [Speculative execution](/wiki/Speculative_execution)
+
+## References
+
+<References />
