@@ -1,0 +1,96 @@
+---
+title: Arrow Flight SQL
+description: "Arrow Flight SQL is a protocol for interacting with SQL databases using the Apache Arrow columnar format and the Arrow Flight RPC framework, with standard commands for queries, prepared statements, bulk ingestion and metadata."
+categories: [Concepts, Glossary terms, Experimental]
+verified:
+  date: "2026-12-08"
+  against: the Arrow Flight SQL specification and FlightSql.proto in the Apache Arrow 26.0.1 documentation and source tree, the Implementation Status page (Flight SQL marked experimental), the Arrow blog post introducing Flight SQL (16 February 2022), the apache/arrow-java and apache/arrow C++ ODBC driver sources at 26.0.1 and main, the ADBC driver list, and the Dremio, Apache Doris 2.1.0 release notes and InfluxDB 3 README entries
+infobox:
+  type: concept
+  also_known_as: Flight SQL
+  field: Database connectivity
+  introduced: February 2022 (announced)
+  key_parts: Flight SQL commands, prepared statements, SQL metadata commands, session options
+  implementations: "Client drivers for JDBC, ODBC and ADBC; servers including Dremio, Apache Doris and InfluxDB 3"
+  related: "[Arrow Flight](/wiki/Arrow_Flight), [ADBC](/wiki/ADBC), [Apache Arrow](/wiki/Apache_Arrow), [Substrait](/wiki/Substrait)"
+navbox: true
+---
+
+<Status state="experimental">The Apache Arrow implementation status page marks Flight SQL as experimental. It also notes that its feature tables cover the client and server libraries only, and that each database that implements the protocol decides which features it supports.<Ref name="status" url="https://arrow.apache.org/docs/status.html" title="Implementation Status (Apache Arrow v26.0.1 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /></Status>
+
+**Arrow Flight SQL** is a protocol for interacting with SQL databases using the Arrow in-memory format and the Flight RPC framework.<Ref name="flightsql" url="https://arrow.apache.org/docs/format/FlightSql.html" title="Arrow Flight SQL (Apache Arrow v26.0.1 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> It defines standard commands for running SQL, creating prepared statements, bulk ingestion and reading catalog metadata, so that a client written for the protocol can talk to any server that implements it. Results are returned as [Apache Arrow](/wiki/Apache_Arrow) record batches. Flight SQL is built on [Arrow Flight](/wiki/Arrow_Flight), and it is a wire protocol, which makes it different from the client APIs that JDBC and ODBC expose: it defines what goes over the network, not how an application calls a driver.
+
+## How it works
+
+Flight SQL reuses the RPC methods of Arrow Flight and defines commands for them. Each command is a Protocol Buffers message. The client packs the message into a `google.protobuf.Any` value and places it in the `cmd` field of a `FlightDescriptor` with the `CMD` type.<Ref name="flightsql" />
+
+To run an ad-hoc query, the client sends a `CommandStatementQuery` with `GetFlightInfo`. The server returns a `FlightInfo` with one or more tickets, and the client reads the results with `DoGet`. The `GetSchema` method can also be used with the same command to get the result schema without running the query.<Ref name="flightsql" />
+
+```text
+Client -> Server:  GetFlightInfo(CommandStatementQuery { query: "SELECT ..." })
+Server -> Client:  FlightInfo { schema, endpoints: [{ ticket }, ...] }
+Client -> Server:  DoGet(Ticket)
+Server -> Client:  stream of Arrow record batches
+```
+
+Metadata commands work the same way. Their results are Arrow data with a fixed schema, not a special format, so a client reads a list of tables with the same `DoGet` call it uses for query results.<Ref name="flightsql" />
+
+## Commands
+
+The protocol groups its commands as follows. The names are those in the specification.
+
+| Command | Purpose |
+|---|---|
+| `CommandStatementQuery` | Run an ad-hoc SQL query and return its results |
+| `CommandStatementUpdate` | Run an ad-hoc SQL statement that returns no results, and return the number of affected rows |
+| `CommandStatementIngest` | Bulk-load a stream of Arrow record batches into a target table |
+| `CommandPreparedStatementQuery` | Run a prepared statement, or bind parameters to it |
+| `CommandPreparedStatementUpdate` | Run a prepared statement that returns no results |
+| `CommandGetCatalogs`, `CommandGetDbSchemas`, `CommandGetTables`, `CommandGetTableTypes` | List catalogs, schemas, tables and table types |
+| `CommandGetPrimaryKeys`, `CommandGetImportedKeys`, `CommandGetExportedKeys`, `CommandGetCrossReference` | List primary and foreign keys |
+| `CommandGetSqlInfo` | Fetch metadata about the server and its supported SQL features |
+
+The specification defines the schema of each metadata result, so clients can rely on its shape. Metadata for `CommandGetSqlInfo` is modeled on the ODBC `SQLGetInfo` function.<Ref name="flightsql" />
+
+## Prepared statements
+
+A client creates a prepared statement with the `ActionCreatePreparedStatementRequest` action, which returns a handle. The client binds parameter values by sending a `CommandPreparedStatementQuery` with `DoPut` and the record batch of values, and runs the statement with `GetFlightInfo` and `DoGet`. When the client has finished, it sends `ActionClosePreparedStatementRequest`. The specification also defines an action to create a prepared statement from a serialized [Substrait](/wiki/Substrait) plan.<Ref name="flightsql" />
+
+## Session options
+
+Flight SQL defines commands that set and read session options, such as the selected catalog and schema, on the server. The specification says that clients should set options before they run queries, because some servers accept an option only once and only before other activity. It recommends that servers accept string forms of option values, so that a connection string from JDBC or ODBC can be passed through unchanged. Sessions are persisted between client and server with an implementation-defined mechanism, which is typically RFC 6265 cookies. The session option messages are marked as experimental in `FlightSql.proto`.<Ref name="flightsql" />
+
+## Drivers and clients
+
+Arrow publishes three client drivers for Flight SQL, each in a different repository:
+
+- **JDBC:** the Arrow Flight SQL JDBC driver is in the `flight/flight-sql-jdbc-driver` directory of the `apache/arrow-java` repository. It lets Java applications use a Flight SQL server through the JDBC API.<Ref name="arrowjava" url="https://github.com/apache/arrow-java/tree/main/flight/flight-sql-jdbc-driver" title="flight-sql-jdbc-driver (apache/arrow-java)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **ODBC:** the Arrow Flight SQL ODBC driver is built from `cpp/src/arrow/flight/sql/odbc` in the `apache/arrow` repository, with the `ARROW_FLIGHT_SQL_ODBC` CMake option. The README in that directory describes how to register the built library with the system ODBC driver manager.<Ref name="odbc" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/cpp/src/arrow/flight/sql/odbc/README.md" title="Steps to Register the Apache Arrow Flight SQL ODBC driver (README, apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **ADBC:** the ADBC driver for Flight SQL, with the slug `flightsql`, is maintained by the Apache Software Foundation. It is packaged for Python, Java, C# and other languages, and it is one of the ADBC drivers described on the [ADBC](/wiki/ADBC) page.<Ref name="adbcdrivers" url="https://arrow.apache.org/adbc/current/driver/index.html" title="Available Drivers (ADBC 25 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The Arrow documentation says that a database implements the RPC methods of the specification and does not need to ship its own client driver. The Flight SQL client can use any server that supports the endpoints it calls.<Ref name="flightsql" />
+
+## Servers that implement Flight SQL
+
+Flight SQL is implemented by database systems, not by Arrow itself. The following systems document Flight SQL support in their own documentation:
+
+- **Dremio** has a developer guide for applications that use Flight SQL to run queries, create prepared statements and fetch metadata.<Ref name="dremio" url="https://docs.dremio.com/current/developer/arrow-flight-sql/" title="Develop Applications with Arrow Flight SQL (Dremio Enterprise documentation)" publisher="Dremio" accessDate="2026-12-08" />
+- **Apache Doris** added support for the Arrow Flight SQL protocol in version 2.1.0.<Ref name="doris" url="https://github.com/apache/doris-website/blob/main/releasenotes/v2.1/release-2.1.0.md" title="Apache Doris 2.1.0 release notes" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **InfluxDB 3** lists Flight SQL among its query languages in the project README.<Ref name="influx" url="https://github.com/influxdata/influxdb" title="influxdata/influxdb README" publisher="InfluxData" accessDate="2026-12-08" />
+
+The ADBC driver page also lists other systems that work with the Flight SQL driver, including GizmoSQL, Sail, StarRocks and Teradata. Their own documentation was not checked for this page.<Ref name="adbcdrivers" />
+
+## History
+
+The Apache Arrow project announced Flight SQL on 16 February 2022. The announcement described it as a new client-server protocol that aims to provide functionality broadly similar to JDBC and ODBC, including running queries, creating prepared statements and fetching metadata, and that makes it easy for clients to talk to Arrow-native databases without converting data.<Ref name="blog" url="https://arrow.apache.org/blog/2022/02/16/introducing-arrow-flight-sql/" title="Introducing Apache Arrow Flight SQL: Accelerating Database Access" publisher="Apache Software Foundation" date="2022-02-16" accessDate="2026-12-08" />
+
+## See also
+
+- [Arrow Flight](/wiki/Arrow_Flight)
+- [ADBC](/wiki/ADBC)
+- [Apache Arrow](/wiki/Apache_Arrow)
+- [Substrait](/wiki/Substrait)
+
+## References
+
+<References />
