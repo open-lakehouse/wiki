@@ -66,6 +66,27 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["Category:Deprecated", "All deprecated"],
     ],
   },
+  {
+    group: "Governance and security",
+    links: [
+      "Role-based access control",
+      "Attribute-based access control",
+      "Column masking",
+      "Data lineage",
+      "OpenLineage",
+      "Marquez",
+    ],
+  },
+  {
+    group: "Data quality",
+    links: [
+      "Data quality checks",
+      ["Expectations (Spark Declarative Pipelines)", "Expectations"],
+      "Great Expectations",
+      "Data contract",
+      "Data observability",
+    ],
+  },
   { group: "Storage and licensing", links: ["MinIO", "Business Source License"] },
   { group: "People", links: [["Category:People", "People"]] },
   {
