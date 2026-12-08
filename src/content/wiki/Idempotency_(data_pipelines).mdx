@@ -1,0 +1,97 @@
+---
+title: Idempotency (data pipelines)
+description: In data engineering, a pipeline step is idempotent when running it more than once on the same input leaves its output in the same state as running it once, so that retries, reruns and backfills do not duplicate, lose or corrupt data.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Airflow 3.4.0 best practices page; the Spark 4.3.0 Structured Streaming guide and SQLConf.scala at tag v4.3.0; the Delta Lake docs and PROTOCOL.md at tag v4.4.1; the Iceberg Spark writes page and table spec at tag apache-iceberg-1.12.0; the SQLMesh glossary and model kinds pages at tag v0.236.4; the dbt microbatch docs
+infobox:
+  type: concept
+  also_known_as: Idempotent pipeline, safe rerun
+  field: Data engineering
+  key_parts: Deterministic inputs, overwrite or upsert instead of append, atomic commits, transaction identifiers
+  implementations: "[Delta Lake](/wiki/Delta_Lake) transaction identifiers, [Apache Iceberg](/wiki/Apache_Iceberg) dynamic overwrite and MERGE, [dbt](/wiki/dbt) microbatch, [SQLMesh](/wiki/SQLMesh) incremental by time range models"
+  related: "[Backfill](/wiki/Backfill), [Exactly-once semantics](/wiki/Exactly-once_semantics), [foreachBatch](/wiki/ForeachBatch)"
+navbox: true
+---
+
+In data engineering, a pipeline step is **idempotent** when running it more than once on the same input leaves its output in the same state as running it once, so that retries, reruns and [backfills](/wiki/Backfill) do not duplicate, lose or corrupt data. SQLMesh's glossary states the general property: the same outputs are produced from the same inputs no matter how many times the operation is applied.<Ref name="smgloss" url="https://github.com/SQLMesh/sqlmesh/blob/v0.236.4/docs/concepts/glossary.md" title="SQLMesh glossary (tag v0.236.4)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" /> Orchestrators retry failed tasks and engines replay failed batches, so a step that is not idempotent can produce a different table each time it is retried.
+
+## Why reruns must be safe
+
+Reruns are routine, not exceptional. [Apache Airflow](/wiki/Apache_Airflow) can retry a task when it fails, and its documentation asks for tasks to be treated like database transactions that never leave incomplete results and that produce the same outcome on every rerun.<Ref name="afbp" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/best-practices.html" title="Best Practices (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A backfill reruns past intervals on purpose, and a restatement reprocesses data that was already loaded.
+
+In stream processing, idempotent writes are part of how a pipeline reaches [exactly-once semantics](/wiki/Exactly-once_semantics). The Spark Structured Streaming guide says that the engine records the offset range of each trigger with checkpoints and write-ahead logs, that its sinks are designed to be idempotent for reprocessing, and that replayable sources together with idempotent sinks give end-to-end exactly-once semantics.<Ref name="ssgs" url="https://spark.apache.org/docs/4.3.0/streaming/getting-started.html" title="Structured Streaming Programming Guide: Getting Started (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A custom sink without that property gets only at-least-once delivery: [foreachBatch](/wiki/ForeachBatch), for example, provides at-least-once writes by default, and the guide suggests using the batch ID passed to the function to deduplicate output.<Ref name="ssapi" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## What breaks idempotency
+
+- **Blind appends.** An `INSERT` that runs twice writes the rows twice. Airflow's best practices advise replacing `INSERT` with an upsert on reruns.<Ref name="afbp" />
+- **Reading "the latest" data.** If a step reads whatever data is newest, a rerun can see different input. Airflow recommends reading from a specific partition, for example the one named by the run's `data_interval_start`, and never calling `now()` for critical computation inside a task.<Ref name="afbp" />
+- **Partial output.** A job that fails after writing some files, without an atomic commit, can leave readers with half a result.
+- **Upstream state that changes.** SQLMesh notes that an incremental model that reads an upstream model of kind `FULL` is not idempotent, because that upstream table can change on every run.<Ref name="smkinds" url="https://github.com/SQLMesh/sqlmesh/blob/v0.236.4/docs/concepts/models/model_kinds.md" title="SQLMesh model kinds (tag v0.236.4)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" />
+
+## Patterns
+
+### Overwrite a bounded slice
+
+A step that replaces exactly the slice it is responsible for (one day, one [partition](/wiki/Partition)) gives the same table however often it runs. In Spark, `INSERT OVERWRITE` follows `spark.sql.sources.partitionOverwriteMode`, which defaults to `static`: Spark first deletes every partition that matches the statement's partition specification. In `dynamic` mode, Spark replaces only the partitions that receive data in the write.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (tag v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A static overwrite with no `PARTITION` clause replaces the whole table, which is why the Iceberg documentation recommends dynamic mode when writing to Iceberg tables; the DataFrameWriterV2 method `overwritePartitions()` is equivalent to a dynamic `INSERT OVERWRITE`.<Ref name="icewrites" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-writes.md" title="Spark Writes (Apache Iceberg 1.12.0 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Delta Lake offers predicate-based replacement. `replaceWhere` atomically overwrites the rows that match a predicate (with DataFrames since Delta Lake 1.1.0 and in SQL since 2.4.0), and Delta Lake 4.3.0 added `replaceUsing` and `replaceOn` for dynamic overwrites by key columns or a Boolean condition. The same page lists dynamic `partitionOverwriteMode` as legacy since 4.3.0.<Ref name="deltabatch" url="https://docs.delta.io/delta-batch/" title="Table batch reads and writes (Delta Lake 4.4)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+dbt's microbatch incremental strategy (dbt 1.9 and later) splits a model into batches by an `event_time` column, by default one day each, and treats every batch as an independent, idempotent unit that can be built or replaced on its own.<Ref name="dbtmb" url="https://docs.getdbt.com/docs/build/incremental-microbatch" title="Microbatch incremental models" publisher="dbt Labs" accessDate="2026-12-08" />
+
+### Upsert with MERGE
+
+`MERGE INTO` matches incoming rows to existing rows by key and updates or inserts them, so loading the same change twice leaves one row per key. The Iceberg documentation recommends `MERGE INTO` over `INSERT OVERWRITE` because Iceberg can replace only the affected data files.<Ref name="icewrites" /> A merge needs a key that identifies one source row per target row: Delta Lake fails a merge when several source rows match and try to update the same target row, and its documentation suggests keeping only the latest change per key before merging.<Ref name="deltaupdate" url="https://docs.delta.io/delta-update/" title="Table deletes, updates, and merges (Delta Lake 4.4)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+A key-based upsert is idempotent for a repeated load, but not every key-based model is safe to restate for a partial range. SQLMesh calls its `INCREMENTAL_BY_UNIQUE_KEY` kind inherently non-idempotent and recreates the whole table when such a model is restated.<Ref name="smkinds" />
+
+### Transaction identifiers
+
+The Delta Lake protocol defines **transaction identifiers**: an `appId` and `version` pair recorded atomically in the transaction log together with the data change, so that streaming and other incremental systems can make their writes idempotent.<Ref name="deltaprotocol" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (tag v4.4.1)" publisher="Delta Lake on GitHub" accessDate="2026-12-08" /> Writers set them with the `txnAppId` and `txnVersion` options. Delta uses the pair to detect and skip a duplicate write, and the version must be higher than that of the last data written by the same application ID.<Ref name="deltabatch" />
+
+Inside `foreachBatch`, the batch ID is a natural `txnVersion`. The following Python follows the Delta Lake streaming documentation:<Ref name="deltastream" url="https://docs.delta.io/delta-streaming/" title="Table streaming reads and writes (Delta Lake 4.4)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+```python
+app_id = "orders_to_silver"  # unique per writer; change it if the checkpoint is reset
+
+def write_batch(batch_df, batch_id):
+    (batch_df.write.format("delta")
+        .option("txnAppId", app_id)
+        .option("txnVersion", batch_id)
+        .mode("append")
+        .save("/lake/silver/orders"))
+
+(orders_stream.writeStream
+    .foreachBatch(write_batch)
+    .option("checkpointLocation", "/lake/_checkpoints/orders_to_silver")
+    .start())
+```
+
+If the streaming checkpoint is deleted and the query restarts with a new one, batch IDs start again from 0, so the documentation warns that the application ID must change; otherwise Delta ignores the restarted query's writes.<Ref name="deltastream" />
+
+### Atomic commits
+
+[Open table formats](/wiki/Open_table_format) make each write all or nothing, which removes the partial-output failure. In Iceberg, every change to table state writes a new metadata file and replaces the old one with an atomic swap.<Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In Delta Lake, each commit adds one entry to the transaction log and creates the next atomic version of the table.<Ref name="deltaprotocol" /> An atomic commit alone does not make a rerun safe, because a successful second append is still a duplicate; it is combined with one of the patterns above.
+
+## Comparison of patterns
+
+| Pattern | Safe to rerun because | Typical tools | Watch for |
+|---|---|---|---|
+| Overwrite a slice | The slice is replaced, not added to | Spark dynamic `INSERT OVERWRITE`, Iceberg `overwritePartitions()`, Delta `replaceWhere`, dbt microbatch | Static overwrite mode replaces more than intended<Ref name="icewrites" /> |
+| MERGE upsert | Rows are matched by key | `MERGE INTO` in Spark SQL on Iceberg or Delta | Duplicate keys in the source<Ref name="deltaupdate" /> |
+| Transaction identifiers | The table records which writes it has seen | Delta `txnAppId` and `txnVersion` | Reset checkpoints need a new application ID<Ref name="deltastream" /> |
+| Deterministic inputs | Every run reads the same data | Reading a named partition or interval instead of "latest" | Upstream tables that are rebuilt between runs<Ref name="smkinds" /> |
+
+## See also
+
+- [Backfill](/wiki/Backfill)
+- [Exactly-once semantics](/wiki/Exactly-once_semantics)
+- [foreachBatch](/wiki/ForeachBatch)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [Data pipeline testing](/wiki/Data_pipeline_testing)
+- [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)
+
+## References
+
+<References />
