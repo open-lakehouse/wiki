@@ -1,0 +1,76 @@
+---
+title: Backfill
+description: A backfill is a run of a data pipeline over past time periods or partitions, to load history that was never processed or to rebuild data that was processed with old logic or bad input.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Airflow 3.4.0 backfill and Dag run pages, release notes and cli_config.py at tag 3.4.0; the Dagster backfill guide and backfill_policy.py at tag 1.13.32; the dbt incremental model and microbatch docs; the SQLMesh plans page at tag v0.236.4; the Spark 4.3.0 Declarative Pipelines programming guide and pyspark/pipelines/cli.py at tag v4.3.0
+infobox:
+  type: concept
+  also_known_as: Backfilling, historical reload, restatement (SQLMesh)
+  field: Data engineering, workflow orchestration
+  key_parts: Date or partition range, reprocessing rule, concurrency limit
+  implementations: "[Apache Airflow](/wiki/Apache_Airflow), [Dagster](/wiki/Dagster), [dbt](/wiki/dbt), [SQLMesh](/wiki/SQLMesh), [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  related: "[Idempotency (data pipelines)](/wiki/Idempotency_(data_pipelines)), [Partition](/wiki/Partition), [Incremental processing](/wiki/Incremental_processing)"
+navbox: true
+---
+
+A **backfill** is a run of a data pipeline over past time periods or partitions, to load history that was never processed or to rebuild data that was processed with old logic or bad input. [Apache Airflow](/wiki/Apache_Airflow) defines it as creating runs of a Dag for past dates,<Ref name="afbackfill" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/backfill.html" title="Backfill (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> and [Dagster](/wiki/Dagster) as running partitions of assets that do not exist yet or that need their records updated.<Ref name="dgbackfill" url="https://github.com/dagster-io/dagster/blob/1.13.32/docs/docs/guides/build/partitions-and-backfills/backfilling-data.md" title="Backfilling data (Dagster docs source, tag 1.13.32)" publisher="Dagster on GitHub" accessDate="2026-12-08" /> Tools differ in what they backfill: an orchestrator reruns scheduled runs, while a transformation tool rebuilds the rows of a model or table.
+
+## When backfills happen
+
+Dagster's guide names the two common cases: setting up a pipeline for the first time, when historical data must be materialized, and changing an asset's logic, when existing history must be rebuilt with the new logic.<Ref name="dgbackfill" /> A third case is correcting bad upstream data, which SQLMesh calls a restatement: reprocessing data that already exists even though the model definition has not changed.<Ref name="smplans" url="https://github.com/SQLMesh/sqlmesh/blob/v0.236.4/docs/concepts/plans.md" title="SQLMesh plans (tag v0.236.4)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" />
+
+A backfill reruns work that already ran, so it is only safe when each run is [idempotent](/wiki/Idempotency_(data_pipelines)): a run that writes one day's data should replace that day, not append to it. Airflow states that backfill makes no sense for a Dag without a time-based schedule,<Ref name="afbackfill" /> and SQLMesh does not support limited-range backfills for some model kinds, such as `INCREMENTAL_BY_UNIQUE_KEY`.<Ref name="smplans" />
+
+## Backfill compared across tools
+
+| | Airflow 3.4 | Dagster 1.13 | dbt | SQLMesh 0.236 | Spark Declarative Pipelines 4.3 |
+|---|---|---|---|---|---|
+| **Unit that is backfilled** | Dag runs, one per scheduled interval or partition date<Ref name="afbackfill" /> | Asset partitions<Ref name="dgbackfill" /> | Incremental models; microbatch models by time batch<Ref name="dbtmb" url="https://docs.getdbt.com/docs/build/incremental-microbatch" title="Microbatch incremental models" publisher="dbt Labs" accessDate="2026-12-08" /> | Model time intervals<Ref name="smplans" /> | Whole datasets (tables)<Ref name="sdpguide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **How to start one** | `airflow backfill create --dag-id ... --from-date ... --to-date ...`, the REST API or the UI<Ref name="afbackfill" /> | **Materialize** in the UI on selected partitions<Ref name="dgbackfill" /> | `dbt run --event-time-start ... --event-time-end ...` for microbatch; `--full-refresh` for a full rebuild<Ref name="dbtmb" /><Ref name="dbtinc" url="https://docs.getdbt.com/docs/build/incremental-models" title="Configure incremental models" publisher="dbt Labs" accessDate="2026-12-08" /> | `sqlmesh plan` with `--start` and `--end`; `--restate-model` to reprocess existing data<Ref name="smplans" /> | `spark-pipelines run --full-refresh` with dataset names, or `--full-refresh-all`<Ref name="sdpguide" /> |
+| **Range** | Logical dates from `--from-date` to `--to-date`<Ref name="afbackfill" /> | The selected partitions<Ref name="dgbackfill" /> | The given event-time window; both flags are required together<Ref name="dbtmb" /> | `--start` to `--end`; not allowed for regular plans against prod, allowed for restatement plans<Ref name="smplans" /> | All of the dataset's history; there is no date range option<Ref name="sdpcli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="pyspark/pipelines/cli.py (tag v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **What happens to existing results** | Set by the reprocessing behavior: missing runs only, missing and failed runs, or all runs<Ref name="afbackfill" /> | Each partition is materialized again<Ref name="dgbackfill" /> | Each microbatch is replaced; `--full-refresh` drops and rebuilds the table<Ref name="dbtmb" /><Ref name="dbtinc" /> | Restated intervals are reprocessed, with a cascading backfill of downstream models<Ref name="smplans" /> | Data and checkpoints of the named datasets are cleared and recomputed<Ref name="sdpguide" /> |
+| **Concurrency control** | `--max-active-runs`, applied apart from the Dag's own `max_active_runs`<Ref name="afbackfill" /> | One run per partition by default; `BackfillPolicy.single_run()` or `multi_run(max_partitions_per_run)`<Ref name="dgbackfill" /><Ref name="dgpolicy" url="https://github.com/dagster-io/dagster/blob/1.13.32/python_modules/dagster/dagster/_core/definitions/backfill_policy.py" title="backfill_policy.py (tag 1.13.32)" publisher="Dagster on GitHub" accessDate="2026-12-08" /> | Batches can run in parallel<Ref name="dbtmb" /> | Incremental backfills can be split into batches with the model's `batch_size`<Ref name="smplans" /> | SDP decides which flows run in parallel from the dependency graph<Ref name="sdpguide" /> |
+
+## Apache Airflow
+
+Airflow 3.0 moved backfills into the scheduler (AIP-78). Before it, a backfill ran as a separate command-line job; since 3.0, backfill runs are scheduled and tracked like other Dag runs, with UI and REST API support.<Ref name="afnotes" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/release_notes.html" title="Release Notes (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A backfill can run newest intervals first with `--run-backwards`, and `--dry-run` prints the dates it would consider without creating runs.<Ref name="afbackfill" /><Ref name="afcli" url="https://github.com/apache/airflow/blob/3.4.0/airflow-core/src/airflow/cli/cli_config.py" title="cli_config.py (tag 3.4.0)" publisher="Apache Airflow on GitHub" accessDate="2026-12-08" /> For Dags with a partition-based timetable, the same date flags select partition dates, with one run per partition.<Ref name="afbackfill" />
+
+Backfill is separate from **catchup**. With `catchup=True`, the scheduler itself creates a run for every scheduled time since `start_date` that has not run. Airflow 3.0 changed the default of `[scheduler] catchup_by_default` to `False`, so a Dag that does not set `catchup` no longer fills missed intervals on its own.<Ref name="afdagrun" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/dag-run.html" title="Dag Runs (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="afnotes" />
+
+```bash
+airflow backfill create --dag-id lakehouse_daily \
+    --from-date 2026-11-01 \
+    --to-date 2026-11-30 \
+    --reprocess-behavior failed \
+    --max-active-runs 3
+```
+
+## Dagster
+
+Dagster backfills partitioned assets. By default a backfill of N partitions launches N runs, one per partition. With a single-run backfill policy, one run covers the whole range, which suits engines such as [Apache Spark](/wiki/Apache_Spark) that parallelize the work themselves; the asset's code must then read a partition range (`partition_key_range`, `partition_time_window` or `partition_keys`) instead of a single `partition_key`.<Ref name="dgbackfill" />
+
+## dbt
+
+In [dbt](/wiki/dbt), `--full-refresh` makes dbt drop an incremental model's table and rebuild it for all time, and the `full_refresh` model config, when set to true or false, overrides the flag.<Ref name="dbtinc" /> Microbatch models (dbt 1.9 and later) support targeted backfills: `dbt run --event-time-start "2024-09-01" --event-time-end "2024-09-04"` reprocesses only the batches in that window. The dbt documentation recommends setting `full_refresh: false` on microbatch models and backfilling with the event-time flags instead.<Ref name="dbtmb" />
+
+## SQLMesh
+
+[SQLMesh](/wiki/SQLMesh) uses "backfill" for any population of a model's table, including the first build of a new model version, and backfills breaking changes and their downstream models when a plan is applied. Development environments can be backfilled for a limited range with `--start` and `--end`. Production plans always backfill from each model's start to the latest complete interval, so a limited range in prod needs a restatement plan with `--restate-model`.<Ref name="smplans" />
+
+## Spark Declarative Pipelines
+
+[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) has no date-range backfill. A default `spark-pipelines run` performs an incremental update; `--full-refresh` with a comma-separated list of datasets clears their data and checkpoints and recomputes them from scratch, and `--full-refresh-all` does this for every dataset. `--refresh` updates the named datasets without clearing them.<Ref name="sdpguide" />
+
+## See also
+
+- [Idempotency (data pipelines)](/wiki/Idempotency_(data_pipelines))
+- [Apache Airflow](/wiki/Apache_Airflow)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Dry run (pipelines)](/wiki/Dry_run_(pipelines))
+- [Partition](/wiki/Partition)
+
+## References
+
+<References />
