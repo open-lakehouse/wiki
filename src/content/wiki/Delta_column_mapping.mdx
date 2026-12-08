@@ -1,0 +1,113 @@
+---
+title: Delta column mapping
+description: In Delta Lake, column mapping is a table feature that gives every column a fixed physical name and a numeric ID, separate from its display name, so that columns can be renamed or dropped without rewriting data files.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: Delta Lake PROTOCOL.md at tag v4.4.1 (Column Mapping, Iceberg Compatibility V1 and V2, writer and reader version tables), the delta-column-mapping, delta-change-data-feed and delta-drop-feature documentation pages at tag v4.4.1, the Delta Lake 3.0.0, 3.1.0 and 4.1.0 release notes, and the Apache Iceberg table spec at tag apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: Column mapping, columnMapping table feature
+  field: Table formats
+  introduced: Delta Lake 1.2.0
+  key_parts: "Mode (`none`, `name`, `id`), physical name, column ID, `delta.columnMapping.maxColumnId`"
+  implementations: "[Delta Lake](/wiki/Delta_Lake)"
+  related: "[Delta table features](/wiki/Delta_table_features), [Delta UniForm](/wiki/Delta_UniForm), [Field ID](/wiki/Field_ID), [Apache Iceberg](/wiki/Apache_Iceberg)"
+navbox: true
+---
+
+In [Delta Lake](/wiki/Delta_Lake), **column mapping** is a table feature that gives every column a fixed physical name and a numeric ID, separate from its display name, so that columns can be renamed or dropped without rewriting data files.<Ref name="proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /><Ref name="cmdoc" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-column-mapping.mdx" title="Delta column mapping (documentation source at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Without it, a Delta reader finds a column in a Parquet file by the column's name in the table schema, so a rename would make old files unreadable for that column. Column mapping also allows column names with characters that Parquet does not accept, such as spaces. It is a prerequisite for [Delta UniForm](/wiki/Delta_UniForm), and it brings Delta tables closer to the ID-based column tracking that [Apache Iceberg](/wiki/Apache_Iceberg) uses.
+
+## How it works
+
+The table property `delta.columnMapping.mode` selects one of three modes: `none`, `name` or `id`. In the `name` and `id` modes, every column, nested or top level, gets two values in its schema metadata: a physical name under the key `delta.columnMapping.physicalName` and a unique 32-bit integer ID under `delta.columnMapping.id`.<Ref name="proto" />
+
+Data files are written with the physical names, which never change. The display name, the one users see and query, can change freely. Writers also store the column ID in the Parquet `field_id` of each column, track partition values, column statistics and clustering column names by physical name, and record the highest ID assigned so far in the internal table property `delta.columnMapping.maxColumnId`, which must only grow.<Ref name="proto" />
+
+How a reader finds a column in a data file depends on the mode:<Ref name="proto" />
+
+| Mode | How a reader finds a column in a data file | Missing column |
+|---|---|---|
+| `none` (or property absent) | By display name | Not applicable |
+| `name` | By physical name (`delta.columnMapping.physicalName`) | Returns nulls |
+| `id` | By Parquet `field_id`, matched against `delta.columnMapping.id` | Returns nulls; a file with no field IDs must be refused or read as all nulls |
+
+In both `name` and `id` mode, a physical field path must be unique across all versions of the table. The protocol says this is what makes column deletions cheap in `name` mode: a new column can never reuse the physical name of a dropped one, so old data is never picked up by mistake.<Ref name="proto" />
+
+The schema of a column-mapped table looks like this in the transaction log (abridged from the protocol):<Ref name="proto" />
+
+```json
+{
+  "name": "e",
+  "type": "integer",
+  "nullable": true,
+  "metadata": {
+    "delta.columnMapping.id": 4,
+    "delta.columnMapping.physicalName": "col-5f422f40-de70-45b2-88ab-1d5c90e94db1"
+  }
+}
+```
+
+## Protocol requirements
+
+Column mapping is the `columnMapping` table feature, which applies to both readers and writers. A table supports it at reader version 2, or at reader version 3 with `columnMapping` in its reader features; and at writer version 5 or 6, or at writer version 7 with `columnMapping` in its writer features.<Ref name="proto" /> In the list of legacy protocol versions, writer version 5 is the one whose added requirement is to respect column mapping, and reader version 2 likewise.<Ref name="proto" /> See [Delta table features](/wiki/Delta_table_features) for how protocol versions and named features relate.
+
+## Enabling column mapping, renaming and dropping
+
+The Delta Lake documentation enables column mapping in `name` mode on an existing table by raising the protocol and setting the property in one statement. After that, `RENAME COLUMN` and `DROP COLUMN` change only the table metadata:<Ref name="cmdoc" />
+
+```sql
+ALTER TABLE events SET TBLPROPERTIES (
+  'delta.minReaderVersion' = '2',
+  'delta.minWriterVersion' = '5',
+  'delta.columnMapping.mode' = 'name'
+);
+
+ALTER TABLE events RENAME COLUMN event_ts TO event_time;
+ALTER TABLE events DROP COLUMNS (debug_payload, legacy_flag);
+```
+
+With column mapping on, column names may contain spaces and the characters `,;{}()`, newline, tab and `=`.<Ref name="cmdoc" />
+
+Delta Lake 4.1.0 added conflict-free enablement: column mapping (and deletion vectors) can be turned on for an existing table without conflicting with concurrent transactions or needing a maintenance window.<Ref name="rel410" url="https://github.com/delta-io/delta/releases/tag/v4.1.0" title="Delta Lake 4.1.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2026-02-26" accessDate="2026-12-08" />
+
+## Turning it off
+
+The column mapping documentation states that the protocol upgrade is irreversible and that setting `delta.columnMapping.mode` back to `none` returns an error.<Ref name="cmdoc" /> The separate feature-dropping mechanism can still remove it: `ALTER TABLE ... DROP FEATURE columnMapping` is supported from Delta Lake 3.3.0. Dropping a feature rewrites data files as needed and downgrades the protocol.<Ref name="drop" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-drop-feature.mdx" title="Drop Delta table features (documentation source at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+## Version history and limitations
+
+<Warning>Readers older than Delta Lake 1.2 cannot read a table once column mapping is enabled.<Ref name="cmdoc" /></Warning>
+
+- **Introduction.** Column mapping is available from Delta Lake 1.2.0, and the documentation still marks it as experimental with known limitations.<Ref name="cmdoc" />
+- **`id` mode.** Delta Lake 2.1 and earlier do not support `id` mode.<Ref name="cmdoc" /> The Delta Lake 3.1.0 release notes add `id` mode support to Delta Kernel.<Ref name="rel310" url="https://github.com/delta-io/delta/releases/tag/v3.1.0" title="Delta Lake 3.1.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2024-01-30" accessDate="2026-12-08" />
+- **Streaming reads.** In Delta Lake 2.1 and earlier, Structured Streaming reads of a column-mapped table are blocked. From 2.2 they are blocked only after a rename or drop. From 3.0 they work after a rename or drop if schema tracking is enabled.<Ref name="cmdoc" /><Ref name="rel300" url="https://github.com/delta-io/delta/releases/tag/v3.0.0" title="Delta Lake 3.0.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2023-10-17" accessDate="2026-12-08" />
+- **Change data feed.** Non-additive schema changes (renames, drops, type or nullability changes) limit change data feed reads. From Delta Lake 2.3, batch reads use the schema of the end version of the query and fail if the version range spans a non-additive change; from 3.0, streaming reads of the change data feed work across such changes with schema tracking.<Ref name="cdf" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-change-data-feed.mdx" title="Change data feed (documentation source at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+## Comparison with Apache Iceberg field IDs
+
+Apache Iceberg has no optional mode for this: the Iceberg spec requires that columns in data files be selected by field ID, and a rename changes a field's name but never its ID.<Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> For data files without field IDs, Iceberg falls back to a name mapping in the table property `schema.name-mapping.default`.<Ref name="icespec" />
+
+Delta's `id` mode is the closest match, since it also resolves columns through the Parquet `field_id`. The protocol's Iceberg compatibility features (`icebergCompatV1` and `icebergCompatV2`) require column mapping in `name` or `id` mode, and `icebergCompatV2` also assigns IDs to the `element`, `key` and `value` fields of arrays and maps, which Iceberg needs but plain column mapping does not provide.<Ref name="proto" />
+
+| | Delta Lake, mode `none` | Delta Lake, mode `name` | Delta Lake, mode `id` | Apache Iceberg |
+|---|---|---|---|---|
+| Column resolved in data files by | Display name | Physical name | Parquet field ID | Field ID (name mapping as fallback) |
+| Rename without rewriting files | No | Yes | Yes | Yes |
+| Drop without rewriting files | No | Yes | Yes | Yes |
+| Field IDs written to Parquet | No | Yes | Yes | Yes |
+
+The rows for Delta are drawn from the Delta protocol and column mapping documentation; the Iceberg column from the Iceberg spec.<Ref name="proto" /><Ref name="cmdoc" /><Ref name="icespec" />
+
+## See also
+
+- [Delta table features](/wiki/Delta_table_features)
+- [Delta UniForm](/wiki/Delta_UniForm)
+- [Field ID](/wiki/Field_ID)
+- [Iceberg schema evolution](/wiki/Iceberg_schema_evolution)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Parquet](/wiki/Apache_Parquet)
+
+## References
+
+<References />
