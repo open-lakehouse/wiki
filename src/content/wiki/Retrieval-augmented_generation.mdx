@@ -1,0 +1,109 @@
+---
+title: Retrieval-augmented generation
+description: Retrieval-augmented generation (RAG) is a method in which a language model answers from passages that a retrieval step fetched from an external store at query time, instead of from its parameters alone.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the arXiv and NeurIPS 2020 proceedings entries for Lewis et al. (2020), the arXiv entry for Liu et al. (2023), the Delta Lake change data feed documentation, the Apache Iceberg Spark queries documentation (incremental read) and table specification, the pgvector README
+infobox:
+  type: concept
+  also_known_as: RAG
+  field: Natural language processing, information retrieval
+  introduced: 2020 (Lewis et al., NeurIPS 2020)
+  key_parts: Ingestion and chunking, embedding, vector index, retrieval, reranking, prompt assembly, generation with citations
+  implementations: "[Vector search](/wiki/Vector_search), [Vector database](/wiki/Vector_database), [Embeddings](/wiki/Embeddings)"
+  related: "[Multimodal lakehouse](/wiki/Multimodal_lakehouse), [Text-to-SQL](/wiki/Text-to-SQL), [Semantic layer](/wiki/Semantic_layer), [Agentic lakehouse](/wiki/Agentic_lakehouse)"
+navbox: true
+---
+
+**Retrieval-augmented generation** (RAG) is a method in which a language model writes its answer from passages that a retrieval step found in an external store at the time of the question. The store can hold documents, tables or other data that the model did not see in training, and it can change without the model's weights changing. In a [lakehouse](/wiki/Open_lakehouse), the store is usually a [vector index](/wiki/Vector_search) built from files and tables, and the retrieved passages are placed in the model's prompt next to the user's question.
+
+## Origin
+
+The term comes from Patrick Lewis and eleven co-authors, who submitted the paper "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks" to arXiv on 22 May 2020.<Ref name="lewis" url="https://arxiv.org/abs/2005.11401" title="Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks" author="Patrick Lewis et al." publisher="arXiv" date="2020-05-22" accessDate="2026-12-08" /> The paper was accepted at the Conference on Neural Information Processing Systems (NeurIPS) 2020.<Ref name="neurips" url="https://proceedings.neurips.cc/paper/2020/hash/6b493230205f780e1bc26945df7481e5-Abstract.html" title="Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks (NeurIPS 2020 proceedings)" publisher="NeurIPS Proceedings" accessDate="2026-12-08" />
+
+The paper describes its models as combining pre-trained parametric memory (the weights of the language model) with non-parametric memory, which it describes as a dense vector index of Wikipedia.<Ref name="lewis" /> The authors frame the work around knowledge-intensive tasks, where a model must recall facts that its weights may not hold reliably.<Ref name="lewis" />
+
+## Pipeline
+
+A RAG system has an offline part, which prepares the index, and an online part, which answers each question. The stages below are the common ones. The lakehouse column shows where the data usually comes from.
+
+| Stage | What happens | Lakehouse source |
+|---|---|---|
+| Ingest and parse | Extract text and metadata from files, pages or rows | Object storage files, tables |
+| Chunk | Split each document into passages of a chosen size | Parsed text |
+| Embed | Map each passage to a vector with an embedding model | Chunks |
+| Index | Store vectors and metadata for approximate nearest-neighbour search | Vector index |
+| Retrieve | Return the top candidates for a question | Index, optionally keyword search |
+| Rerank | Reorder the candidates with a second, slower model | Candidate passages |
+| Generate | Send the question and passages to the language model; ask for citations to passage identifiers | Prompt |
+
+### Retrieval methods
+
+- **Dense retrieval** compares the embedding of the question with the embeddings of the passages.
+- **Sparse or lexical retrieval** scores passages by the words they share with the question, as a keyword search engine does.
+- **Hybrid retrieval** combines the two rankings, so that exact terms such as product codes are matched even when the embedding does not capture them.
+- **Reranking** applies a model to each (question, passage) pair among the top candidates, which costs more per pair than the first search and is therefore applied to a short list.
+
+Vector indexes are implemented by many systems. The pgvector extension for PostgreSQL, for example, provides HNSW and IVFFlat approximate indexes, and it limits the dimension of an indexed `vector` column to 2,000.<Ref name="pgvector" url="https://github.com/pgvector/pgvector" title="pgvector README" publisher="pgvector project (GitHub)" accessDate="2026-12-08" /> The embedding dimension must therefore fit the index type that the system uses.
+
+## Keeping the index in sync with tables
+
+A copy of table data in a vector index goes stale when the table changes. Rebuilding the whole index for every change is expensive, so pipelines usually read only the changes since their last run.
+
+[Delta Lake](/wiki/Delta_Lake) provides a change data feed. A table must have the table property `delta.enableChangeDataFeed` set to `true`, and only changes made after it is enabled are recorded. Each change row carries `_change_type` (`insert`, `update_preimage`, `update_postimage` or `delete`), `_commit_version` and `_commit_timestamp`.<Ref name="cdf" url="https://docs.delta.io/delta-change-data-feed.html" title="Use Delta Lake change data feed on Delta tables" publisher="Delta Lake" accessDate="2026-12-08" /> A pipeline can read the changes between two versions:
+
+```sql
+SELECT _change_type, _commit_version, id, body
+FROM table_changes('lake.documents', 10, 12);
+```
+
+Start and end values are inclusive, as the Delta documentation states.<Ref name="cdf" />
+
+[Apache Iceberg](/wiki/Apache_Iceberg) offers incremental reads in Spark through the `start-snapshot-id` option (exclusive) and the optional `end-snapshot-id` option (inclusive). The documentation states that the read returns only data from `append` operations, so it cannot carry updates or deletes from `replace`, `overwrite` or `delete` operations.<Ref name="iceberg-incr" url="https://iceberg.apache.org/docs/latest/spark-queries/" title="Spark Queries (Apache Iceberg latest), section Incremental read" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A pipeline that relies on incremental reads therefore needs a full rebuild for changes of those kinds, unless it reads the table in another way.
+
+## Governance
+
+The source tables carry permissions in the [data catalog](/wiki/Data_catalog). A copy of their rows in a vector index does not carry those permissions by itself. In general, a retrieval service should check the caller's rights on each source before it returns a passage, or the index should be governed as a separate object with its own grants. Passage metadata should record the source table and the version it came from, so that a citation can be traced and a deleted source can be removed from the index.
+
+## Evaluation
+
+Retrieval and generation are evaluated separately.
+
+- **Retrieval metrics** ask whether the passages needed to answer the question are in the candidate list. Common measures are recall at k (the share of needed passages found in the top k results) and mean reciprocal rank (how high the first needed passage is ranked).
+- **Groundedness** asks whether each claim in the answer is supported by a retrieved passage. It is judged against the passages, not against the truth of the world.
+- **Answer quality** asks whether the answer is correct and complete for the question.
+
+A test set needs questions, the passages that should answer them, and reference answers. Changes to chunking, the embedding model or the reranker should be measured against the same set.
+
+## Failure modes
+
+- **Missing passage.** The answer depends on text that was never chunked, was chunked across a boundary, or was filtered out during parsing.
+- **Stale index.** The index still holds deleted or superseded rows, because the change feed was not read or the source changed in a way the pipeline does not capture.
+- **Unsupported answer.** The model answers from its own parameters, or combines passages that do not support the combined claim.
+- **Lost context.** A relevant passage is retrieved but placed where the model uses it poorly; see the comparison below.
+- **Access leak.** The index returns passages from a source that the caller may not read.
+
+## Comparison with fine-tuning and long context
+
+RAG, fine-tuning and long context are three ways to supply a model with knowledge.
+
+- **Fine-tuning** changes the model's weights with more training data. The Lewis et al. abstract notes that updating the world knowledge held in pre-trained models remains an open research problem.<Ref name="lewis" />
+- **RAG** keeps knowledge in an external index, so a change to the source changes the answers without a new training run. The cost moves to the retrieval pipeline described above.
+- **Long context** places more text directly in the prompt. A 2023 study found that models use relevant information best when it appears at the start or end of a long input, and that performance drops when it is in the middle.<Ref name="lost" url="https://arxiv.org/abs/2307.03172" title="Lost in the Middle: How Language Models Use Long Contexts" author="Nelson F. Liu et al." publisher="arXiv (accepted for publication in Transactions of the Association for Computational Linguistics, 2023)" accessDate="2026-12-08" /> A large prompt therefore does not remove the need to choose which passages to include.
+
+## See also
+
+- [Vector search](/wiki/Vector_search)
+- [Vector database](/wiki/Vector_database)
+- [Embeddings](/wiki/Embeddings)
+- [Multimodal lakehouse](/wiki/Multimodal_lakehouse)
+- [Text-to-SQL](/wiki/Text-to-SQL)
+- [Semantic layer](/wiki/Semantic_layer)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+
+## References
+
+<References />
