@@ -1,0 +1,86 @@
+---
+title: Table replication
+description: Table replication is the copying of a lakehouse table, its data files and its metadata, from one storage location to another, such as another bucket, region or cloud, so that the copy can be read or taken over as a table at the new location.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the apache-iceberg-1.12.0 tag of apache/iceberg (format/spec.md, docs/docs/spark-procedures.md, docs/docs/maintenance.md, open-api/rest-catalog-open-api.yaml), the v4.4.1 tag of delta-io/delta (PROTOCOL.md, docs delta-utility and delta-batch), the Delta Sharing PROTOCOL.md at commit 1630b45, the Apache Hudi 1.2.1 snapshot exporter docs, the Amazon S3 user guide pages on replication and S3 Replication Time Control, and the Apache Polaris tools pages
+infobox:
+  type: concept
+  also_known_as: Cross-region table copy; table mirroring
+  field: Data storage, table maintenance
+  key_parts: Data file copy, metadata path rewrite, catalog registration, incremental sync
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) (rewrite_table_path), [Delta Lake](/wiki/Delta_Lake), [Apache Hudi](/wiki/Apache_Hudi) (HoodieSnapshotExporter), Amazon S3 Replication"
+  related: "[Disaster recovery for table formats](/wiki/Disaster_recovery_for_table_formats), [Data catalog](/wiki/Data_catalog), [Open table format](/wiki/Open_table_format)"
+navbox: true
+---
+
+**Table replication** is the copying of a lakehouse table, its data files and its metadata, from one storage location to another, such as another bucket, region or cloud, so that the copy can be read or taken over as a table at the new location. It is used for [disaster recovery](/wiki/Disaster_recovery_for_table_formats), for moving a table between clouds, and for keeping a read copy close to consumers in another region. Because an [open table format](/wiki/Open_table_format) table is many files tied together by metadata, copying the files is only part of the job: the copy also needs metadata that points at the new paths, a consistent point in the table's history, and an entry in a catalog at the destination.
+
+## Why copying files is not enough
+
+**Paths.** [Apache Iceberg](/wiki/Apache_Iceberg) format versions 1 to 3 store fully qualified paths in all location fields, so a copied table's metadata still names the source bucket. Version 4 adds relative locations so tables can be moved without rewriting metadata, but the spec states that version 4 is under active development and not formally adopted.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In [Delta Lake](/wiki/Delta_Lake), the `path` of an `add` or `remove` action may be relative to the table root or absolute.<Ref name="proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md, tag v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> Relative paths survive a copy of the table directory; absolute ones do not.
+
+**Consistency.** A copied table is readable only if every file that its copied metadata references is present. Tools that copy objects one at a time, in no table-aware order, can leave the destination briefly holding metadata for files that have not arrived.
+
+**Catalog.** The destination catalog has to learn about the copy. For Iceberg, that means registering the current `metadata.json`; for Delta Lake, creating a table at the copied location, where the log is the source of truth.<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (Iceberg 1.12.0 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="dbatch" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-batch.mdx" title="Table batch reads and writes (Delta Lake 4.4.1 docs source)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## Comparison of approaches
+
+| Approach | What is copied | Metadata paths rewritten? | Full or incremental | Consistency of the copy |
+|---|---|---|---|---|
+| **Object storage replication** (for example Amazon S3 Replication) | Every object under the replicated prefix, data and metadata alike | No | Incremental: live replication copies new and updated objects; existing objects need Batch Replication<Ref name="s3repl" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html" title="Replicating objects within and across Regions" publisher="Amazon Web Services" accessDate="2026-12-08" /> | Asynchronous, per object; with S3 Replication Time Control, most objects replicate in seconds and 99.9 percent within 15 minutes<Ref name="rtc" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-time-control.html" title="Meeting compliance requirements with S3 Replication Time Control" publisher="Amazon Web Services" accessDate="2026-12-08" /> |
+| **Iceberg `rewrite_table_path`** plus a copy tool and `register_table` | Rewritten metadata and position delete files from a staging location, plus the data files in the returned file list<Ref name="procs" /> | Yes, `source_prefix` to `target_prefix` | Full by default; incremental between `start_version` and `end_version`<Ref name="procs" /> | Defined by the metadata versions rewritten; the copy is made by a separate tool such as DistCp<Ref name="procs" /> |
+| **Delta Lake directory copy** plus `CREATE TABLE ... LOCATION` | The table directory, including `_delta_log` | No; works for actions with relative paths<Ref name="proto" /> | Depends on the copy tool | Defined by the last log version whose files are all present |
+| **Delta Lake shallow clone** | Metadata only; data files stay in the source directory<Ref name="dutil" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-utility/index.mdx" title="Table utility commands (Delta Lake 4.4.1 docs source)" publisher="Delta Lake project" accessDate="2026-12-08" /> | Not applicable | One version at a time (`VERSION AS OF`, `TIMESTAMP AS OF`)<Ref name="dutil" /> | Reads fail if `VACUUM` removes the source files<Ref name="dutil" /> |
+| **Hudi `HoodieSnapshotExporter`** | A snapshot of the table, read by a query and written as Hudi, Parquet, ORC or JSON<Ref name="hudi" url="https://hudi.apache.org/docs/snapshot_exporter" title="Exporter (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Written fresh at the target path | Full snapshot per run<Ref name="hudi" /> | One snapshot of the source |
+| **Delta Sharing** (read, not copy) | Nothing; the recipient reads the provider's files<Ref name="share" url="https://github.com/delta-io/delta-sharing/blob/1630b4592ceddbaf3a412ee02b2f18c3cb641cd3/PROTOCOL.md" title="Delta Sharing Protocol (PROTOCOL.md)" publisher="Delta Lake project" accessDate="2026-12-08" /> | Not applicable | Not applicable | The provider's table version at query time |
+
+## Object storage replication
+
+Amazon S3 Replication copies objects automatically and asynchronously between buckets in the same or different regions and accounts. Live replication covers objects written after it is set up; objects that already existed need on-demand Batch Replication.<Ref name="s3repl" /> Both buckets must have versioning enabled.<Ref url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-requirements.html" title="Requirements and considerations for replication" publisher="Amazon Web Services" accessDate="2026-12-08" /> Delete markers are not replicated by default, and those created by lifecycle rules are not replicated at all, so deletes in the source, such as those made by table maintenance, are not reflected in the replica unless delete marker replication is turned on.<Ref url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-what-is-isnot-replicated.html" title="What does Amazon S3 replicate?" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+Storage replication gives a usable copy of a Delta table whose actions use relative paths. For Iceberg tables it gives a copy of the bytes, which still needs a path rewrite before it can be used as a table at the new location.
+
+## Iceberg: rewrite, copy, register
+
+Iceberg's `rewrite_table_path` procedure, in the "Table Replication" section of the Spark procedures documentation, prepares a table for copying. It writes copies of the metadata files with every absolute path that starts with `source_prefix` replaced by `target_prefix`, and returns a CSV list of source and target paths for all files to copy. It does not copy files itself. An incremental run with `start_version` and `end_version` rewrites and lists only what was added in that range of metadata versions, which allows a table to be kept in sync by repeated runs. Tables with partition statistics files are not supported.<Ref name="procs" />
+
+At the destination, `register_table` (or the REST catalog `register` route) creates the catalog entry for the copied `metadata.json`.<Ref name="procs" /><Ref name="rest" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="Apache Iceberg REST Catalog API (rest-catalog-open-api.yaml, tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The documentation warns that one `metadata.json` registered in two catalogs can lead to missing updates, data loss and corruption.<Ref name="procs" /> Because the copy has rewritten metadata at its own paths, it is a separate table from the source, not a second entry for the same files.
+
+```sql
+CALL catalog.system.rewrite_table_path(
+  table => 'db.events',
+  source_prefix => 's3a://bucket-us/db/events',
+  target_prefix => 's3a://bucket-eu/db/events',
+  start_version => 'v41.metadata.json',
+  end_version => 'v57.metadata.json'
+);
+```
+
+## Delta Lake: copy or clone
+
+A Delta table whose actions use relative paths can be copied as a directory. A table created with `CREATE TABLE ... USING DELTA LOCATION` on that directory inherits the schema, partitioning and properties recorded in the log.<Ref name="dbatch" />
+
+A shallow clone copies metadata (schema, partitioning, invariants, nullability) at a chosen version but keeps referencing the source table's data files. Readers of the clone need read access to the source directory, and if `VACUUM` removes the source files, reads of the clone fail.<Ref name="dutil" /> A shallow clone is therefore a way to fork a table's history, not to move its data to another region.
+
+## Sharing instead of copying
+
+[Delta Sharing](/wiki/Delta_Sharing) is a REST protocol through which a provider shares tables with recipients without copying them. The server either returns pre-signed URLs for individual data files or issues temporary cloud credentials for the table's root, and the client reads the files from the provider's storage.<Ref name="share" /> It avoids keeping a second copy in sync, but the data stays in the provider's region and storage, so it does not protect against the loss of that storage.
+
+## Catalog-level tools
+
+The [Apache Polaris](/wiki/Apache_Polaris) project lists two related tools: the Iceberg Catalog Migrator, a command-line tool that migrates Iceberg tables from one Iceberg catalog to another, and the Polaris Synchronizer, which migrates entities from one Polaris instance to another.<Ref url="https://polaris.apache.org/tools/iceberg-catalog-migrator/" title="Iceberg Catalog Migrator" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://polaris.apache.org/tools/polaris-synchronizer/" title="Polaris Synchronizer" publisher="Apache Software Foundation" accessDate="2026-12-08" /> They move catalog entries, which is the last step of a table copy.
+
+## See also
+
+- [Disaster recovery for table formats](/wiki/Disaster_recovery_for_table_formats)
+- [Data catalog](/wiki/Data_catalog)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />
