@@ -9,7 +9,16 @@ export const NAVBOX_TITLE = "Open lakehouse";
 export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }> = [
   {
     group: "Concepts",
-    links: ["Open lakehouse", "Agentic lakehouse", "Open table format", "Data catalog", "Medallion architecture", "Data lake", "Data warehouse", "Lakehouse vs data warehouse"],
+    links: [
+      "Open lakehouse",
+      "Agentic lakehouse",
+      "Open table format",
+      "Data catalog",
+      "Medallion architecture",
+      "Data lake",
+      "Data warehouse",
+      "Lakehouse vs data warehouse",
+    ],
   },
   { group: "Table formats", links: ["Apache Iceberg", "Delta Lake", "Apache Hudi", "Apache Parquet"] },
   {
@@ -67,7 +76,16 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   { group: "Storage and licensing", links: ["MinIO", "Business Source License", "Egress costs"] },
-  { group: "Infrastructure", links: ["Kubernetes for data workloads", ["Spot instances (data processing)", "Spot instances"], "Cluster autoscaling", "Local development lakehouse", "Docker Compose lakehouse"] },
+  {
+    group: "Infrastructure",
+    links: [
+      "Kubernetes for data workloads",
+      ["Spot instances (data processing)", "Spot instances"],
+      "Cluster autoscaling",
+      "Local development lakehouse",
+      "Docker Compose lakehouse",
+    ],
+  },
   { group: "People", links: [["Category:People", "People"]] },
   {
     group: "Reference",
