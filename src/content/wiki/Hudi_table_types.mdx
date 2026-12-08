@@ -1,0 +1,105 @@
+---
+title: Hudi table types
+description: In Apache Hudi, a table type is the storage layout of a table, either copy on write (COPY_ON_WRITE, base files only) or merge on read (MERGE_ON_READ, base files plus log files), and query types define how readers see that layout.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Hudi table and query types documentation and configuration reference (version 1.2.1), the apache/hudi tag release-1.2.1 (DataSourceOptions.scala, DefaultSource.scala, HoodieTableConfig.java, HoodieWriteConfig.java, HoodieCompactionConfig.java, HoodieCommonConfig.java), the Apache Iceberg configuration and Spark query documentation, the Delta Lake deletion vectors and time travel documentation, and the Iceberg table spec at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: CoW and MoR tables; Hudi query types
+  field: Table formats
+  key_parts: Base files (Parquet by default), log files (HOODIE_LOG by default), file groups and file slices, compaction, query type (snapshot, read-optimized, incremental, time travel)
+  implementations: "[Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read), [Hudi timeline](/wiki/Hudi_timeline), [Hudi indexing](/wiki/Hudi_indexing), [Time travel (SQL)](</wiki/Time_travel_(SQL)>)"
+navbox: true
+---
+
+In [Apache Hudi](/wiki/Apache_Hudi), a **table type** is the storage layout that a table uses for updates and deletes: `COPY_ON_WRITE` rewrites base files on every change, and `MERGE_ON_READ` writes changes to log files that are merged with base files when they are read or compacted. A **query type** is the view that a reader asks for, such as the latest snapshot, the base files only, or the changes since an instant. The general strategy is described in [copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read); this page covers how Hudi implements it.
+
+## Setting the table type
+
+The writer option `hoodie.datasource.write.table.type` accepts `COPY_ON_WRITE` or `MERGE_ON_READ` and defaults to `COPY_ON_WRITE`. The option cannot change between writes.<Ref name="sparkopts" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-spark-datasource/hudi-spark-common/src/main/scala/org/apache/hudi/DataSourceOptions.scala" title="DataSourceOptions.scala (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The stored table property is `hoodie.table.type`, which also defaults to `COPY_ON_WRITE`.<Ref name="tableconfig" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/table/HoodieTableConfig.java" title="HoodieTableConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## File groups and file slices
+
+Hudi groups the base files of one logical unit into a **file group**. Each version of a file group is a **file slice**, which is a base file plus, for merge-on-read tables, the log files written after it. An update to an existing file group produces a new slice stamped with the requested instant of its commit, and an insert starts a new file group.<Ref name="tabletypes" url="https://hudi.apache.org/docs/table_types" title="Table & Query Types" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The base file format defaults to Parquet, and the log file format defaults to the Hudi log format (`HOODIE_LOG`).<Ref name="tableconfig" />
+
+## Copy on write
+
+A copy-on-write table writes no log files. Each update or delete rewrites the base files that hold the changed records, so every query reads base files only. Writes are slower when only a few records in each base file change, while reads have lower latency than on merge-on-read tables.<Ref name="tabletypes" />
+
+The Hudi documentation lists batch ETL, data warehousing on the lake and slowly changing reference data as good use cases for copy-on-write.<Ref name="tabletypes" />
+
+## Merge on read
+
+A merge-on-read table writes each batch of updates and deletes as log files next to the base file of each file group. A query merges the logs with the base file, so it returns the freshest data. A periodic compaction reads the log files and writes a new base file, which is recorded as a commit on the [timeline](/wiki/Hudi_timeline).<Ref name="tabletypes" />
+
+Compaction is not run after each write by default. Both `hoodie.compact.inline` and `hoodie.compact.schedule.inline` default to `false`, so log files grow until a compaction runs, whether inline or as a separate job.<Ref name="compaction" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/config/HoodieCompactionConfig.java" title="HoodieCompactionConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Query types
+
+Hudi supports snapshot, read-optimized, incremental and time travel queries. Incremental queries have a latest-state form and a change data capture (CDC) form.<Ref name="tabletypes" />
+
+| Query type | Returns | Spark option value |
+|---|---|---|
+| Snapshot | The latest committed view, merging logs where they exist | `snapshot` (default) |
+| Read-optimized | The base files only, which is faster and lags behind the newest commits | `read_optimized` |
+| Incremental, latest state | One record per key with the latest value for keys written after a given instant | `incremental` with `hoodie.datasource.query.incremental.format` set to `latest_state` (default) |
+| Incremental, CDC | Inserted, updated and deleted records with before and after images | `incremental` with the format set to `cdc` |
+| Time travel | The table as of a past instant or savepoint | `as.of.instant` |
+
+The option `hoodie.datasource.query.type` selects the query type, and the incremental range uses `hoodie.datasource.read.begin.instanttime` and `hoodie.datasource.read.end.instanttime`.<Ref name="querycfg" url="https://hudi.apache.org/docs/table_types" title="Table & Query Types, Query configs" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Support by table type
+
+The table below follows the Spark reader in release 1.2.1, which dispatches on the table type and the query type.<Ref name="defaultsource" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-spark-datasource/hudi-spark-common/src/main/scala/org/apache/hudi/DefaultSource.scala" title="DefaultSource.scala (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Query type | Copy on write | Merge on read |
+|---|---|---|
+| Snapshot | Yes, reads base files | Yes, merges base and log files |
+| Read-optimized | Accepted, and read the same way as a snapshot query | Yes, reads base files only |
+| Incremental, latest state | Yes | Yes |
+| Incremental, CDC | Yes, when change data is persisted | Yes, when change data is persisted |
+| Time travel | Documented for both types | Documented for both types |
+
+The Hudi documentation describes read-optimized queries as available only on merge-on-read tables. The Spark reader in release 1.2.1 also accepts the option on copy-on-write tables, where it returns the same result as a snapshot query.<Ref name="tabletypes" /><Ref name="defaultsource" /> The table property `hoodie.table.cdc.enabled` controls change data capture: the table configuration describes it as persisting change data when necessary, so the table can be queried in CDC mode.<Ref name="tableconfig" />
+
+## Example
+
+```python
+# Latest view of a merge-on-read table (log files are merged on read)
+snapshot = spark.read.format("hudi").load("/data/hudi/orders")
+
+# Records committed after an instant, one row per key
+changes = (spark.read.format("hudi")
+    .option("hoodie.datasource.query.type", "incremental")
+    .option("hoodie.datasource.read.begin.instanttime", "20261201000000")
+    .load("/data/hudi/orders"))
+```
+
+## Compared with Delta Lake and Apache Iceberg
+
+Delta Lake and Apache Iceberg do not call this choice a table type, but each offers a choice between rewriting files and recording changes.
+
+| Choice | Apache Hudi | Delta Lake | Apache Iceberg |
+|---|---|---|---|
+| Where it is set | Table type, set per write; it cannot change between writes | Table property `delta.enableDeletionVectors` | Table properties `write.delete.mode`, `write.update.mode` and `write.merge.mode` |
+| Default | `COPY_ON_WRITE` | Files are rewritten until deletion vectors are enabled | `copy-on-write` for all three properties |
+| Change feed | Incremental CDC query | Change data feed, enabled with `delta.enableChangeDataFeed` | Incremental append scan with `start-snapshot-id` and `end-snapshot-id` |
+
+Delta Lake rewrites the whole Parquet file that holds a deleted row unless deletion vectors are enabled.<Ref name="delta-dv" url="https://docs.delta.io/delta-deletion-vectors/" title="What are deletion vectors?" publisher="Delta Lake" accessDate="2026-12-08" /> Iceberg sets copy-on-write as the default for delete, update and merge operations.<Ref name="iceberg-conf" url="https://iceberg.apache.org/docs/latest/configuration/" title="Configuration" publisher="Apache Iceberg" accessDate="2026-12-08" /> Iceberg and Delta both support time travel with `VERSION AS OF` and `TIMESTAMP AS OF` clauses, while Hudi selects a point in time with the `as.of.instant` option.<Ref name="delta-tt" url="https://docs.delta.io/delta-batch/" title="Table batch reads and writes" publisher="Delta Lake" accessDate="2026-12-08" /><Ref name="iceberg-q" url="https://iceberg.apache.org/docs/latest/spark-queries/" title="Spark Queries" publisher="Apache Iceberg" accessDate="2026-12-08" />
+
+## See also
+
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Hudi timeline](/wiki/Hudi_timeline)
+- [Hudi indexing](/wiki/Hudi_indexing)
+- [Hudi record key and precombine field](/wiki/Hudi_record_key_and_precombine_field)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />
