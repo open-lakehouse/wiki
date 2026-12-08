@@ -66,7 +66,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["Category:Deprecated", "All deprecated"],
     ],
   },
-  { group: "Storage and licensing", links: ["Open source license", "Business Source License", "MinIO"] },
+  { group: "Storage and licensing", links: ["Open source license", "Open core", "Business Source License", "MinIO"] },
   { group: "Open source governance", links: ["Apache voting", "Release candidate (ASF)", "SPIP", "JIRA (Apache)"] },
   { group: "People", links: [["Category:People", "People"]] },
   {
