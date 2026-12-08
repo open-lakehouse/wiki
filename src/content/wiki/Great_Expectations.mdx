@@ -1,0 +1,96 @@
+---
+title: Great Expectations
+description: Great Expectations (GX Core) is an open source Python library for data validation, in which tests for data, called Expectations, are grouped into suites and run against batches of data from pandas, Spark or SQL sources.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the GitHub repository and releases of great_expectations (latest release 1.25.0, release 1.0.0, oldest release v0.3.0), the GX Core changelog and docs examples at tag 1.25.0, the "GX Core overview" documentation page, `great_expectations/checkpoint/actions.py` at tag 1.25.0, and the repository README and license
+infobox:
+  type: software
+  name: Great Expectations (GX Core)
+  latest_release: 1.25.0
+  latest_release_date: "2026-11-12"
+  written_in: Python
+  type_of: Data validation library
+  license: Apache License 2.0
+  website: "[docs.greatexpectations.io](https://docs.greatexpectations.io)"
+  repo: "[github.com/fivetran/great_expectations](https://github.com/fivetran/great_expectations)"
+  related: "[Data quality checks](/wiki/Data_quality_checks), [Expectations (Spark Declarative Pipelines)](</wiki/Expectations_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+**Great Expectations** (**GX**, with the open source library called **GX Core**) is a Python library for data validation: users write tests for data, called Expectations, group them into suites, and run them against batches of data to get validation results and human-readable reports.<Ref name="overview" url="https://docs.greatexpectations.io/docs/core/introduction/gx_overview" title="GX Core overview" publisher="Great Expectations" accessDate="2026-12-08" /> It works with pandas and [Apache Spark](/wiki/Apache_Spark) DataFrames and with SQL databases, and it is licensed under the Apache License 2.0.<Ref name="repo" url="https://github.com/fivetran/great_expectations" title="great_expectations (GitHub repository)" accessDate="2026-12-08" /><Ref name="spark-ex" url="https://github.com/fivetran/great_expectations/blob/1.25.0/docs/docusaurus/docs/core/connect_to_data/dataframes/_examples/_spark_df_data_source.py" title="Spark DataFrame Data Source example (GX 1.25.0 docs)" accessDate="2026-12-08" /> The latest release is 1.25.0, published on 2026-11-12.<Ref name="rel" url="https://github.com/fivetran/great_expectations/releases/tag/1.25.0" title="Release 1.25.0" publisher="great_expectations on GitHub" accessDate="2026-12-08" />
+
+## Core concepts
+
+GX Core organizes a validation workflow into four steps: set up a Data Context, connect to data, define Expectations, and run validations.<Ref name="overview" />
+
+| Concept | What it is |
+|---|---|
+| Data Context | The Python object that gives access to the configuration, metadata and actions of a GX project |
+| Data Source | How GX connects to a data store, such as a database, files in object storage, or a DataFrame |
+| Data Asset | A collection of records within a Data Source, such as one table |
+| Batch Definition and Batch | How the records of a Data Asset are split for validation, and one such set of records retrieved at run time |
+| Expectation | A verifiable assertion about data, such as "values in `passenger_count` are between 1 and 6" |
+| Expectation Suite | A collection of Expectations |
+| Validation Definition | Pairs a Batch Definition with an Expectation Suite |
+| Checkpoint | The object that runs one or more Validation Definitions in production and then runs Actions |
+| Actions | Steps that process validation results, such as sending a notification |
+| Data Docs | Human-readable pages that show Expectation Suites and validation results |
+
+Source: GX Core overview.<Ref name="overview" />
+
+Expectations are Python classes in `great_expectations.expectations`, named after the assertion they make, such as `ExpectColumnValuesToNotBeNull` or `ExpectColumnValuesToBeBetween`. Each Expectation can carry a `severity`, such as `"warning"` or `"critical"`, which is reported with its result.<Ref name="e2e" url="https://github.com/fivetran/great_expectations/blob/1.25.0/docs/docusaurus/docs/core/introduction/try_gx_end_to_end.py" title="try_gx_end_to_end.py (GX 1.25.0 docs)" accessDate="2026-12-08" /> Actions in 1.25.0 include Slack, Microsoft Teams, email, PagerDuty, Opsgenie, Amazon SNS and generic API notifications, and updating Data Docs.<Ref name="actions" url="https://github.com/fivetran/great_expectations/blob/1.25.0/great_expectations/checkpoint/actions.py" title="great_expectations/checkpoint/actions.py (GX 1.25.0)" accessDate="2026-12-08" />
+
+## Example
+
+This GX 1.x code validates one Expectation against a pandas DataFrame; for a Spark DataFrame, `add_spark` replaces `add_pandas`:<Ref name="bp" url="https://github.com/fivetran/great_expectations/blob/1.25.0/docs/docusaurus/docs/core/connect_to_data/dataframes/_examples/_batch_parameters_batch_definition.py" title="Batch parameters example (GX 1.25.0 docs)" accessDate="2026-12-08" /><Ref name="spark-ex" />
+
+```python
+import great_expectations as gx
+import pandas as pd
+
+df = pd.read_csv("trips.csv")
+
+context = gx.get_context()
+source = context.data_sources.add_pandas(name="trips_source")
+asset = source.add_dataframe_asset(name="trips")
+batch_definition = asset.add_batch_definition_whole_dataframe("all_trips")
+
+batch = batch_definition.get_batch(batch_parameters={"dataframe": df})
+result = batch.validate(
+    gx.expectations.ExpectColumnValuesToBeBetween(
+        column="passenger_count", min_value=1, max_value=6
+    )
+)
+print(result.success)
+```
+
+In production, Expectations are added to an Expectation Suite, the suite is paired with a Batch Definition in a Validation Definition, and a Checkpoint runs it and its Actions.<Ref name="e2e" />
+
+## History
+
+The project's GitHub repository was created in September 2017, and the oldest release on its releases page is v0.3.0, dated 2017-12-22.<Ref name="repo" /><Ref name="releases" url="https://github.com/fivetran/great_expectations/releases" title="Releases" publisher="great_expectations on GitHub" accessDate="2026-12-08" />
+
+GX 1.0.0 was released on 2024-08-22, after a series of 1.0 alpha releases (`1.0.0a1` onward) that changed the public API, for example by renaming methods and parameters.<Ref name="changelog" url="https://github.com/fivetran/great_expectations/blob/1.25.0/docs/docusaurus/docs/oss/changelog.md" title="GX Core changelog (tag 1.25.0)" accessDate="2026-12-08" /> The last 0.x minor series was 0.18, whose first release, 0.18.0, came out on 2023-10-30; the 0.18 documentation includes a migration guide to 1.x.<Ref name="releases" /><Ref name="changelog" />
+
+GX Cloud, the hosted service that GX Core could connect to, has been shut down. Since GX Core 1.18.0 (2026-06-02), asking for a cloud Data Context raises an error, and the cloud entry points are deprecated for removal in 2.0.0.<Ref name="changelog" />
+
+## Versioning and deprecations
+
+GX Core follows Semantic Versioning. A deprecated public feature stays for at least one minor release before it is removed in a new major release, and the changelog keeps a table of every deprecation with the version that removes it.<Ref name="changelog" /> GX Core supports Python 3.10 through 3.14.<Ref name="repo" />
+
+## Use in an open lakehouse
+
+GX Core runs as a library inside a job, so in a lakehouse a validation is a separate step: a pipeline task runs a Checkpoint against a table or DataFrame, for example before data moves to the next layer of a [medallion architecture](/wiki/Medallion_architecture). Unlike [expectations in declarative pipelines](</wiki/Expectations_(Spark_Declarative_Pipelines)>), which filter or stop the write itself, a GX validation reports on data that already exists, and the pipeline decides what to do with the result. See [Data quality checks](/wiki/Data_quality_checks) for a comparison with other tools.
+
+## See also
+
+- [Data quality checks](/wiki/Data_quality_checks)
+- [Expectations (Spark Declarative Pipelines)](</wiki/Expectations_(Spark_Declarative_Pipelines)>)
+- [Data contract](/wiki/Data_contract)
+- [Data observability](/wiki/Data_observability)
+
+## References
+
+<References />
