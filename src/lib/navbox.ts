@@ -68,7 +68,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
   },
   {
     group: "Operations and cost",
-    links: ["Upgrade paths"],
+    links: ["Upgrade paths", "Java versions for Spark"],
   },
   { group: "Storage and licensing", links: ["MinIO", "Business Source License"] },
   { group: "People", links: [["Category:People", "People"]] },
