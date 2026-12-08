@@ -9,7 +9,7 @@ import { defineConfig } from "vite";
 
 import { contentCollections } from "./plugins/content-collections.ts";
 import { mdxOptions } from "./plugins/mdx.ts";
-import { PREFIX_OF, parseTitle, wikiHref } from "./src/lib/titles.ts";
+import { PREFIX_OF, SPECIAL_PAGES, parseTitle, wikiHref } from "./src/lib/titles.ts";
 
 // Every page's URL, from the files in src/content/. Listed so each page is
 // prerendered even if nothing links to it.
@@ -55,13 +55,18 @@ export default defineConfig({
       prerender: {
         enabled: true,
         crawlLinks: true,
-        // Skip links to pages that don't exist yet (a 404 fails the build),
-        // categories are prerendered when a page links to them.
+        // Skip links to pages that don't exist yet, and to special pages that
+        // don't exist: they are 404s, and a 404 fails the build. Categories
+        // are prerendered when a page links to them.
         filter: ({ path }) => {
           if (ROOT_FILES.includes(path)) return true;
           if (!path.startsWith("/wiki/") || /[?#]/.test(path)) return false;
-          const { key, ns } = parseTitle(decodeURIComponent(path.slice("/wiki/".length)));
-          return ns === "category" || ns === "special" || known.has(key) || path.endsWith(".json");
+          const { key, ns, name } = parseTitle(decodeURIComponent(path.slice("/wiki/".length)));
+          if (ns === "special") {
+            const base = name.split("/")[0]!.toLowerCase();
+            return SPECIAL_PAGES.some((special) => special.toLowerCase() === base);
+          }
+          return ns === "category" || known.has(key) || path.endsWith(".json");
         },
       },
     }),

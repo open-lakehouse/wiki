@@ -1,4 +1,4 @@
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 import { Suspense } from "react";
 
 import { mdxComponents } from "../../components/mdx";
@@ -20,12 +20,15 @@ import type { PageData, SpecialName } from "../../lib/resolve-page";
 import { pageHead } from "../../lib/seo";
 import { displayTitle, parseWikiPath, wikiHref } from "../../lib/titles";
 
+/** What a URL shows; a missing page or a redirect ends in the loader. */
+type FoundPage = Exclude<PageData, { kind: "missing" | "redirect" }>;
+
 // Every wiki URL: /wiki/Apache_Spark, /wiki/Category:Table_formats,
 // /wiki/Open_Lakehouse_Wiki:Glossary, /wiki/Special:AllPages.
 export const Route = createFileRoute("/wiki/$")({
   validateSearch: (search: Record<string, unknown>): { search?: string } =>
     typeof search.search === "string" ? { search: search.search } : {},
-  loader: async ({ params }): Promise<PageData> => {
+  loader: async ({ params }): Promise<FoundPage> => {
     const splat = params._splat ?? "";
     const { key } = parseWikiPath(splat);
     const { resolvePage } = await import("../../lib/resolve-page");
@@ -37,11 +40,14 @@ export const Route = createFileRoute("/wiki/$")({
     // Another spelling of the same title (Apache Spark) → its URL. Compared
     // decoded, so percent-encoding alone never redirects.
     if (key !== safeDecode(splat)) throw redirect({ to: "/wiki/$", params: { _splat: key }, statusCode: 301 });
+    // No such page: MediaWiki's "there is currently no text in this page" (or
+    // "no such special page"), sent with a 404 so search engines skip it.
+    if (data.kind === "missing") throw notFound({ data: { key: data.key } });
     return data;
   },
-  head: ({ loaderData, params }) => {
+  head: ({ loaderData, params, match }) => {
     const path = wikiHref(params._splat ?? "");
-    if (!loaderData) return pageHead({ path });
+    if (!loaderData) return pageHead({ path, title: match.status === "notFound" ? "Not found" : undefined });
     switch (loaderData.kind) {
       case "home":
         return pageHead({ path, title: loaderData.title, description: loaderData.description, type: "website" });
@@ -51,11 +57,10 @@ export const Route = createFileRoute("/wiki/$")({
         return pageHead({ path, title: displayTitle(loaderData.key), description: loaderData.description });
       case "special":
         return pageHead({ path, title: loaderData.title, description: loaderData.description, type: "website" });
-      default:
-        return pageHead({ path, title: "Not found" });
     }
   },
   component: WikiPage,
+  notFoundComponent: ({ data }) => <NotFoundView pageKey={(data as { key?: string } | undefined)?.key} />,
 });
 
 /** Special pages that open with their description, as MediaWiki's lists do. */
@@ -134,11 +139,5 @@ function WikiPage() {
           {data.special === "Search" && <SearchResults query={search ?? ""} />}
         </PageLayout>
       );
-
-    case "missing":
-      return <NotFoundView pageKey={data.key} />;
-
-    default:
-      return <NotFoundView />;
   }
 }
