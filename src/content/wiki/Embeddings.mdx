@@ -1,0 +1,88 @@
+---
+title: Embeddings
+description: An embedding is a fixed-length vector of numbers that a machine learning model produces for an item, so that similar items have nearby vectors. This page covers how embeddings are stored and produced in a lakehouse.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the Apache Arrow columnar format specification (version 1.5), the Parquet logical types specification, the Apache Iceberg table spec on the main branch, the Delta Lake change data feed documentation, the Apache Iceberg Spark queries documentation, the Spark 4.3.0 data types documentation and the Apache Arrow in PySpark guide
+infobox:
+  type: concept
+  also_known_as: "Embedding vector, vector representation"
+  field: Machine learning
+  key_parts: "Model name and version, dimension, element type, item key, vector column"
+  implementations: "Stored as arrays in [Apache Parquet](/wiki/Apache_Parquet) or [Apache Iceberg](/wiki/Apache_Iceberg) tables, or in the [Lance](https://lance.org) format"
+  related: "[Vector search](/wiki/Vector_search), [Vector database](/wiki/Vector_database), [Pandas UDF](/wiki/Pandas_UDF), [Retrieval-augmented generation](/wiki/Retrieval-augmented_generation)"
+navbox: true
+---
+
+An **embedding** is a fixed-length vector of numbers that a machine learning model computes for an item, such as a sentence, an image or a row of features, so that items with similar meaning or content have vectors that lie close together. The model defines the vector: the same input gives different vectors under different models, and vectors from different models cannot be compared. Embeddings are the input to [vector search](/wiki/Vector_search).
+
+## Dimension and size
+
+The dimension is the number of values in one vector. Each value is stored in a numeric type; Spark's `FloatType` is a 4-byte single-precision float.<Ref name="sparktypes" url="https://spark.apache.org/docs/latest/sql-ref-datatypes.html" title="Data Types (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A vector of 1,024 float32 values therefore takes 1,024 × 4 = 4,096 bytes before compression, and one million such vectors take 1,000,000 × 4,096 bytes, about 4.1 GB of raw values, before the file format and the other columns are counted.
+
+## Storage types in a lakehouse
+
+Each format stores a vector differently, and the choice affects how engines read it.
+
+| Format | How a vector is stored | Notes |
+|---|---|---|
+| Apache Arrow | `FixedSizeList<T>[N]`: each slot holds exactly N values of type T, stored as one values array.<Ref name="arrowcol" url="https://arrow.apache.org/docs/format/Columnar.html" title="Arrow Columnar Format (format version 1.5)" publisher="Apache Arrow" accessDate="2026-12-08" /> | An in-memory Arrow type. The length N is part of the type. |
+| Apache Parquet | A repeated list of floats, or the `FINITE_VECTOR` annotation for a fixed-length vector of finite values.<Ref name="parquettypes" url="https://github.com/apache/parquet-format/blob/master/LogicalTypes.md" title="Parquet logical types (LogicalTypes.md)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Readers that do not support the annotation may not read the column, so the list form is the more widely readable choice. |
+| Apache Iceberg | No vector or fixed-size list type. The primitive types include `fixed(L)`, a fixed-length byte array, and `binary`.<Ref name="icespec" url="https://raw.githubusercontent.com/apache/iceberg/main/format/spec.md" title="Apache Iceberg table spec (format/spec.md, main branch)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | A vector is stored as a list of floats, or as bytes packed into `fixed(L)`, which the engine must decode. |
+
+In Spark, a vector column is an array of floats. The `ArrayType` constructor takes an element type and a `containsNull` flag.<Ref name="sparktypes" /> The following example declares the element type and returns a batch of vectors from a [pandas UDF](/wiki/Pandas_UDF).
+
+## Batch embedding with Spark
+
+A pandas UDF receives a batch of rows as a pandas Series and returns a Series of the same length, so a model can process many texts per call.<Ref name="arrowpandas" url="https://spark.apache.org/docs/4.3.0/api/python/tutorial/sql/arrow_pandas.html" title="Apache Arrow in PySpark (PySpark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```python
+import pandas as pd
+from pyspark.sql.functions import pandas_udf
+from pyspark.sql.types import ArrayType, FloatType
+
+def load_model():
+    """Placeholder: return an object with an encode(list_of_str) method."""
+    raise NotImplementedError
+
+@pandas_udf(ArrayType(FloatType()))
+def embed(texts: pd.Series) -> pd.Series:
+    model = load_model()  # load once per worker in practice, not per batch
+    vectors = model.encode(texts.tolist())
+    return pd.Series([[float(x) for x in v] for v in vectors])
+
+# Usage: df.withColumn("embedding", embed("body"))
+```
+
+## Incremental embedding
+
+Re-embedding a whole table on each run is expensive. An incremental pipeline embeds only the rows that are new or changed, which requires the source table to expose its changes.
+
+- **Delta Lake** can record row-level changes in a change data feed when the table property `delta.enableChangeDataFeed` is set to `true`; it is not enabled by default for new tables. The `table_changes` function reads the changes between two versions, and the `_change_type` column has the values `insert`, `update_preimage`, `update_postimage` and `delete`.<Ref name="deltacdf" url="https://docs.delta.io/delta-change-data-feed.html" title="Delta Lake change data feed" publisher="Delta Lake" accessDate="2026-12-08" />
+- **Apache Iceberg** supports incremental reads between two snapshots. The start snapshot is excluded and the end snapshot is included. The read returns only data from `append` operations; `replace`, `overwrite` and `delete` snapshots are not covered by this read.<Ref name="icebergincr" url="https://iceberg.apache.org/docs/latest/spark-queries/" title="Spark Queries (Apache Iceberg documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The Delta change feed reads inserts and updates in one query. Embedding only the new and updated rows keeps the write cost proportional to the change set:
+
+```sql
+SELECT id, body, _commit_version
+FROM table_changes('docs', 5, 10)
+WHERE _change_type IN ('insert', 'update_postimage')
+```
+
+## Re-embedding after a model change
+
+A new model version can produce vectors that do not match the old ones, so a column must not mix vectors from two models. The usual practice is to store the model name and version next to each vector, and to write the new vectors to a new column or table, then switch queries over once the backfill is complete. Stored metadata is what makes a later audit or rollback possible.
+
+## See also
+
+- [Vector search](/wiki/Vector_search)
+- [Vector database](/wiki/Vector_database)
+- [Retrieval-augmented generation](/wiki/Retrieval-augmented_generation)
+- [Pandas UDF](/wiki/Pandas_UDF)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+
+## References
+
+<References />
