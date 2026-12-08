@@ -22,7 +22,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
   },
   {
     group: "Arrow and interchange",
-    links: ["Apache Arrow"],
+    links: ["Apache Arrow", "Arrow Flight"],
   },
   {
     group: "Pipelines and orchestration",

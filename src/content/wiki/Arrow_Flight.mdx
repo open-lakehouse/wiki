@@ -1,0 +1,92 @@
+---
+title: Arrow Flight
+description: "Arrow Flight is an RPC framework for high-performance data services that move streams of Arrow record batches over gRPC, with metadata calls and endpoints that let a client read one dataset from several servers in parallel."
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the Arrow Flight RPC specification and Flight.proto in the Apache Arrow 26.0.1 documentation, the Implementation Status page (Flight RPC transports and features), and the Apache Arrow 26.0.1 source tree (format/Flight.proto at tag apache-arrow-26.0.1)
+infobox:
+  type: concept
+  also_known_as: Flight RPC
+  field: Data transport
+  key_parts: FlightDescriptor, FlightInfo, FlightEndpoint, Ticket, DoGet, DoPut, DoExchange
+  implementations: "[Apache Arrow](/wiki/Apache_Arrow) libraries in C++, Java, Go, JavaScript, C#, Rust, Julia and Swift"
+  related: "[Apache Arrow](/wiki/Apache_Arrow), [Arrow Flight SQL](/wiki/Arrow_Flight_SQL), [ADBC](/wiki/ADBC), [Apache Parquet](/wiki/Apache_Parquet)"
+navbox: true
+---
+
+**Arrow Flight** is an RPC framework for high-performance data services based on Arrow data. It is built on gRPC and the Arrow IPC format, and it moves streams of record batches in either direction, with metadata calls that describe those streams and let a client find them.<Ref name="flight" url="https://arrow.apache.org/docs/format/Flight.html" title="Arrow Flight RPC (Apache Arrow v26.0.1 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A Flight service can publish datasets whose data is spread over several servers, so that a client can fetch the parts in parallel. [Arrow Flight SQL](/wiki/Arrow_Flight_SQL) is a SQL protocol built on Flight, and it is the usual way to use Flight with databases.
+
+Arrow Flight is a transport. It does not define a query language, a catalog or a storage format; the data it carries is [Apache Arrow](/wiki/Apache_Arrow) record batches, and the meaning of a request is left to the application. Arrow Flight is not related to Apache Flink, which is a separate stream processing project.
+
+## Protocol
+
+Flight methods and messages are defined with Protocol Buffers, so a client that knows only gRPC and Arrow can call a Flight service without a Flight library, although a Flight library avoids extra memory copies in the protobuf layer.<Ref name="flight" />
+
+The RPC methods are:<Ref name="flight" />
+
+- `ListFlights` returns the datasets a service offers, as `FlightInfo` messages.
+- `GetFlightInfo` takes a `FlightDescriptor` and returns a `FlightInfo` that describes one dataset.
+- `PollFlightInfo` is like `GetFlightInfo`, but it returns partial results for a query that is still running, so a client does not have to wait for a long query to finish.
+- `GetSchema` returns the Arrow schema of a dataset without fetching its data.
+- `DoGet` downloads a stream of record batches for a `Ticket`.
+- `DoPut` uploads a stream of record batches.
+- `DoExchange` sends and receives streams of record batches within one call.
+- `DoAction` runs an application-defined action, and `ListActions` lists the actions a service supports.
+- `Handshake` runs the authentication exchange that an application defines.
+
+The status page tabulates three transports for the gRPC layer: `grpc:` or `grpc+tcp:`, `grpc+unix:` for domain sockets, and `grpc+tls:` for TLS, with support in each official library.<Ref name="status" url="https://arrow.apache.org/docs/status.html" title="Implementation Status (Apache Arrow v26.0.1 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Core messages
+
+- A **FlightDescriptor** identifies a dataset. It is either a path, a list of strings that names the dataset, or an opaque binary `cmd` that the application interprets. A SQL query or a serialized plan can be passed as a `cmd`.<Ref name="flight" />
+- A **FlightInfo** describes a dataset. It contains the Arrow schema, a list of endpoints, and optionally an estimate of the dataset size. It also has an `ordered` flag, which tells the client whether the data from different endpoints must be combined in order.<Ref name="flight" />
+- A **FlightEndpoint** is one part of the dataset. It holds a `Ticket` and a list of server locations where that part can be read. An endpoint can also have an expiration time.<Ref name="flight" />
+- A **Ticket** is an opaque binary token that the server issues and later uses to identify the data to return. The client does not interpret it.<Ref name="flight" />
+
+## Downloading data in parallel
+
+The usual download is a two-step exchange. The client calls `GetFlightInfo`, then calls `DoGet` once for each endpoint in the returned `FlightInfo`. The metadata server and the data servers do not have to be the same machine: each endpoint lists the locations that hold its part of the data.<Ref name="flight" />
+
+```text
+Client -> Metadata server:  GetFlightInfo(FlightDescriptor)
+Metadata server -> Client:  FlightInfo { endpoints: [FlightEndpoint { ticket, locations }, ...] }
+for each endpoint (in any order, or in parallel):
+    Client -> Data server:  DoGet(Ticket)
+    Data server -> Client:  stream of record batches
+```
+
+Data from one endpoint is always returned in order. If `FlightInfo.ordered` is false, data from different endpoints may be interleaved, which allows parallel fetches. If it is true, the client must produce the same result as if the endpoints were concatenated in order.<Ref name="flight" /> An endpoint with an empty list of locations means that the data is on the server that the client already called, and the client can reuse that connection.<Ref name="flight" />
+
+Flight leaves the partitioning to the application. A server can split a large table across endpoints, one per file or per partition, and the client can distribute the endpoints across threads or machines. The documentation says that servers that need a fixed order should return a single endpoint, because some clients may ignore the `ordered` flag.<Ref name="flight" />
+
+For a query that takes a long time, `GetFlightInfo` does not return until the query finishes. `PollFlightInfo` avoids that wait: each reply is a complete `FlightInfo` with the endpoints that are ready so far, and the client can start `DoGet` on those endpoints while the query continues.<Ref name="flight" />
+
+## Uploading and exchanging data
+
+`DoPut` uploads record batches. The first message carries the `FlightDescriptor`, so the server knows which dataset it is receiving. The server can send `PutResult` messages back during the upload, for example to report how many rows it has committed, which allows resumable writes.<Ref name="flight" />
+
+`DoExchange` runs both directions within one call. The documentation describes it for workloads in which the server returns a transformation of the uploaded data, which would otherwise need a stateful combination of `DoPut` and `DoGet`.<Ref name="flight" />
+
+## Authentication and security
+
+Flight does not fix one authentication method. The `Handshake` method lets the application define an exchange at connection time, after which the server may accept a bearer token on each call. Mutual TLS, where the client presents a certificate when it connects, is also described in the specification.<Ref name="flight" />
+
+## Implementations
+
+The status page has a Flight section that tabulates support across the official libraries: C++, Java, Go, JavaScript, C#, Rust, Julia and Swift.<Ref name="status" /> The Flight SQL client and server layers are built on the Flight libraries, as described on the [Arrow Flight SQL](/wiki/Arrow_Flight_SQL) page.
+
+## Stability
+
+The implementation status page marks [Arrow Flight SQL](/wiki/Arrow_Flight_SQL) as experimental. It does not mark the Flight RPC layer as experimental.<Ref name="status" /> The protocol is defined in `format/Flight.proto` in the Apache Arrow source tree, so its versions follow the Arrow release that contains it.
+
+## See also
+
+- [Apache Arrow](/wiki/Apache_Arrow)
+- [Arrow Flight SQL](/wiki/Arrow_Flight_SQL)
+- [ADBC](/wiki/ADBC)
+- [Apache Parquet](/wiki/Apache_Parquet)
+
+## References
+
+<References />
