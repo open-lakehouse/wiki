@@ -1,0 +1,79 @@
+---
+title: Volumes (Unity Catalog)
+description: "In Unity Catalog, a volume is a governed object that names a storage location holding non-tabular files, such as JSON, text or Lance dataset files, and applies catalog privileges to them."
+categories: [Concepts, Glossary terms, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: the v0.7.0 tag of unitycatalog/unitycatalog (api/all.yaml, docs/usage/volumes.md, server VolumeService.java, TemporaryVolumeCredentialsService.java and the ai/core SDK), the Databricks documentation pages on volumes and their privileges as read on 2026-12-08
+infobox:
+  type: concept
+  also_known_as: UC volume
+  field: "[Data catalog](/wiki/Data_catalog)"
+  key_parts: Three-level name, volume type (managed or external), storage location, privileges, credential vending
+  related: "[Unity Catalog](/wiki/Unity_Catalog), [Unity Catalog OSS API](/wiki/Unity_Catalog_OSS_API), [Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg)"
+navbox: true
+---
+
+In [Unity Catalog](/wiki/Unity_Catalog), a **volume** is a governed object that names a storage location holding non-tabular files. A volume sits in a schema, has a three-level name, and applies catalog privileges to the files under its location. The project documentation names JSON files, text files and Lance datasets as suitable uses, and these are not registered as tables.<Ref name="voldoc" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/usage/volumes.md" title="Unity Catalog Volumes (docs/usage/volumes.md, tag v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" /> This page covers the open source (OSS) server. The managed service of the same name is described in a separate section.
+
+## Volumes and tables
+
+A schema in Unity Catalog holds tables, volumes and functions.<Ref name="spec" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/api/all.yaml" title="api/all.yaml (unitycatalog/unitycatalog, tag v0.7.0)" publisher="GitHub" accessDate="2026-12-08" /> A table is a set of rows and columns. A volume is a set of files. The catalog records the volume and its storage location, and the files themselves are read from that location.
+
+| Aspect | Table | Volume |
+|---|---|---|
+| Content | Rows and columns | Files and directories |
+| Full name | `catalog.schema.table` | `catalog.schema.volume` |
+| Grant types in the OSS spec | `SELECT`, `MODIFY`, `CREATE TABLE` | `READ VOLUME`, `CREATE VOLUME`, `CREATE EXTERNAL VOLUME` |
+| Credential vending operations | `READ`, `READ_WRITE` | `READ_VOLUME`, `WRITE_VOLUME` |
+
+The table compares the OSS server. The privilege names come from the spec's `Privilege` enum.<Ref name="spec" />
+
+## Managed and external volumes
+
+The spec defines two volume types, `MANAGED` and `EXTERNAL`.<Ref name="spec" />
+
+- **External volume.** The creator gives a `storage_location`. The location must not overlap with an existing table, volume or registered model. If the location falls inside a registered external location, the caller needs ownership of that external location or the `CREATE EXTERNAL VOLUME` privilege on it.<Ref name="volsvc" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/server/src/main/java/io/unitycatalog/server/service/VolumeService.java" title="VolumeService.java (tag v0.7.0)" publisher="GitHub" accessDate="2026-12-08" /> Deleting an external volume removes its catalog entry and leaves its files in place.<Ref name="voldoc" />
+- **Managed volume.** The caller must not set a `storage_location`. The server derives the location from the managed storage location of the catalog or schema and the volume's ID.<Ref name="volsvc" /> Deleting a managed volume removes its catalog entry and queues its files for background cleanup. The worker waits for the configured initial delay before it deletes the files.<Ref name="voldoc" />
+
+## Naming and paths
+
+The full name of a volume has three parts, `catalog.schema.volume`, and the API uses this name in its paths.<Ref name="spec" /> The OSS documentation does not define a file path format for reading files in a volume. The reference command-line client lists a volume and reads a file by its relative path inside the volume.<Ref name="voldoc" />
+
+The SDK in the `ai/core` package of the project checks function dependencies that name a volume. It expects the form `/Volumes/<catalog>/<schema>/<volume>`, with at least those four segments.<Ref name="sdk" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/ai/core/src/unitycatalog/ai/core/utils/callable_utils.py" title="callable_utils.py (ai/core, tag v0.7.0)" publisher="GitHub" accessDate="2026-12-08" /> That check belongs to the SDK. It does not describe the server's file access.
+
+## Privileges in the OSS server
+
+The `Privilege` enum in the spec includes `CREATE VOLUME`, `READ VOLUME` and `CREATE EXTERNAL VOLUME`. It does not include a `WRITE VOLUME` privilege.<Ref name="spec" />
+
+The server applies these checks:
+
+- To create a volume, the caller must be the owner of the catalog, or hold `USE CATALOG` on it. The caller must also be the owner of the schema, or hold both `USE SCHEMA` and `CREATE VOLUME` on it.<Ref name="volsvc" />
+- To read files, the caller needs an ownership or `READ VOLUME` check on the volume, along with `USE SCHEMA` and `USE CATALOG` on the parents.<Ref name="tvcs" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/server/src/main/java/io/unitycatalog/server/service/TemporaryVolumeCredentialsService.java" title="TemporaryVolumeCredentialsService.java (tag v0.7.0)" publisher="GitHub" accessDate="2026-12-08" />
+- To write files, the server requires ownership of the volume. The `WRITE_VOLUME` operation is not backed by a grantable privilege in the OSS server.<Ref name="tvcs" />
+
+## Credential vending for volumes
+
+A client asks for storage access with a `POST` to `/temporary-volume-credentials`. The request names the volume's ID and an operation, `READ_VOLUME` or `WRITE_VOLUME`. The server checks the privileges above and returns a `TemporaryCredentials` object, which holds a cloud-specific credential and an expiration time.<Ref name="spec" /><Ref name="tvcs" /> See [Credential vending](/wiki/Credential_vending) for the general mechanism.
+
+## How clients access files
+
+The OSS API has no endpoint that returns file bytes. The spec offers temporary credentials for a volume's storage location, and a client uses them to reach the files directly.<Ref name="spec" /> The reference command-line client can list the contents of a volume and print one of its files.<Ref name="voldoc" /> The Spark integration documentation lists volumes among the objects that the catalog exposes to Spark.<Ref name="sparkdoc" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/integrations/unity-catalog-spark.md" title="Use Spark with Unity Catalog (docs/integrations/unity-catalog-spark.md, tag v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+
+## Managed service
+
+Databricks offers a managed service with the same concept. The description below covers that service only; it is not part of the OSS server.
+
+The Databricks documentation describes a volume as a Unity Catalog object for governing non-tabular data. It gives the path form `/Volumes/<catalog>/<schema>/<volume>/<path>/<file-name>`, and it notes an optional `dbfs:/` prefix when used with Apache Spark.<Ref name="dbvol" url="https://docs.databricks.com/aws/en/volumes/" title="What are Unity Catalog volumes? (Databricks documentation)" publisher="Databricks" accessDate="2026-12-08" /> The managed service defines `READ VOLUME` and `WRITE VOLUME`. Per the Databricks privileges page, `WRITE VOLUME` also requires `READ VOLUME`, and both require `USE CATALOG` and `USE SCHEMA` on the parents.<Ref name="dbpriv" url="https://docs.databricks.com/aws/en/volumes/privileges" title="Privileges for Unity Catalog volumes (Databricks documentation)" publisher="Databricks" accessDate="2026-12-08" /> The OSS privilege enum differs from this list, as noted above.
+
+## See also
+
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Unity Catalog OSS API](/wiki/Unity_Catalog_OSS_API)
+- [Credential vending](/wiki/Credential_vending)
+- [Data catalog](/wiki/Data_catalog)
+- [Delta Lake](/wiki/Delta_Lake)
+
+## References
+
+<References />
