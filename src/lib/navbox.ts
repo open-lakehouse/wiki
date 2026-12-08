@@ -11,7 +11,40 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     group: "Concepts",
     links: ["Open lakehouse", "Agentic lakehouse", "Open table format", "Data catalog", "Medallion architecture"],
   },
-  { group: "Table formats", links: ["Apache Iceberg", "Delta Lake", "Apache Hudi", "Apache Parquet"] },
+  {
+    group: "Table formats",
+    links: [
+      "Apache Iceberg",
+      "Delta Lake",
+      "Apache Hudi",
+      "Apache Parquet",
+      "Apache XTable",
+      "Table format interoperability",
+    ],
+  },
+  {
+    group: "Delta Lake in depth",
+    links: [
+      "Delta Kernel",
+      ["Delta-rs", "delta-rs"],
+      "Delta Sharing",
+      ["Delta Lake vacuum", "Vacuum"],
+      ["Delta Lake MERGE", "MERGE"],
+      ["Delta generated columns", "Generated columns"],
+      ["Delta constraints", "Constraints"],
+    ],
+  },
+  {
+    group: "Apache Hudi in depth",
+    links: [
+      ["Hudi timeline", "Timeline"],
+      ["Hudi table types", "Table types"],
+      ["Hudi record key and precombine field", "Record key and precombine field"],
+      ["Hudi indexing", "Indexing"],
+      ["Hudi clustering and compaction", "Clustering and compaction"],
+      ["Hudi metadata table", "Metadata table"],
+    ],
+  },
   {
     group: "Catalogs",
     links: ["Unity Catalog", "Apache Polaris", "Iceberg REST catalog", "Hive Metastore", "Project Nessie"],
