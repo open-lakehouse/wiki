@@ -70,7 +70,12 @@ export default defineConfig({
         },
       },
     }),
-    nitro(),
+    nitro({
+      // /wiki/ goes to the Main Page in one 301. Without this rule the router
+      // first drops the trailing slash (307 to /wiki), then redirects. On
+      // Vercel, Nitro makes this an edge redirect.
+      routeRules: { "/wiki/": { redirect: { to: "/wiki/Main_Page", status: 301 } } },
+    }),
     viteReact(),
   ],
 });
