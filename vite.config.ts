@@ -39,6 +39,9 @@ const SPECIAL = [
   "Special:Search",
 ].map((key) => wikiHref(key));
 
+/** The files at the site's root, outside /wiki/. */
+const ROOT_FILES = ["/robots.txt", "/sitemap.xml"];
+
 export default defineConfig({
   // Everything stays under /wiki/, as when openlakehouse.io proxied /wiki/*
   // here: only robots.txt and sitemap.xml are at the root.
@@ -48,13 +51,14 @@ export default defineConfig({
     { enforce: "pre", ...mdx(mdxOptions) },
     tailwindcss(),
     tanstackStart({
-      pages: [...pages, ...SPECIAL, "/wiki/search-index.json"].map((path) => ({ path })),
+      pages: [...pages, ...SPECIAL, "/wiki/search-index.json", ...ROOT_FILES].map((path) => ({ path })),
       prerender: {
         enabled: true,
         crawlLinks: true,
         // Skip links to pages that don't exist yet (a 404 fails the build),
         // categories are prerendered when a page links to them.
         filter: ({ path }) => {
+          if (ROOT_FILES.includes(path)) return true;
           if (!path.startsWith("/wiki/") || /[?#]/.test(path)) return false;
           const { key, ns } = parseTitle(decodeURIComponent(path.slice("/wiki/".length)));
           return ns === "category" || ns === "special" || known.has(key) || path.endsWith(".json");
