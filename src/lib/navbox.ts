@@ -29,6 +29,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Presto",
       "StarRocks",
       "Apache Doris",
+      "ClickHouse",
       "Apache Druid",
       "Apache Hive",
     ],
