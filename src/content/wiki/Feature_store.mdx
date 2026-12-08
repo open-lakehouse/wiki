@@ -1,0 +1,76 @@
+---
+title: Feature store
+description: A feature store is a data system that stores machine learning features, serves them for model training and for online prediction, and keeps one definition of each feature for both uses.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the Feast v0.69.0 documentation and source, the Google Cloud blog post announcing Feast (January 2019), the Uber engineering blog post on Michelangelo (September 2017), and the GitHub repository pages of Feast, Hopsworks and Featureform
+infobox:
+  type: concept
+  field: Machine learning engineering
+  introduced: "2017 (Uber Michelangelo)"
+  key_parts: Offline store, online store, feature registry, materialization
+  implementations: "[Feast](/wiki/Feast), Hopsworks, Featureform"
+  related: "[Embeddings](/wiki/Embeddings), [Vector database](/wiki/Vector_database), [Apache Spark](/wiki/Apache_Spark), [Apache Iceberg](/wiki/Apache_Iceberg)"
+navbox: true
+---
+
+A **feature store** is a data system that stores the input variables of machine learning models, called features, and serves them both to build training datasets and to answer prediction requests in real time.<Ref name="mich" url="https://www.uber.com/blog/michelangelo-machine-learning-platform/" title="Meet Michelangelo: Uber's Machine Learning Platform" publisher="Uber" date="2017-09-05" accessDate="2026-12-08" /> It keeps a shared definition of each feature, so that the same feature logic can run for training and for serving.
+
+## Purpose
+
+Teams that train models often compute features in one program and recompute them in another when the model goes into production. Two implementations of the same feature can drift apart, and a model then sees different values at prediction time than it saw during training. This difference is called training/serving skew. A feature store reduces the risk by keeping the definition and the stored values in one place. Uber's Michelangelo platform, described in 2017, presented its feature store as a centralized place where teams create, manage and share features, and it stated that its real-time pipeline ensures that the same data is used for training and serving.<Ref name="mich" />
+
+## Offline store
+
+The **offline store** holds historical feature values for model training and batch scoring.<Ref name="readme" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/README.md" title="Feast README (v0.69.0)" publisher="Feast project" accessDate="2026-12-08" /> Its main operation is a historical retrieval: the caller passes a table of entity keys with timestamps, and the store returns the feature values that were current at each timestamp.<Ref name="retr" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/getting-started/concepts/feature-retrieval.md" title="Feature retrieval (Feast 0.69.0)" publisher="Feast project" accessDate="2026-12-08" />
+
+This retrieval is a point-in-time join. The store scans backward from each row's timestamp, up to a maximum set by the feature's time-to-live, and takes the latest values at or before that timestamp. Each training row therefore sees the state of the features as it was at the row's event time, and values recorded later do not enter the training set. This prevents label leakage, the mistake of training on information that would not have been available when the prediction was made.<Ref name="pit" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/getting-started/concepts/point-in-time-joins.md" title="Point-in-time joins (Feast 0.69.0)" publisher="Feast project" accessDate="2026-12-08" />
+
+## Online store
+
+The **online store** is a low-latency database that holds only the most recent value of each feature for each entity, keyed by the entity identifier. A model service reads from it during inference, so the lookup must return in milliseconds. Feast's documentation describes the online store as a low-latency store that powers real-time prediction.<Ref name="readme" /> An online retrieval asks for the latest value per entity key and does not need a timestamp in the request.<Ref name="retr" />
+
+## Materialization
+
+**Materialization** copies feature values from the offline store to the online store. It reads a time range from the batch sources and writes the most recent values into the low-latency store, so that the online store stays current. Feast describes this process as ingesting features from batch sources to make them available online.<Ref name="overview" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/getting-started/concepts/overview.md" title="Feast overview (v0.69.0)" publisher="Feast project" accessDate="2026-12-08" />
+## Feature registry
+
+The **feature registry** is the catalog of feature definitions. It records the entities, feature views and other objects that describe each feature and its metadata, and it is shared by users and services that need the definitions. Feast describes its registry as a central catalog of all feature definitions and their related metadata.<Ref name="reg" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/getting-started/components/registry.md" title="Feast registry (v0.69.0)" publisher="Feast project" accessDate="2026-12-08" />
+
+## Training/serving skew
+
+Training/serving skew occurs when the values that a model receives in production differ from the values that produced its training data. A feature store reduces this risk by running one feature definition in both paths. Michelangelo's feature expressions were applied at training time and at prediction time.<Ref name="mich" />
+
+## Open implementations
+
+The table compares three open projects that describe themselves as feature stores. The last section covers the lakehouse approach.
+
+| | Feast | Hopsworks | Featureform |
+|---|---|---|---|
+| **License** | Apache License 2.0<Ref name="feastlic" url="https://github.com/feast-dev/feast/blob/master/LICENSE" title="LICENSE (feast-dev/feast)" publisher="GitHub" accessDate="2026-12-08" /> | AGPL-3.0<Ref name="hwrepo" url="https://github.com/logicalclocks/hopsworks" title="logicalclocks/hopsworks" publisher="GitHub" accessDate="2026-12-08" /> | MPL-2.0<Ref name="ffrepo" url="https://github.com/featureform/featureform" title="featureform/featureform" publisher="GitHub" accessDate="2026-12-08" /> |
+| **Repository description** | "The Open Source Feature Store for AI/ML"<Ref name="feastrepo" url="https://github.com/feast-dev/feast" title="feast-dev/feast" publisher="GitHub" accessDate="2026-12-08" /> | "Data-Intensive AI platform with a Feature Store"<Ref name="hwrepo" /> | "The Virtual Feature Store. Turn your existing data infrastructure into a feature store."<Ref name="ffrepo" /> |
+| **Archived** | No | No | No |
+| **Offline stores** | BigQuery, Redshift, Snowflake, DuckDB and others; Spark and Trino are contributed modules<Ref name="offline" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/reference/offline-stores/README.md" title="Offline stores (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" /> | Data lake or data warehouse storage; the documentation labels the offline store "Delta"<Ref name="hwfg" url="https://docs.hopsworks.ai/latest/concepts/fs/feature_group/fg_overview/" title="Feature groups overview (Hopsworks)" publisher="Hopsworks" accessDate="2026-12-08" /> | Offline stores store and transform data sets and training sets; Spark is named as an example<Ref name="ffprov" url="https://docs.featureform.com/providers" title="Providers (Featureform)" publisher="Featureform" accessDate="2026-12-08" /> |
+| **Online stores** | SQLite, Redis, DynamoDB, Bigtable, Postgres and others<Ref name="online" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/reference/online-stores/README.md" title="Online stores (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" /> | RonDB<Ref name="hwfg" /> | Redis, named as a serving destination, and vector databases as inference stores<Ref name="ffreadme" url="https://raw.githubusercontent.com/featureform/featureform/main/README.md" title="Featureform README" publisher="GitHub" accessDate="2026-12-08" /><Ref name="ffprov" /> |
+| **Notes** | Python SDK and feature server; see [Feast](/wiki/Feast) | Platform that includes a feature store | Virtual feature store that runs on existing infrastructure; vector databases are supported as inference and training stores<Ref name="ffdocs" url="https://docs.featureform.com/" title="Featureform documentation" publisher="Featureform" accessDate="2026-12-08" /> |
+
+The table names only a selection of each project's stores. The Spark and Trino offline stores are labeled "contrib" in the Feast documentation, and their pages say that the modules do not achieve full test coverage.<Ref name="spark" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/reference/offline-stores/spark.md" title="Spark offline store (contrib) (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" />
+
+## Lakehouse tables as feature tables
+
+A feature store can also read features from tables that a lakehouse already maintains, so that the feature values live in the same catalog as the rest of the data. Feast supports this in two ways. Its file sources accept Parquet and Delta formats,<Ref name="file" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/reference/data-sources/file.md" title="File source (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" /> and its contributed Iceberg source reads tables through a REST, Hive, AWS Glue, SQL or DynamoDB catalog, with the DuckDB and Spark offline stores as readers.<Ref name="iceberg" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/reference/data-sources/iceberg.md" title="Iceberg source (contrib) (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" /> The Iceberg source is labeled contrib, so it is not in the core set of supported sources. Feature tables in [Apache Iceberg](/wiki/Apache_Iceberg) or [Delta Lake](/wiki/Delta_Lake) form the offline side of a lakehouse feature store, while an online store such as Redis or DynamoDB serves the latest values.
+
+## See also
+
+- [Feast](/wiki/Feast)
+- [Embeddings](/wiki/Embeddings)
+- [Vector database](/wiki/Vector_database)
+- [Apache Spark](/wiki/Apache_Spark)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />
