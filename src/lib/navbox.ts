@@ -19,10 +19,31 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
   { group: "Engines", links: ["Apache Spark", "Spark Connect", "DuckDB", "Trino", "Apache Hive"] },
   {
     group: "Pipelines and orchestration",
-    links: ["Spark Declarative Pipelines", "Structured Streaming", "Apache Airflow"],
+    links: [
+      "Spark Declarative Pipelines",
+      "Structured Streaming",
+      "Apache Airflow",
+      "Data freshness",
+      "Data SLA",
+      "Dead letter queue",
+    ],
   },
   { group: "Agents", links: ["Agentic lakehouse", "Model Context Protocol"] },
-  { group: "How engines work", links: ["Executor", "Shuffle", "Partition", "Predicate pushdown"] },
+  {
+    group: "How engines work",
+    links: [
+      "Executor",
+      "Shuffle",
+      "Partition",
+      "Predicate pushdown",
+      "Cardinality",
+      "Selectivity",
+      "Volcano model",
+      "Push-based vs pull-based execution",
+      "Hot partition",
+      "Fan-out",
+    ],
+  },
   {
     group: "Data layout",
     links: [
@@ -37,12 +58,31 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "Transactions",
+    links: ["ACID", "Snapshot isolation", "Serializable isolation", "Idempotent write", "Upsert", "Tombstone"],
+  },
+  {
+    group: "Data modeling",
+    links: [
+      "Schema-on-read and schema-on-write",
+      "Denormalization",
+      "Star schema",
+      "One big table",
+      "Data vault",
+      "Surrogate key",
+      "Natural key",
+      "Late-arriving dimension",
+    ],
+  },
+  {
     group: "Streaming",
     links: [
       "Stream processing",
       "Streaming lakehouse",
       "Watermark",
       "Exactly-once semantics",
+      "Exactly-once sink",
+      "Poison message",
       ["Trigger (Structured Streaming)", "Trigger"],
       ["TransformWithState", "transformWithState"],
       ["MapGroupsWithState and flatMapGroupsWithState", "mapGroupsWithState"],
