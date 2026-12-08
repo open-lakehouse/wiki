@@ -67,7 +67,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   { group: "Storage and licensing", links: ["MinIO", "Business Source License", "Egress costs"] },
-  { group: "Infrastructure", links: ["Kubernetes for data workloads"] },
+  { group: "Infrastructure", links: ["Kubernetes for data workloads", ["Spot instances (data processing)", "Spot instances"]] },
   { group: "People", links: [["Category:People", "People"]] },
   {
     group: "Reference",
