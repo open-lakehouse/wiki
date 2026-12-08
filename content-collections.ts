@@ -51,7 +51,8 @@ function infobox(doc: PageDoc): Infobox | undefined {
     name: name === undefined ? doc.title : String(name),
     rows: INFOBOX_FIELDS[type as InfoboxType]
       .filter(([key]) => values[key] !== undefined && values[key] !== "")
-      .map(([key, label]) => ({ key, label, html: renderInline(values[key]) })),
+      // A narrow column: long URLs and code names wrap at "/" and ".".
+      .map(([key, label]) => ({ key, label, html: renderInline(values[key], { breakNames: true }) })),
   };
 }
 

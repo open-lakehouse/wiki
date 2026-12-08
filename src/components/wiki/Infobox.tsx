@@ -37,8 +37,10 @@ export function Infobox({ infobox }: { infobox: InfoboxData }) {
             </tr>
           ) : (
             <tr key={row.key}>
-              <th scope="row">{row.label}</th>
-              <td dangerouslySetInnerHTML={{ __html: row.html }} />
+              <th scope="row" className="infobox-label">
+                {row.label}
+              </th>
+              <td className="infobox-data" dangerouslySetInnerHTML={{ __html: row.html }} />
             </tr>
           ),
         )}
