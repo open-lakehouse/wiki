@@ -1,0 +1,82 @@
+---
+title: AWS Glue Data Catalog
+description: The AWS Glue Data Catalog is a managed metadata service in Amazon Web Services that stores databases and tables, works as a replacement for the Apache Hive Metastore, and serves Apache Iceberg tables through an Iceberg REST endpoint.
+categories: [Catalogs]
+verified:
+  date: "2026-12-08"
+  against: the AWS Glue Developer Guide (Data Catalog components, Iceberg REST endpoint page, document history), the Amazon EMR Release Guide page on Glue as the Hive metastore, the AWS Lake Formation Developer Guide, the Apache Iceberg AWS docs at tag apache-iceberg-1.12.0, the Trino 484 metastore docs and the DuckDB 2.0 glue extension docs
+infobox:
+  type: software
+  developer: Amazon Web Services
+  initial_release: 2017 (AWS Glue)
+  type_of: "Managed [data catalog](/wiki/Data_catalog), [Hive Metastore](/wiki/Hive_Metastore) replacement, [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) endpoint"
+  license: Proprietary (managed service)
+  website: "[aws.amazon.com/glue](https://aws.amazon.com/glue/)"
+  related: "[Hive Metastore](/wiki/Hive_Metastore), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Apache Iceberg](/wiki/Apache_Iceberg), [Credential vending](/wiki/Credential_vending)"
+navbox: true
+---
+
+The **AWS Glue Data Catalog** is a managed metadata service in Amazon Web Services (AWS) that stores databases and tables, works as a replacement for the Apache [Hive Metastore](/wiki/Hive_Metastore), and serves [Apache Iceberg](/wiki/Apache_Iceberg) tables through an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) endpoint.<Ref name="components" url="https://docs.aws.amazon.com/glue/latest/dg/components-overview.html" title="AWS Glue concepts" publisher="Amazon Web Services" accessDate="2026-12-08" /><Ref name="irc" url="https://docs.aws.amazon.com/glue/latest/dg/connect-glu-iceberg-rest.html" title="Connecting to the Data Catalog using AWS Glue Iceberg REST endpoint" publisher="Amazon Web Services" accessDate="2026-12-08" /> It is part of AWS Glue, which uses the catalog to store metadata about the sources and targets of its jobs.<Ref name="components" /> Access to the catalog and to the data it describes is controlled with AWS Identity and Access Management (IAM) policies and AWS Lake Formation.<Ref name="components" />
+
+## History
+
+The AWS Glue Developer Guide records its initial release, and so the initial release of AWS Glue, on 14 August 2017.<Ref name="history" url="https://docs.aws.amazon.com/glue/latest/dg/doc-history.html" title="Document history for AWS Glue" publisher="Amazon Web Services" accessDate="2026-12-08" /> The Amazon EMR documentation notes that tables created with Amazon Athena or Amazon Redshift Spectrum before that date are stored in a separate Athena-managed catalog and must be upgraded to the Glue Data Catalog.<Ref name="emr" url="https://docs.aws.amazon.com/emr/latest/ReleaseGuide/emr-hive-metastore-glue.html" title="Using the AWS Glue Data Catalog as the metastore for Hive" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+The page that documents the Iceberg REST endpoint was added to the AWS Glue Developer Guide on 3 December 2024.<Ref name="history" />
+
+## Data model
+
+Each AWS account has one Glue Data Catalog per AWS Region. A Data Catalog is a collection of tables organized into databases.<Ref name="components" /> Table definitions can be created by hand, through the API, or by AWS Glue crawlers, which read data in Amazon S3, infer its schema and write the result to the catalog.<Ref name="lf" url="https://docs.aws.amazon.com/lake-formation/latest/dg/what-is-lake-formation.html" title="What is AWS Lake Formation?" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+Apache Iceberg's own Glue integration, the `GlueCatalog` class in the `iceberg-aws` module, maps an Iceberg namespace to a Glue database, an Iceberg table to a Glue table, and each Iceberg table version to a Glue table version. It selects the catalog from the client's AWS credentials and Region, and the `glue.id` property, which is the numeric AWS account ID, points it at a catalog in another account. By default it uses Glue's optimistic locking for concurrent table updates.<Ref name="iceberg-aws" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/aws.md" title="Iceberg AWS Integrations (docs/docs/aws.md, tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Hive Metastore compatibility
+
+AWS describes the Data Catalog as a drop-in replacement for the Apache Hive Metastore, and publishes a Data Catalog client for Hive Metastore on GitHub.<Ref name="components" /> On Amazon EMR, a cluster can use the Data Catalog as the metastore for Hive table metadata instead of a metastore database.<Ref name="emr" />
+
+The compatibility is not complete. The EMR documentation lists Hive features that do not work with the Data Catalog as the metastore, among them Hive transactions, Hive authorization, Hive constraints, temporary tables, cost-based optimization in Hive, renaming tables from within AWS Glue, and partition values that contain quotes or apostrophes.<Ref name="emr" />
+
+## Iceberg REST endpoint
+
+The Data Catalog exposes an endpoint that implements operations of the Apache Iceberg REST catalog specification at `https://glue.<region>.amazonaws.com/iceberg`. The documented operations are GetConfig, ListNamespaces, CreateNamespace, LoadNamespaceMetadata, UpdateNamespaceProperties, DeleteNamespace, ListTables, CreateTable, LoadTable, TableExists, UpdateTable and DeleteTable. The endpoint supports Iceberg table format versions 1 and 2, with version 2 as the default, and serves tables stored in Amazon S3 and in Amazon S3 Tables.<Ref name="irc" />
+
+The free-form `{prefix}` of the REST specification always takes the form `/catalogs/{catalog}` on Glue, where the catalog part encodes an account ID and, for nested catalogs, a catalog path. Engines usually pass the Glue catalog ID in the `warehouse` property instead of building the path. The Iceberg REST specification allows multi-level namespaces, but Glue supports only single-level namespaces; a nested catalog is reached by connecting to the catalog above the namespace, so that engines that use `catalog.namespace.table` names can address it.<Ref name="irc" />
+
+Clients authenticate with AWS Signature Version 4 (SigV4), the default for AWS SDKs and AWS engines, or with an OAuth 2.0 bearer token obtained from AWS Sign-In through the OAuth 2.0 Token Exchange grant (RFC 8693). For LoadTable, Glue returns Amazon S3 credentials limited by the assumed IAM role and its Lake Formation grants, a form of [credential vending](/wiki/Credential_vending).<Ref name="irc" />
+
+A Spark configuration for the endpoint, as given in the AWS documentation:<Ref name="irc" />
+
+```text
+spark.sql.catalog.glue                   org.apache.iceberg.spark.SparkCatalog
+spark.sql.catalog.glue.type              rest
+spark.sql.catalog.glue.uri               https://glue.us-east-1.amazonaws.com/iceberg
+spark.sql.catalog.glue.warehouse         123456789012
+spark.sql.catalog.glue.rest.sigv4-enabled true
+spark.sql.catalog.glue.rest.signing-name glue
+```
+
+## Relation to AWS Lake Formation
+
+AWS Lake Formation is the AWS service for governing data in Amazon S3 together with its metadata in the Glue Data Catalog. It adds its own permission model on top of IAM, with grants and revokes similar to a relational database, and enforces permissions at column, row and cell level in AWS services such as Amazon Athena, Amazon Redshift Spectrum, Amazon EMR and AWS Glue. In hybrid access mode, catalog data can be secured with both Lake Formation permissions and IAM policies.<Ref name="lf" /> When a client authenticates to the Iceberg REST endpoint with an OAuth token, Glue enforces Lake Formation permissions on every request.<Ref name="irc" />
+
+## Engines that use it
+
+| Engine | How it connects |
+|---|---|
+| Amazon EMR (Hive) | Data Catalog selected as the Hive metastore<Ref name="emr" /> |
+| Amazon Athena, Amazon Redshift Spectrum | Use the Data Catalog as their metadata repository<Ref name="emr" /> |
+| [Apache Spark](/wiki/Apache_Spark), Apache Flink with Iceberg | Iceberg `GlueCatalog` (`catalog-type` `glue`)<Ref name="iceberg-aws" />, or the Iceberg REST endpoint<Ref name="irc" /> |
+| [Trino](/wiki/Trino) | `hive.metastore=glue` in Delta Lake, Hive and Hudi catalogs; Iceberg catalogs set the type with `iceberg.catalog.type`<Ref name="trino" url="https://trino.io/docs/current/object-storage/metastores.html" title="Metastores (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> |
+| [DuckDB](/wiki/DuckDB) | The `glue` extension, added in DuckDB 2.0, attaches the catalog as a database and reads and writes Glue's native Hive tables in Parquet, CSV, JSON or Avro; Iceberg tables in Glue are read and written with the `iceberg` extension instead<Ref name="duckdb" url="https://duckdb.org/docs/2.0/core_extensions/glue.html" title="AWS Glue Extension" publisher="DuckDB Foundation" accessDate="2026-12-08" /> |
+
+## See also
+
+- [Hive Metastore](/wiki/Hive_Metastore)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Data catalog](/wiki/Data_catalog)
+- [Credential vending](/wiki/Credential_vending)
+- [Hive-style partitioning](/wiki/Hive-style_partitioning)
+
+## References
+
+<References />
