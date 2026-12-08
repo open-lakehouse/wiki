@@ -1,0 +1,106 @@
+---
+title: DuckLake
+description: DuckLake is an open table format that keeps all table and catalog metadata in a SQL database and stores the table data as Parquet files on local disk or object storage.
+categories: [Table formats]
+verified:
+  date: "2026-12-08"
+  against: the ducklake.select home page, release calendar and FAQ; the DuckLake 1.1 specification (introduction and tables pages); the DuckLake manifesto; the DuckLake 0.3, 1.0 and 1.1 release posts; the ducklake extension documentation on choosing a catalog database; the duckdb/ducklake GitHub repository
+infobox:
+  type: software
+  developer: DuckDB team; the site and specification are published by the DuckDB Foundation
+  initial_release: "2025-05-27 (specification 0.1)"
+  latest_release: Specification 1.1 (ducklake extension 2.0)
+  latest_release_date: "2026-10-21"
+  written_in: C++ (ducklake DuckDB extension)
+  type_of: Open table format with a SQL catalog
+  license: MIT License (specification and extension)
+  website: "[ducklake.select](https://ducklake.select)"
+  repo: "[github.com/duckdb/ducklake](https://github.com/duckdb/ducklake)"
+  related: "[DuckDB](/wiki/DuckDB), [Apache Parquet](/wiki/Apache_Parquet), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake)"
+navbox: true
+---
+
+**DuckLake** is an [open table format](/wiki/Open_table_format) that keeps all table and catalog metadata in a SQL database and stores the table data as [Apache Parquet](/wiki/Apache_Parquet) files on local disk or object storage.<Ref name="home" url="https://ducklake.select/" title="DuckLake: a lakehouse format built on SQL" publisher="DuckDB Foundation" accessDate="2026-12-08" /> Where [Apache Iceberg](/wiki/Apache_Iceberg) and [Delta Lake](/wiki/Delta_Lake) record a table's state in metadata files next to the data, DuckLake defines its metadata as a set of relational tables and the SQL transactions that change them, so one database acts as both the metadata store and the [data catalog](/wiki/Data_catalog).<Ref name="manifesto" url="https://ducklake.select/manifesto/" title="The DuckLake Manifesto: SQL as a Lakehouse Format" author="Mark Raasveldt and Hannes Mühleisen" publisher="DuckDB Foundation" accessDate="2026-12-08" /> The reference implementation is the `ducklake` extension of [DuckDB](/wiki/DuckDB).<Ref name="v10" url="https://ducklake.select/2026/04/13/ducklake-10/" title="DuckLake 1.0: The Lakehouse Format Built on SQL Reaches Production-Readiness" publisher="DuckDB Foundation" date="2026-04-13" accessDate="2026-12-08" />
+
+## Name
+
+The name DuckLake is used for three things: the format, a dataset stored in that format (a DuckLake instance), and the `ducklake` DuckDB extension that reads and writes it.<Ref name="home" />
+
+## History
+
+DuckLake was announced on 27 May 2025 by Mark Raasveldt and Hannes Mühleisen, the creators of DuckDB, in a manifesto titled "SQL as a Lakehouse Format", together with specification version 0.1 and the first `ducklake` extension.<Ref name="manifesto" /><Ref name="calendar" url="https://ducklake.select/release_calendar.html" title="Release Calendar" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+
+The specification and the extension have been released together so far:<Ref name="calendar" />
+
+| Release date | Specification | Extension | DuckDB version |
+|---|---|---|---|
+| 2025-05-27 | 0.1 | 0.1 | 1.3.x |
+| 2025-07-04 | 0.2 | 0.2 | 1.3.x |
+| 2025-09-17 | 0.3 | 0.3 | 1.4.x |
+| 2026-03-09 | 0.4 | 0.4 | 1.5.0, 1.5.1 |
+| 2026-04-13 | 1.0 | 1.0 | 1.5.2 |
+| 2026-10-21 | 1.1 | 2.0 | 2.0.0 |
+
+Version 1.0 was described as production-ready with guaranteed backward compatibility.<Ref name="v10" /> Version 1.1 is a minor release that stays compatible with 1.0; the new extension still reads and writes 1.0 catalogs, and an existing catalog is migrated to 1.1 only when it is attached with the `AUTOMATIC_MIGRATION` option.<Ref name="v11" url="https://ducklake.select/2026/10/21/ducklake-11/" title="What's New in DuckLake 1.1" author="Pedro Holanda" publisher="DuckDB Foundation" date="2026-10-21" accessDate="2026-12-08" /><Ref name="spec" url="https://ducklake.select/docs/stable/specification/introduction.html" title="Specification: Introduction (DuckLake 1.1)" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+
+## How it works
+
+A DuckLake needs two components: a catalog database and data storage. The specification requires the catalog database to support transactions and primary key constraints as defined by SQL-92, and it requires the data to be stored as Parquet files, which can sit in object storage, block storage or file storage.<Ref name="spec" />
+
+The specification defines the schema of the metadata tables. Version 1.1 uses 29 tables, grouped into snapshots (`ducklake_snapshot`, `ducklake_snapshot_changes`), the logical schema (`ducklake_schema`, `ducklake_table`, `ducklake_view`, `ducklake_column`), data and delete files (`ducklake_data_file`, `ducklake_delete_file`), table, column and file statistics, partitioning and sort information, and auxiliary tables.<Ref name="tables" url="https://ducklake.select/docs/stable/specification/tables/overview.html" title="Specification: Tables (DuckLake 1.1)" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+
+A write happens in two steps. The engine first writes the new Parquet files to storage, then runs a single SQL transaction in the catalog database that records the new file, updates the table and column statistics, creates a snapshot and logs the change.<Ref name="manifesto" /> To read a table, the engine sends a query to the catalog database, which does the schema, partition and statistics pruning and returns the list of files to read.<Ref name="manifesto" />
+
+Because one database holds the metadata of every table, a DuckLake can contain any number of schemas and tables, and a transaction can span several tables.<Ref name="manifesto" /> DuckLake also supports snapshots, [time travel](</wiki/Time_travel_(SQL)>), schema evolution and partitioning.<Ref name="home" />
+
+### Data inlining
+
+With data inlining, small inserts, updates and deletes are stored in the catalog database instead of as new Parquet files, which reduces the [small files problem](/wiki/Small_files_problem). Since version 1.0, inlining is on by default with a threshold of 10 rows, and a `CHECKPOINT` flushes the inlined data to storage.<Ref name="v10" />
+
+## Catalog databases
+
+The `ducklake` extension supports DuckDB, SQLite and PostgreSQL as the catalog database. Its documentation suggests DuckDB for a single local client, SQLite for several local clients and PostgreSQL for a multi-user lakehouse with remote clients. A DuckDB catalog file can be attached by only one process at a time unless every process attaches it read-only; the Quack protocol lets a DuckDB catalog be served to several clients over the network.<Ref name="choose" url="https://ducklake.select/docs/stable/duckdb/usage/choosing_a_catalog_database.html" title="Choosing a Catalog Database" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+
+Creating a DuckLake in DuckDB with a PostgreSQL catalog:<Ref name="choose" />
+
+```sql
+INSTALL ducklake;
+INSTALL postgres;
+ATTACH 'ducklake:postgres:dbname=ducklake_catalog host=localhost' AS my_ducklake
+    (DATA_PATH 'data_files/');
+USE my_ducklake;
+```
+
+## Relation to Apache Iceberg and Delta Lake
+
+The DuckLake manifesto argues that Iceberg and Delta Lake were designed to work without a database, but that deployments added a catalog service backed by a database anyway to commit table versions atomically. DuckLake's design moves the rest of the metadata into that database as well.<Ref name="manifesto" /> The DuckLake 1.0 announcement compares it to "Delta Lake with Unity Catalog and Iceberg with Lakekeeper": a format for storing data on object storage and accessing it as a database.<Ref name="v10" />
+
+DuckLake keeps compatibility with Iceberg at the data level:
+
+- The DuckLake home page describes its Parquet files as compatible with Iceberg.<Ref name="home" />
+- Version 0.3 added copying data between DuckLake and Iceberg with a shallow copy, through the DuckDB `iceberg` extension.<Ref url="https://ducklake.select/2025/09/17/ducklake-03/" title="DuckLake 0.3 with Iceberg Interoperability and Geometry Support" author="Guillermo Sanchez and Gábor Szárnyas" publisher="DuckDB Foundation" date="2025-09-17" accessDate="2026-12-08" />
+- Version 1.0 added bucket partitioning with the murmur3 hash used by Iceberg, and experimental [deletion vectors](/wiki/Deletion_vector) stored as Puffin files, as in the Iceberg v3 specification.<Ref name="v10" />
+- Version 1.1 added `epoch_year`, `epoch_month`, `epoch_day` and `epoch_hour` partition transforms that produce the same partition values as Iceberg.<Ref name="v11" />
+
+Unlike Iceberg and Delta Lake, DuckLake writes no JSON or Avro metadata files; an engine reads a DuckLake table by querying its catalog database.<Ref name="manifesto" />
+
+## Implementations
+
+Besides the DuckDB extension, the DuckLake 1.0 announcement lists clients for Apache DataFusion, [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino) and pandas DataFrames, and a hosted DuckLake service from [MotherDuck](/wiki/MotherDuck).<Ref name="v10" /> The DataFusion implementation was written at Hotdata and donated to the Apache DataFusion Contrib organization.<Ref url="https://ducklake.select/2026/07/29/bringing-ducklake-to-datafusion/" title="Bringing DuckLake to DataFusion" author="Divya Ranganathan and Eddie Tejeda" publisher="DuckDB Foundation" date="2026-07-29" accessDate="2026-12-08" />
+
+## License
+
+The DuckLake specification and the `ducklake` DuckDB extension are released under the MIT License.<Ref name="home" />
+
+## See also
+
+- [DuckDB](/wiki/DuckDB)
+- [Open table format](/wiki/Open_table_format)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Data catalog](/wiki/Data_catalog)
+- [MotherDuck](/wiki/MotherDuck)
+
+## References
+
+<References />
