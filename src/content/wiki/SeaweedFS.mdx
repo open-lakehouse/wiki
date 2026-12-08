@@ -1,0 +1,74 @@
+---
+title: SeaweedFS
+description: SeaweedFS is an open source distributed storage system, written in Go, built around a blob store modelled on Facebook's Haystack. A filer layer adds directories and an Amazon S3 compatible gateway, and recent versions add S3 table buckets with a built-in Iceberg REST catalog.
+categories: [Object storage]
+verified:
+  date: "2026-12-08"
+  against: README.md and LICENSE at the 4.57 tag of seaweedfs/seaweedfs, the GitHub releases page and repository metadata, and the Haystack (OSDI 2010) and f4 (OSDI 2014) papers
+infobox:
+  type: software
+  developer: Chris Lu and contributors
+  initial_release: 2014 (GitHub repository created in July 2014)
+  latest_release: "4.57"
+  latest_release_date: "2026-12-07"
+  written_in: Go (with an optional Rust volume server)
+  type_of: Distributed blob store, file system and S3-compatible object store
+  license: Apache License 2.0 (an Enterprise Edition is sold separately)
+  website: "[seaweedfs.com](https://seaweedfs.com)"
+  repo: "[github.com/seaweedfs/seaweedfs](https://github.com/seaweedfs/seaweedfs)"
+  related: "[Object storage](/wiki/Object_storage), [Ceph](/wiki/Ceph), [MinIO](/wiki/MinIO), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)"
+navbox: true
+---
+
+**SeaweedFS** is an open source distributed storage system, written in Go, that is built around a blob store designed to read any stored file with a single disk read. On top of the blob store, a filer layer adds directories and serves the same data over an Amazon S3 compatible API, a POSIX mount and other protocols.<Ref name="readme" url="https://github.com/seaweedfs/seaweedfs/blob/4.57/README.md" title="README.md (seaweedfs/seaweedfs, 4.57)" publisher="GitHub (seaweedfs/seaweedfs)" accessDate="2026-12-08" /> In a lakehouse, SeaweedFS is used as a self-hosted S3 endpoint, and recent releases also offer S3 table buckets for [Apache Iceberg](/wiki/Apache_Iceberg) tables with a built-in [Iceberg REST catalog](/wiki/Iceberg_REST_catalog).<Ref name="readme" />
+
+## History
+
+SeaweedFS is developed in the `seaweedfs/seaweedfs` repository on GitHub, created in July 2014; its Docker images and Maven client artifacts are published under the name of its author, Chris Lu (`chrislusf`).<Ref name="repo" url="https://github.com/seaweedfs/seaweedfs" title="seaweedfs/seaweedfs" publisher="GitHub" accessDate="2026-12-08" /><Ref name="readme" /> The README says the blob store started from Facebook's Haystack design, published at OSDI 2010, and that its erasure coding takes ideas from Facebook's f4 warm storage system, published at OSDI 2014.<Ref name="readme" /><Ref name="haystack" url="https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Beaver.pdf" title="Finding a needle in Haystack: Facebook's photo storage (OSDI '10)" author="Doug Beaver, Sanjeev Kumar, Harry C. Li, Jason Sobel, Peter Vajgel" publisher="USENIX" accessDate="2026-12-08" /><Ref url="https://www.usenix.org/system/files/conference/osdi14/osdi14-paper-muralidhar.pdf" title="f4: Facebook's Warm BLOB Storage System (OSDI '14)" publisher="USENIX" accessDate="2026-12-08" />
+
+The project releases often. The latest release on GitHub as of 8 December 2026 is 4.57, published on 7 December 2026.<Ref name="releases" url="https://github.com/seaweedfs/seaweedfs/releases" title="Releases: seaweedfs/seaweedfs" publisher="GitHub" accessDate="2026-12-08" />
+
+## Architecture
+
+A SeaweedFS cluster has three kinds of server:<Ref name="readme" />
+
+- **Masters**, one or a Raft group of three, track which volume lives on which volume server and assign file IDs. They track volumes, not files, and are not in the read path: clients cache the volume locations and talk to volume servers directly.
+- **Volume servers** pack blobs into large append-only volume files and keep a 16-byte index entry per blob in memory, so a read takes one seek. Large files are split into chunks of a few megabytes, each stored as its own blob. Replication and erasure coding work per volume.
+- **Filers** add directories and file names on top of the blob store. They are stateless and keep directory metadata in an external store that the operator chooses, such as LevelDB, RocksDB, PostgreSQL, MySQL, Redis, Cassandra, etcd or FoundationDB.
+
+The Haystack paper argued that a traditional file system spends too many disk operations on metadata lookups, and reduced per-object metadata until storage machines could do every metadata lookup in main memory, leaving disk operations for reading data.<Ref name="haystack" /> SeaweedFS applies the same idea with its packed volume files and in-memory index.<Ref name="readme" /> This makes SeaweedFS suited to very many small files, while the README itself describes [HDFS](/wiki/HDFS) as better suited to large files.<Ref name="readme" />
+
+The README lists rack- and data-center-aware replication, erasure coding applied to warm data in the background, tiering across disk types, and transparent tiering to cloud storage.<Ref name="readme" /> See [tiered storage](/wiki/Tiered_storage).
+
+## S3 API
+
+The S3 gateway runs on top of the filer and listens on port 8333 by default. It implements S3 bucket and object operations, together with S3 Tables, S3 Vectors, IAM and STS APIs, on one endpoint, and server-side encryption in the SSE-S3, SSE-KMS and SSE-C modes. The project keeps a list of supported operations on its wiki and runs an S3 compatibility suite and Spark integration tests in continuous integration.<Ref name="readme" />
+
+The same data is also reachable through a FUSE mount, WebDAV, SFTP, HTTP and an HDFS-compatible client, so a file written over S3 can be read as a file on a mount.<Ref name="readme" />
+
+## Use in an open lakehouse
+
+As with any S3-compatible server, engines such as [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino) and [DuckDB](/wiki/DuckDB) can read and write tables on SeaweedFS by pointing their S3 client at its endpoint. For quick local testing, `weed mini` starts a single process with a master, a volume server, a filer, the S3 gateway and the Iceberg REST catalog:<Ref name="readme" />
+
+```bash
+S3_TABLE_BUCKET=warehouse ./weed mini -dir=./data
+```
+
+SeaweedFS also implements S3 table buckets. A table bucket holds Apache Iceberg tables by default, or Lance tables, and the built-in Iceberg REST catalog serves the same namespaces and tables as the S3 Tables API. The README says catalog commits are atomic compare-and-swap operations, and that table maintenance (compaction, snapshot expiration, orphan file removal and manifest rewriting) can be configured per bucket or table.<Ref name="readme" /> These features make one SeaweedFS cluster both the storage and the [data catalog](/wiki/Data_catalog) for a small lakehouse, without a separate catalog service.
+
+## License
+
+SeaweedFS is licensed under the Apache License 2.0.<Ref url="https://github.com/seaweedfs/seaweedfs/blob/4.57/LICENSE" title="LICENSE (seaweedfs/seaweedfs, 4.57)" publisher="GitHub (seaweedfs/seaweedfs)" accessDate="2026-12-08" /> A separate SeaweedFS Enterprise Edition is offered at seaweedfs.com, and the install script can fetch Enterprise binaries with an `--enterprise` flag.<Ref name="readme" />
+
+## See also
+
+- [Object storage](/wiki/Object_storage)
+- [Ceph](/wiki/Ceph)
+- [MinIO](/wiki/MinIO)
+- [Apache Ozone](/wiki/Apache_Ozone)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />
