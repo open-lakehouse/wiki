@@ -1,8 +1,11 @@
 // Site-wide constants.
 import { contentFile } from "./titles.ts";
 
-/** The wiki is served at openlakehouse.io/wiki, behind the main site. */
-export const SITE_URL = "https://openlakehouse.io";
+/**
+ * The wiki's own domain, the origin of its canonical URLs. openlakehouse.io
+ * redirects /wiki/<path> here, path for path, so never redirect back.
+ */
+export const SITE_URL = "https://wiki.openlakehouse.io";
 export const SITE_NAME = "Open Lakehouse Wiki";
 export const SITE_DESCRIPTION =
   "The open lakehouse encyclopedia: open table formats, catalogs, engines and the people behind them, with every fact cited.";

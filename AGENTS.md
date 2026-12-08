@@ -26,7 +26,8 @@ Re-scan `.agents/` whenever the task changes.
 
 ## The project
 
-The Open Lakehouse Wiki, served at `openlakehouse.io/wiki`. It moved from
+The Open Lakehouse Wiki, served at `wiki.openlakehouse.io` (`openlakehouse.io/wiki/*`
+redirects there, path for path). It moved from
 MediaWiki to an MDX site, and its pages are MDX files:
 
 | Part | Where |
@@ -67,6 +68,9 @@ bun run build:glossary               # after adding or editing a concept article
   no trailing slash, so old links and search rankings carry over. Title rules
   are in `src/lib/titles.ts`.
 - **Everything is served under `/wiki/`**, including assets
-  (`/wiki/assets/`) and public files (`public/wiki/`): openlakehouse.io proxies
-  `/wiki/*` to this site and owns every other path.
+  (`/wiki/assets/`) and public files (`public/wiki/`); only `/robots.txt` and
+  `/sitemap.xml` are at the root. `openlakehouse.io/wiki/<path>` redirects to
+  `wiki.openlakehouse.io/wiki/<path>`, so keep page URLs in that form, and
+  never redirect from the wiki back to `openlakehouse.io/wiki`: it would loop.
+  `SITE_URL` in `src/lib/site.ts` is the origin of canonical URLs.
 - **Pin exact dependency versions,** and follow the lockfile rule.

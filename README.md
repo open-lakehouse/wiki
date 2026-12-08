@@ -1,10 +1,10 @@
 # 🌐 Open Lakehouse Wiki
 
 > **Moved to MDX.** The wiki's pages are MDX files in `src/content/`, built
-> into a site deployed as its own Vercel project behind
-> `openlakehouse.io/wiki`. The MediaWiki service described below serves the
-> old wiki until `openlakehouse.io/wiki` points at the new site; page changes
-> no longer reach it.
+> into a site deployed as its own Vercel project at
+> [wiki.openlakehouse.io](https://wiki.openlakehouse.io/wiki/Main_Page).
+> `openlakehouse.io/wiki/*` and `/w/*` redirect there. The MediaWiki service
+> described below is being retired; page changes no longer reach it.
 >
 > ```bash
 > bun install                 # postinstall strips proxy URLs from bun.lock

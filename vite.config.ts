@@ -40,7 +40,8 @@ const SPECIAL = [
 ].map((key) => wikiHref(key));
 
 export default defineConfig({
-  // openlakehouse.io proxies /wiki/* to this site, and has its own /assets/.
+  // Everything stays under /wiki/, as when openlakehouse.io proxied /wiki/*
+  // here: only robots.txt and sitemap.xml are at the root.
   build: { assetsDir: "wiki/assets" },
   plugins: [
     contentCollections(),
