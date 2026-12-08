@@ -1,0 +1,83 @@
+---
+title: Parquet nested data
+description: Apache Parquet stores nested data (structs, lists and maps) column by column, recording the structure of each value with two small integers, the repetition level and the definition level, following the record shredding algorithm of Google's Dremel paper.
+categories: [Concepts, Glossary terms, Apache Parquet]
+verified:
+  date: "2026-12-08"
+  against: README.md, LogicalTypes.md and parquet.thrift at apache-parquet-format-2.14.0, the Dremel paper (PVLDB 2010) record on research.google, and docs/sql-data-sources-parquet.md at Apache Spark v4.3.0; the example's levels were decoded from a file written by PyArrow 26.0.0
+infobox:
+  type: concept
+  also_known_as: Dremel encoding; record shredding; repetition and definition levels
+  field: Data storage formats
+  introduced: Dremel paper (2010); Parquet was designed around it from the start
+  key_parts: Repetition level, definition level, maximum levels from the schema, LIST and MAP annotations
+  implementations: "[Apache Parquet](/wiki/Apache_Parquet)"
+  related: "[Parquet page and page index](/wiki/Parquet_page_and_page_index), [Parquet encodings](/wiki/Parquet_encodings), [Logical type](/wiki/Logical_type)"
+navbox: true
+---
+
+[Apache Parquet](/wiki/Apache_Parquet) stores **nested data** (structs, lists and maps) column by column, recording the structure of each value with two small integers, the repetition level and the definition level, following the record shredding algorithm of Google's Dremel paper.<Ref name="readme" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/README.md" title="parquet-format README (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="dremel" url="https://research.google/pubs/dremel-interactive-analysis-of-web-scale-datasets-2/" title="Dremel: Interactive Analysis of Web-Scale Datasets" author="Sergey Melnik, Andrey Gubarev, Jing Jing Long, Geoffrey Romer, Shiva Shivakumar, Matt Tolton, Theo Vassilakis" publisher="Proceedings of the VLDB Endowment" date="2010" accessDate="2026-12-08" /> Each leaf field of the schema becomes its own column, and the levels let a reader rebuild the original records, including empty lists and nulls at any depth. Parquet's designers chose this over flattening nested names into separate columns.<Ref name="readme" />
+
+## Schema: required, optional, repeated
+
+A Parquet schema is a tree of groups and primitive fields. Every field has a repetition: `required` (exactly one value), `optional` (zero or one) or `repeated` (zero or more). Lists and maps are built from these, with the `LIST` and `MAP` [logical type](/wiki/Logical_type) annotations saying how to read them.<Ref name="lt" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/LogicalTypes.md" title="Parquet Logical Type Definitions (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A column's maximum levels follow from its path in the schema, and they fix how many bits each level needs.<Ref name="readme" />
+
+## Definition level
+
+The definition level of a value is the number of `optional` or `repeated` fields on its path that are actually present.<Ref name="readme" /> A value at the maximum definition level is a real, non-null leaf value; anything lower records how far down the path the data went before it stopped, which distinguishes a null list from an empty list from a null element. Nulls are therefore not stored among the values at all: for a non-nested optional column, 1,000 nulls are 1,000 zero definition levels, which run-length encoding stores in a few bytes.<Ref name="readme" />
+
+## Repetition level
+
+The repetition level of a value says at which repeated field on its path the value repeats: 0 means it starts a new record, and level k means it continues the list at the k-th repeated field.<Ref name="readme" /> A column with no repeated fields on its path has a maximum repetition level of 0, and its repetition levels are not written. A required, non-nested column needs no levels of either kind; its data page holds only the values.<Ref name="readme" />
+
+## Worked example
+
+A table with an optional list of optional strings, in the three-level `LIST` structure the specification requires:<Ref name="lt" />
+
+```text
+message schema {
+  optional int64 id;
+  optional group tags (LIST) {
+    repeated group list {
+      optional binary element (STRING);
+    }
+  }
+}
+```
+
+The column `tags.list.element` has a maximum definition level of 3 (the optional `tags`, the repeated `list`, and the optional `element`) and a maximum repetition level of 1 (one repeated field). Five records shred into six entries:
+
+| Record | `tags` | Repetition levels | Definition levels | Values |
+|---|---|---|---|---|
+| 1 | `["a", "b"]` | 0, 1 | 3, 3 | `a`, `b` |
+| 2 | `null` | 0 | 0 | none |
+| 3 | `[]` | 0 | 1 | none |
+| 4 | `[null]` | 0 | 2 | none |
+| 5 | `["c"]` | 0 | 3 | `c` |
+
+Record 2 stops at level 0 (no `tags`), record 3 at level 1 (a list with no entries), and record 4 at level 2 (an entry whose `element` is null). Only the three real strings are stored as values. A file written by PyArrow 26.0.0 for these records contains exactly these levels in its data page.
+
+## Lists and maps
+
+New writers must produce lists in three levels: an outer group annotated `LIST` whose repetition says whether the list can be null, a middle `repeated group list`, and an inner `element` field whose repetition says whether elements can be null.<Ref name="lt" /> Maps use the same pattern with a `MAP`-annotated group, a repeated `key_value` group, a required `key` that must come first, and an optional `value` that can be required, optional or omitted.<Ref name="lt" /> Older files used two-level lists and other shapes, and the specification gives backward-compatibility rules for reading them; a schema should use either annotated lists and maps or bare repeated fields, not both.<Ref name="lt" />
+
+## Pages and rows
+
+Because a record can span many level entries, page boundaries need care. In version 2 data pages, and in any column chunk with an `OffsetIndex`, every page must start at a row boundary, that is, at repetition level 0, so that a reader can skip pages without splitting a record.<Ref name="thrift" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/src/main/thrift/parquet.thrift" title="parquet.thrift (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The optional repetition and definition level histograms in the size statistics and the column index let readers estimate how many rows, nulls and list entries a page holds without decoding it.<Ref name="thrift" />
+
+## Reading nested columns
+
+Each leaf of a nested structure is its own column, so a reader that needs one field of a struct reads only that field's column chunks, plus the levels stored with them. In [Apache Spark](/wiki/Apache_Spark) 4.3.0 the vectorized Parquet reader also decodes nested columns (`spark.sql.parquet.enableNestedColumnVectorizedReader`, default true, added in 3.3.0).<Ref url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-data-sources-parquet.md" title="Parquet Files (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Parquet page and page index](/wiki/Parquet_page_and_page_index)
+- [Parquet encodings](/wiki/Parquet_encodings)
+- [Logical type](/wiki/Logical_type)
+- [Variant type](/wiki/Variant_type)
+- [Column pruning](/wiki/Column_pruning)
+
+## References
+
+<References />
