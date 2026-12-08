@@ -1,0 +1,95 @@
+---
+title: Field ID
+description: A field ID is a stable integer that identifies a column, or a nested field, independently of its name and position. Apache Iceberg tracks every column by field ID, Parquet can store field IDs in its schema, and Delta Lake uses them in column mapping.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Schemas, Schema Evolution, Column Projection, Reserved Field IDs, Partitioning, Appendix A), the Iceberg evolution docs at apache-iceberg-1.12.0, parquet.thrift at tag apache-parquet-format-2.14.0, Delta Lake PROTOCOL.md at v4.4.1 (Column Mapping) and the Delta Lake column mapping documentation, and SQLConf.scala at Apache Spark v4.3.0
+infobox:
+  type: concept
+  also_known_as: Column ID; field-id; field_id
+  field: Table formats; file formats
+  key_parts: Integer ID per column and nested field, stored in table metadata and in data file schemas
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg), [Apache Parquet](/wiki/Apache_Parquet) (SchemaElement.field_id), [Delta Lake](/wiki/Delta_Lake) (column mapping), [Apache Spark](/wiki/Apache_Spark) Parquet reader"
+  related: "[Iceberg schema evolution](/wiki/Iceberg_schema_evolution), [Delta column mapping](/wiki/Delta_column_mapping), [Apache Parquet](/wiki/Apache_Parquet), [Logical type](/wiki/Logical_type)"
+navbox: true
+---
+
+A **field ID** is a stable integer that identifies a column, or a field nested inside a struct, map or list, independently of the column's name and position. A table format that stores field IDs in its metadata and in every data file can match file columns to table columns by ID, so columns can be renamed, dropped, re-added and reordered without rewriting data and without the risk of reading the wrong column's values.<Ref name="evolution" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/evolution.md" title="Evolution (docs/docs/evolution.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Apache Iceberg](/wiki/Apache_Iceberg) tracks every column by field ID, [Apache Parquet](/wiki/Apache_Parquet) has a place for field IDs in its file schema, and [Delta Lake](/wiki/Delta_Lake) uses them in one of its column mapping modes.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="thrift" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/src/main/thrift/parquet.thrift" title="parquet.thrift (apache-parquet-format-2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="deltaproto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+## The problem field IDs solve
+
+A table's schema changes over time, but its data files are immutable. A reader must work out which column in an old file holds the data for each column in the current schema. There are three ways to do it, and the Iceberg docs explain why two of them fail:<Ref name="evolution" />
+
+| Matching by | Rename | Drop | Drop, then add a column with the same name |
+|---|---|---|---|
+| **Position** | Safe | Breaks: every later column shifts | Breaks |
+| **Name** | Breaks: old files have the old name | Safe | Breaks: the old values come back ("un-delete") |
+| **Field ID** | Safe: the ID does not change | Safe | Safe: the new column has a new ID |
+
+<Ref name="evolution" />
+
+## Field IDs in Apache Iceberg
+
+In Iceberg, every field of a struct, every list element, and every map key and value has an integer ID that is unique in the table schema. The table metadata records the highest ID assigned so far as `last-column-id`, so that new columns always get unused IDs.<Ref name="spec" /> Renaming a field changes its name but never its ID, and adding a field always assigns a new ID.<Ref name="spec" />
+
+Data files carry the IDs too. The spec requires each file format to store them: Parquet as the field ID in the file schema, Avro as `field-id` (with `element-id`, `key-id` and `value-id` for lists and maps), and ORC as the `iceberg.id` type attribute.<Ref name="spec" /> Readers select file columns by ID. A file column whose ID is not in the read schema is ignored, and a read column whose ID is not in the file is filled from an identity partition value, the name mapping, or the column's default, in that order, or else returned as null.<Ref name="spec" />
+
+Field IDs appear elsewhere in Iceberg metadata. [Manifests](/wiki/Iceberg_manifest_file) key column statistics by field ID, equality delete files list their key columns as `equality_ids`, and partition fields have their own partition field IDs, which serve as the field IDs of the partition tuple in manifests.<Ref name="spec" /> IDs above 2147483447 (`Integer.MAX_VALUE - 200`) are reserved for metadata columns such as `_file`, `_pos`, `_row_id` and `_last_updated_sequence_number`.<Ref name="spec" />
+
+**Files without IDs.** Files that were written by other tools, for example when a Hive table is migrated in place, may not carry field IDs. The table property `schema.name-mapping.default` then gives a JSON mapping from column names, including several names for one field, to field IDs, used as a fallback when a file has no IDs.<Ref name="spec" />
+
+## Field IDs in Parquet
+
+Parquet's file schema is a list of `SchemaElement` structs, and `SchemaElement` has an optional `field_id` (an `i32`). The Thrift definition describes it as saving the original field ID when the original schema supports field IDs.<Ref name="thrift" /> Parquet itself does not assign or interpret the IDs; it stores them for table formats and engines that do.
+
+[Apache Spark](/wiki/Apache_Spark) can use them in its own Parquet reader and writer. Since Spark 3.3.0, `spark.sql.parquet.fieldId.write.enabled` (default `true`) writes field IDs from Spark schema metadata into Parquet files, and `spark.sql.parquet.fieldId.read.enabled` (default `false`) makes the reader look up Parquet columns by ID instead of by name.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Column mapping in Delta Lake
+
+Without column mapping, Delta Lake readers match Parquet columns by the columns' display names. Column mapping, a table feature controlled by the table property `delta.columnMapping.mode`, gives every column, nested or leaf, a *physical name* and a unique 32-bit integer ID, stored in the column metadata as `delta.columnMapping.physicalName` and `delta.columnMapping.id`.<Ref name="deltaproto" /> Writers write Parquet files using the physical names, write the column ID into the Parquet `field_id`, and track the highest ID as `delta.columnMapping.maxColumnId`.<Ref name="deltaproto" />
+
+The mode decides how readers match columns:<Ref name="deltaproto" />
+
+| Mode | Readers match Parquet columns by | Notes |
+|---|---|---|
+| `none` (or not set) | Display name | No renames or drops without rewriting |
+| `name` | Physical name | Column IDs are not used for resolution |
+| `id` | Parquet `field_id` | A file without field IDs must be refused or read as nulls |
+
+The Delta Lake documentation says column mapping is available from Delta Lake 1.2.0, describes it as experimental with known limitations, and says it enables `RENAME COLUMN` and `DROP COLUMNS` without rewriting the Parquet files. Enabling it upgrades the table protocol (reader version 2, writer version 5, or the `columnMapping` table feature), and it cannot be turned off afterwards.<Ref name="deltadoc" url="https://docs.delta.io/delta-column-mapping/" title="Delta column mapping" publisher="Delta Lake" accessDate="2026-12-08" /><Ref name="deltaproto" />
+
+```sql
+-- Delta Lake: enable column mapping by name, then rename a column
+ALTER TABLE events SET TBLPROPERTIES (
+  'delta.minReaderVersion' = '2',
+  'delta.minWriterVersion' = '5',
+  'delta.columnMapping.mode' = 'name');
+ALTER TABLE events RENAME COLUMN ts TO event_time;
+```
+
+<Ref name="deltadoc" />
+
+## Comparison
+
+| | Apache Iceberg | Delta Lake, column mapping `id` | Delta Lake, column mapping `name` | Delta Lake, no column mapping |
+|---|---|---|---|---|
+| **IDs in table metadata** | Always | Yes | Yes (assigned but not used to read) | No |
+| **IDs in Parquet files** | Required | Required | Written by writers | No |
+| **Reader matches columns by** | Field ID, falling back to a name mapping | Field ID | Physical name | Display name |
+| **Rename and drop without rewrite** | Yes | Yes | Yes | No |
+| **Can be turned off** | Not applicable | No | No | Not applicable |
+
+<Ref name="spec" /><Ref name="deltaproto" /><Ref name="deltadoc" />
+
+## See also
+
+- [Iceberg schema evolution](/wiki/Iceberg_schema_evolution)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Logical type](/wiki/Logical_type)
+- [Open table format](/wiki/Open_table_format)
+
+## References
+
+<References />
