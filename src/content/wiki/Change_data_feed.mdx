@@ -1,0 +1,100 @@
+---
+title: Change data feed
+description: A change data feed is a table format feature that returns the row-level inserts, updates and deletes committed to a table between two versions, so that downstream jobs can process only what changed.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Delta Lake change data feed docs and the Delta Lake 2.0.0 release notes, the Apache Iceberg 1.12.0 Spark procedures page and release notes, the Apache Hudi 1.2.1 table types, SQL queries and configuration pages and the Hudi 0.13.0 release notes, and the Spark 4.2.0 release notes and Changelog.java and SqlBaseParser.g4 at tag v4.3.0, and CreateChangelogViewProcedure.java at Iceberg 1.12.0
+infobox:
+  type: concept
+  also_known_as: CDF, changelog view, CDC query, incremental CDC query
+  field: "[Open table format](/wiki/Open_table_format)s"
+  key_parts: Change type column, commit version or snapshot, before and after images, version range
+  implementations: "[Delta Lake](/wiki/Delta_Lake) (change data feed), [Apache Iceberg](/wiki/Apache_Iceberg) (changelog view), [Apache Hudi](/wiki/Apache_Hudi) (CDC queries)"
+  related: "[Change data capture](/wiki/Change_data_capture), [Incremental processing](/wiki/Incremental_processing), [Streaming lakehouse](/wiki/Streaming_lakehouse)"
+navbox: true
+---
+
+A **change data feed** is a table format feature that returns the row-level inserts, updates and deletes committed to a table between two versions, so that downstream jobs can process only what changed. It is [change data capture](/wiki/Change_data_capture) with the lakehouse table as the source. The name comes from [Delta Lake](/wiki/Delta_Lake); [Apache Iceberg](/wiki/Apache_Iceberg) offers the same idea as a **changelog view** and [Apache Hudi](/wiki/Apache_Hudi) as **CDC queries**. The three differ in whether the feed must be enabled ahead of time, what they store, and how updates appear.
+
+## Why a feed is needed
+
+A table's snapshots say which files were added and removed in each commit, but not which rows changed. A plain streaming read of a table can follow appends, but updates and deletes rewrite files, so a reader that wants row-level changes needs extra information. The Delta Lake documentation lists the uses: processing only changed rows in silver and gold tables, sending changes to downstream systems, and keeping an audit trail of updates and deletes.<Ref name="deltacdf" url="https://docs.delta.io/delta-change-data-feed/" title="Change data feed" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## Delta Lake change data feed
+
+Delta Lake added the change data feed in Delta Lake 2.0.0, released in July 2022.<Ref name="delta200" url="https://github.com/delta-io/delta/releases/tag/v2.0.0" title="Delta Lake 2.0.0" publisher="delta-io on GitHub" date="2022-07-20" accessDate="2026-12-08" /> It is off by default and is turned on per table with the property `delta.enableChangeDataFeed = true`. Only changes made after it is enabled are recorded.<Ref name="deltacdf" />
+
+For `UPDATE`, `DELETE` and `MERGE`, Delta writes change records to a `_change_data` folder in the table directory. Insert-only commits and full partition deletes write no extra files, because the changes can be computed from the transaction log. The change files follow the table's retention policy, so `VACUUM` removes them along with old table versions.<Ref name="deltacdf" />
+
+Changes are read in batch with `table_changes(...)` in SQL or the `readChangeFeed` option, and in streaming with the same option on `readStream`; streaming reads also accept rate limits such as `maxFilesPerTrigger`. Each row has three extra columns: `_change_type` (`insert`, `update_preimage`, `update_postimage` or `delete`), `_commit_version` and `_commit_timestamp`.<Ref name="deltacdf" />
+
+## Iceberg changelog view
+
+Iceberg does not store a separate change log. Its Spark procedure `create_changelog_view`, added in Iceberg 1.2.0 (March 2023), creates a view of the changes between two snapshots or timestamps, computed from the table's snapshots.<Ref name="iceproc" url="https://iceberg.apache.org/docs/latest/spark-procedures/" title="Spark Procedures (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="icerel" url="https://iceberg.apache.org/releases/" title="Releases (Apache Iceberg)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The start snapshot or timestamp is exclusive and the end is inclusive.<Ref name="iceproc" />
+
+The view's metadata columns are `_change_type` (`INSERT`, `DELETE`, `UPDATE_BEFORE` or `UPDATE_AFTER`), `_change_ordinal` and `_commit_snapshot_id`. Without identifier columns, an update appears as a delete and an insert; with `identifier_columns` (or the table's identifier fields), the procedure pairs them into before and after images. `net_changes => true` collapses changes across snapshots to the net effect, so a row inserted and then deleted disappears.<Ref name="iceproc" />
+
+Copy-on-write operations rewrite whole files, so unchanged rows in a rewritten file look like a delete and an insert. The procedure calls these **carry-over rows** and removes them by default.<Ref name="iceproc" />
+
+## Hudi incremental and CDC queries
+
+Hudi has two kinds of incremental query. A **latest-state** incremental query returns the records written since an instant on the table's timeline, with their latest values. A **CDC** query returns each insert, update and delete in a time range with before and after images.<Ref name="hudityp" url="https://hudi.apache.org/docs/table_types" title="Table and Query Types (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Both are available through the `hudi_table_changes` table-valued function, with `'latest_state'` or `'cdc'` as the second argument.<Ref name="hudisql" url="https://hudi.apache.org/docs/sql_queries" title="SQL Queries (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+CDC queries need `hoodie.table.cdc.enabled` (default `false`) at write time, and `hoodie.table.cdc.supplemental.logging.mode` chooses how much is logged: `OP_KEY_ONLY`, `DATA_BEFORE` or the default `DATA_BEFORE_AFTER`. Less logging saves storage but means more work at query time.<Ref name="hudiconf" url="https://hudi.apache.org/docs/configurations" title="All Configurations (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The feature was added in Hudi 0.13.0, whose release notes marked it experimental; before it, incremental queries did not return hard deletes.<Ref name="hudi013" url="https://hudi.apache.org/releases/release-0.13.0" title="Release 0.13.0 (Apache Hudi)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Since Hudi 1.0, incremental and CDC queries choose commits by completion time instead of requested instant time.<Ref name="hudisql" />
+
+The Hudi documentation notes the trade-off between the two: if a million records receive ten million changes, a latest-state query returns a million rows, while a CDC query processes all ten million.<Ref name="hudisql" />
+
+## Comparison
+
+|  | Delta Lake change data feed | Iceberg changelog view | Hudi CDC query |
+|---|---|---|---|
+| **Enable first?** | Yes, `delta.enableChangeDataFeed`<Ref name="deltacdf" /> | No; computed from snapshots<Ref name="iceproc" /> | Yes, `hoodie.table.cdc.enabled`<Ref name="hudiconf" /> |
+| **Extra storage** | `_change_data` files for updates, deletes and merges<Ref name="deltacdf" /> | None | Supplemental logs, by logging mode<Ref name="hudiconf" /> |
+| **How to read** | `table_changes()`, `readChangeFeed` (batch and streaming)<Ref name="deltacdf" /> | `create_changelog_view` procedure, then query the view<Ref name="iceproc" /> | `hudi_table_changes(..., 'cdc', ...)` or incremental query options<Ref name="hudisql" /> |
+| **Update rows** | `update_preimage` and `update_postimage`<Ref name="deltacdf" /> | `UPDATE_BEFORE` and `UPDATE_AFTER` with identifier columns; otherwise delete and insert<Ref name="iceproc" /> | Before and after images<Ref name="hudityp" /> |
+| **Version column** | `_commit_version`<Ref name="deltacdf" /> | `_commit_snapshot_id`<Ref name="iceproc" /> | Commit time on the timeline<Ref name="hudityp" /> |
+| **Net changes** | Not documented | `net_changes => true`<Ref name="iceproc" /> | Latest-state incremental query<Ref name="hudisql" /> |
+
+## A common SQL syntax in Spark
+
+Spark 4.2.0 added a connector-neutral CDC API: a `CHANGES` clause in SQL, plus DataFrame, PySpark and Spark Connect APIs, for reading row-level changes in batch and streaming.<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A connector exposes changes by implementing the Data Source V2 `Changelog` interface, whose rows must include `_change_type` (`insert`, `delete`, `update_preimage` or `update_postimage`), `_commit_version` and `_commit_timestamp`. Spark itself then removes carry-over rows, detects updates and computes net changes.<Ref name="changelog" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/Changelog.java" title="Changelog.java (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+On a table whose connector implements the interface, a batch read of a version range looks like this, following the grammar at the v4.3.0 tag:<Ref name="grammar" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```sql
+SELECT * FROM lake.db.orders CHANGES FROM VERSION 10 TO VERSION 12;
+```
+
+## Examples
+
+The same question, "what changed in `orders` after version 10", in each format with Spark SQL:
+
+```sql
+-- Delta Lake: versions 11 through the latest (bounds are inclusive)
+SELECT * FROM table_changes('orders', 11);
+
+-- Iceberg: snapshot 10 exclusive to the current snapshot, with update images
+CALL lake.system.create_changelog_view(
+  table => 'db.orders',
+  options => map('start-snapshot-id', '10'),
+  identifier_columns => array('order_id'));
+SELECT * FROM orders_changes;
+
+-- Hudi: CDC records committed after the given instant
+SELECT * FROM hudi_table_changes('orders', 'cdc', '20261201000000');
+```
+
+In Iceberg the snapshot ID is a long number rather than a small version, and the procedure creates a temporary view whose name defaults to the table name with `_changes` appended.<Ref name="iceproc" /><Ref name="icesrc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/procedures/CreateChangelogViewProcedure.java" title="CreateChangelogViewProcedure.java (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Change data capture](/wiki/Change_data_capture)
+- [Incremental processing](/wiki/Incremental_processing)
+- [Streaming lakehouse](/wiki/Streaming_lakehouse)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+
+## References
+
+<References />
