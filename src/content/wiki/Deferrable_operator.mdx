@@ -1,0 +1,101 @@
+---
+title: Deferrable operator
+description: In Apache Airflow, a deferrable operator is an operator that suspends itself with a trigger, freeing its worker slot while it waits, and that Airflow resumes once the trigger fires an event.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Airflow 3.4.0 tag of apache/airflow (airflow-core/docs/authoring-and-scheduling/deferring.rst, airflow-core/docs/core-concepts/sensors.rst, task-sdk/src/airflow/sdk/bases/operator.py, task-sdk/src/airflow/sdk/bases/sensor.py, airflow-core/src/airflow/triggers/base.py, providers/standard sensors/time.py and triggers/temporal.py, the config template, RELEASE_NOTES.rst), the Airflow 3.4.0 and 2.2.0 documentation, and AIP-40 on cwiki.apache.org
+infobox:
+  type: concept
+  field: Workflow orchestration
+  introduced: Apache Airflow 2.2.0 (AIP-40)
+  key_parts: Trigger, triggerer process, self.defer(), method_name for resumption, deferrable flag
+  implementations: "[Apache Airflow](/wiki/Apache_Airflow)"
+  related: "[Airflow operator](/wiki/Airflow_operator), [Airflow executor](/wiki/Airflow_executor), [DAG (orchestration)](</wiki/DAG_(orchestration)>)"
+navbox: true
+---
+
+In [Apache Airflow](/wiki/Apache_Airflow), a **deferrable operator** is an operator that suspends itself with a trigger, freeing its worker slot while it waits, and that Airflow resumes once the trigger fires an event.<Ref name="deferring" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/authoring-and-scheduling/deferring.html" title="Deferrable Operators & Triggers (Airflow 3.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A deferred task holds no worker slot, so the same workers can run other tasks while the wait lasts.
+
+## Why deferral exists
+
+A standard operator or sensor occupies a worker slot for its whole run, even when it is idle. The Airflow documentation gives the example of 100 worker slots with 100 Dags waiting on idle sensors: no other task can run, although the cluster is effectively idle.<Ref name="deferring" /> The documentation describes `reschedule` mode for sensors as a partial remedy: it releases the slot between checks, but it runs at fixed intervals and can resume only on time, not on other criteria.<Ref name="sensors" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/sensors.html" title="Sensors (Airflow 3.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="deferring" />
+
+## How deferral works
+
+Deferral is a handoff between the worker and the triggerer, a separate Airflow process that runs triggers in an asyncio event loop:<Ref name="deferring" /><Ref name="arch" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/overview.html" title="Architecture Overview (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+1. The task instance calls `self.defer(trigger=..., method_name=...)`. The call raises `TaskDeferred`, and the operator stops running on its worker.
+2. Airflow stores the trigger in the metadata database, and a triggerer process picks it up.
+3. The trigger's `run` method waits for its condition and yields a `TriggerEvent` when it is met.
+4. The scheduler queues the task again, and a worker calls the method named in `method_name` with the `context` and the `event` payload.
+
+Nothing persists in the operator between these steps except what is passed through `method_name` and `kwargs`. When the task resumes, it is a new instance of the operator, so attributes set on `self` before deferral are lost.<Ref name="deferring" /> `self.defer()` is defined on `BaseOperator` in the Task SDK.<Ref name="operator-src" url="https://raw.githubusercontent.com/apache/airflow/3.4.0/task-sdk/src/airflow/sdk/bases/operator.py" title="task-sdk/src/airflow/sdk/bases/operator.py (Airflow 3.4.0 tag)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Its `timeout` argument fails the task instance if the deferral runs longer than the given time.<Ref name="deferring" />
+
+## Triggers
+
+A **trigger** is a small class that inherits from `BaseTrigger` and runs in the triggerer, not on a worker. It has three methods: `__init__` receives the arguments from the operator, `serialize` returns the import path and arguments needed to rebuild it, and `run` is an `async` generator that yields one or more `TriggerEvent` objects.<Ref name="deferring" /> The triggerer runs many triggers at once; the `[triggerer] capacity` option sets how many a single triggerer runs, with a default of 1000.<Ref name="config" url="https://raw.githubusercontent.com/apache/airflow/3.4.0/airflow-core/src/airflow/config_templates/config.yml" title="config.yml (Airflow 3.4.0 tag)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The documentation sets several design constraints for triggers. The `run` method must be asynchronous and must `await` every blocking call, because a blocking call stalls every trigger in the same triggerer. A trigger can run more than once, for example after a network partition, so it should avoid side effects such as inserting database rows. A trigger must not come from a Dag bundle; it must be importable from elsewhere on `sys.path`.<Ref name="deferring" />
+
+## Deferrable sensors and operators
+
+Airflow ships deferrable variants of several sensors in the `apache-airflow-providers-standard` package. The `TimeSensor` in `airflow.providers.standard.sensors.time` takes a `deferrable` argument; when it is true, the sensor defers to a `DateTimeTrigger` instead of polling.<Ref name="timesensor" url="https://raw.githubusercontent.com/apache/airflow/3.4.0/providers/standard/src/airflow/providers/standard/sensors/time.py" title="providers/standard/src/airflow/providers/standard/sensors/time.py (Airflow 3.4.0 tag)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The older `TimeSensorAsync` class is deprecated in favor of `TimeSensor` with `deferrable=True`.<Ref name="timesensor" />
+
+The default of the `deferrable` argument comes from the `[operators] default_deferrable` option, which was added in Airflow 2.7.0 and defaults to `false`.<Ref name="config" /><Ref name="release" url="https://raw.githubusercontent.com/apache/airflow/3.4.0/RELEASE_NOTES.rst" title="RELEASE_NOTES.rst (Airflow 3.4.0 tag)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Operators that accept the flag typically read this default in their `__init__`, so the setting changes the default for every such operator at once. An explicit argument still overrides it.
+
+## Reschedule mode compared with deferral
+
+| | `poke` (default) | `reschedule` | Deferrable |
+|---|---|---|---|
+| Worker slot while waiting | Held for the whole run | Released between checks; held during each check | Released; the task is not running |
+| What resumes the task | The next check in the same run | A new check at each `poke_interval` | An event yielded by the trigger |
+| Criteria | Any check the sensor makes | Time-based checks; the documentation says it does not resume on other criteria | Any condition a trigger can wait for |
+
+The `poke` and `reschedule` modes are set by the `mode` argument of a sensor.<Ref name="sensors" /> The documentation's rule of thumb is that a check every second fits `poke` and a check every minute fits `reschedule`.<Ref name="sensors" /> Deferral is the option for waits that need more than a fixed interval.<Ref name="deferring" />
+
+## Example
+
+The following sensor defers for one hour with a trigger from the standard provider. It is adapted from the Airflow 3.4.0 documentation.<Ref name="deferring" />
+
+```python
+from datetime import timedelta
+from typing import Any
+
+from airflow.providers.standard.triggers.temporal import TimeDeltaTrigger
+from airflow.sdk import BaseSensorOperator, Context
+
+
+class WaitOneHourSensor(BaseSensorOperator):
+    def execute(self, context: Context) -> None:
+        self.defer(
+            trigger=TimeDeltaTrigger(timedelta(hours=1)),
+            method_name="execute_complete",
+        )
+
+    def execute_complete(self, context: Context, event: dict[str, Any] | None = None) -> None:
+        # The trigger fired, so the sensor is complete.
+        return None
+```
+
+## Limits
+
+- Deferral is available only to class-based operators and sensors. The documentation states that a custom `PythonOperator` function or a function decorated with `@task` cannot defer.<Ref name="deferring" />
+- `execution_timeout` counts the total runtime of the task across deferrals, not each resumed run, so a deferred task can fail on that timeout while it waits.<Ref name="deferring" />
+- Trigger arguments must be serializable. Airflow encrypts the keyword arguments before storing them in the database, since Airflow 2.9.0.<Ref name="deferring" />
+- A deployment that uses deferrable operators needs at least one running `triggerer` process as well as the scheduler.<Ref name="deferring" />
+
+## History
+
+Deferrable operators were proposed in AIP-40, titled "Deferrable ("Async") Operators". Its motivation was that Smart Sensors reduced the cost of many idle sensors but were limited and hard to extend, and the proposal added the trigger concept and the ability for any task to defer itself.<Ref name="aip40" url="https://cwiki.apache.org/confluence/display/AIRFLOW/AIP-40%3A+Deferrable+%28%22Async%22%29+Operators" title='AIP-40: Deferrable ("Async") Operators' publisher="Apache Software Foundation" accessDate="2026-12-08" /> The AIP page records its status as completed and lists the release as 2.2.0. The Airflow 2.2.0 documentation already describes deferrable operators and triggers.<Ref name="doc220" url="https://airflow.apache.org/docs/apache-airflow/2.2.0/concepts/deferring.html" title="Deferrable Operators & Triggers (Airflow 2.2.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Later releases added `start_from_trigger`, which lets a task start directly in the triggerer, in Airflow 2.10.0.<Ref name="deferring" />
+
+## See also
+
+- [Airflow operator](/wiki/Airflow_operator)
+- [Apache Airflow](/wiki/Apache_Airflow)
+- [Airflow executor](/wiki/Airflow_executor)
+- [DAG (orchestration)](</wiki/DAG_(orchestration)>)
+
+## References
+
+<References />
