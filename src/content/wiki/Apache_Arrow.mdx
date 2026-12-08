@@ -1,0 +1,104 @@
+---
+title: Apache Arrow
+description: "Apache Arrow is an open source specification for a language-independent, columnar in-memory data format, with libraries in many programming languages and protocols for moving Arrow data between processes and systems."
+categories: [Query engines]
+verified:
+  date: "2026-12-08"
+  against: the Apache Arrow 26.0.1 documentation (Columnar format 1.5, IPC, C Data and C Stream interfaces, Flight, Flight SQL, format versioning and implementation status), the 26.0.1, 1.0.0 and 0.1.0 release pages, the Apache Software Foundation board minutes for Arrow (2016-01-20), the apache/arrow tag apache-arrow-26.0.1 and the GitHub releases of apache/arrow and the sibling implementation repositories
+infobox:
+  type: software
+  developer: Apache Software Foundation
+  initial_release: "0.1.0 (10 October 2016)"
+  latest_release: 26.0.1
+  latest_release_date: "2026-11-03"
+  written_in: C++ (core library), with implementations in other languages
+  type_of: In-memory columnar data format and libraries
+  license: Apache License 2.0
+  website: "[arrow.apache.org](https://arrow.apache.org)"
+  repo: "[github.com/apache/arrow](https://github.com/apache/arrow)"
+  related: "[Apache Parquet](/wiki/Apache_Parquet), [Arrow Flight](/wiki/Arrow_Flight), [Arrow Flight SQL](/wiki/Arrow_Flight_SQL), [ADBC](/wiki/ADBC), [Apache DataFusion](/wiki/Apache_DataFusion)"
+navbox: true
+---
+
+**Apache Arrow** is an open source specification for a language-independent, columnar in-memory data format, together with libraries in many programming languages that implement it and protocols for moving Arrow data between processes and systems.<Ref name="columnar" url="https://arrow.apache.org/docs/format/Columnar.html" title="Arrow Columnar Format (Apache Arrow v26.0.1 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Its purpose is to let engines, libraries and databases share tabular data in memory without conversion. The layout is relocatable without pointer swizzling, which allows zero-copy access in shared memory.<Ref name="columnar" /> In an [open lakehouse](/wiki/Open_lakehouse), Arrow is the in-memory form for data that is read from files such as [Apache Parquet](/wiki/Apache_Parquet) or moved between engines and clients.
+
+## History
+
+The Apache Software Foundation board approved a resolution to establish the Apache Arrow Project on 20 January 2016.<Ref name="board" url="https://whimsy.apache.org/board/minutes/Arrow.html" title="Apache Arrow project reports and board decisions (whimsy.apache.org)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The first release, 0.1.0, was published on 10 October 2016.<Ref name="r010" url="https://arrow.apache.org/release/0.1.0.html" title="Apache Arrow 0.1.0 Release" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Version 1.0.0 was released on 24 July 2020.<Ref name="r100" url="https://arrow.apache.org/release/1.0.0.html" title="Apache Arrow 1.0.0 Release" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="versioning" url="https://arrow.apache.org/docs/format/Versioning.html" title="Format Versioning and Stability (Apache Arrow v26.0.1 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The latest release is Apache Arrow 26.0.1, a patch release published on 3 November 2026.<Ref name="r2601" url="https://arrow.apache.org/release/26.0.1.html" title="Apache Arrow 26.0.1 Release" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Columnar format
+
+The columnar format describes how the values of an array are laid out in memory. Each array is a set of contiguous buffers whose layout depends on its data type. The format is designed for sequential scans, constant-time random access, and vectorized processing.<Ref name="columnar" />
+
+Nullness is recorded in a validity bitmap, which has at least one bit for each array slot. A set bit means the value is not null. The bitmap uses least-significant-bit numbering, so the bit for slot `j` is read as:<Ref name="columnar" />
+
+```text
+is_valid[j] -> bitmap[j / 8] & (1 << (j % 8))
+```
+
+Most types also have a data buffer, and variable-size types such as strings add an offsets buffer. Nested types such as lists and structs hold child arrays. The format lists a separate layout for each type, including dictionary-encoded and run-end encoded arrays.<Ref name="columnar" />
+
+A **record batch** is an ordered collection of arrays, called fields, that all have the same length but may have different types. The field names and types of a record batch form its schema.<Ref name="columnar" />
+
+## Serialization formats
+
+Arrow defines two serialized forms of record batches, both built from the same encapsulated messages with Flatbuffers metadata.<Ref name="columnar" />
+
+- The **IPC streaming format** is a sequence of messages: a schema first, then dictionary and record batch messages, with an optional end-of-stream marker. Streams are not usually stored as files. The registered MIME type is `vnd.apache.arrow.stream`, and the recommended extension for stored streams is `.arrows`.<Ref name="columnar" />
+- The **IPC file format** adds the magic string `ARROW1` at the start and end, and a footer that repeats the schema and records the offset and size of every record batch. The footer allows random access to any batch. The registered MIME type is `vnd.apache.arrow.file`, and the recommended extension is `.arrow`.<Ref name="columnar" />
+
+Files in the IPC file format were sometimes called "Feather V2" or given the `.feather` extension. The name comes from Feather (V1), an early proof of concept in the Arrow project that supported only a small subset of Arrow types.<Ref name="columnar" />
+
+## C Data Interface
+
+The C Data Interface defines a small set of C structures for passing an Arrow array or schema between two runtimes in the same process without copying the data. Its stated goal is an ABI-stable interface that any project can copy into its source code without depending on a particular Arrow library.<Ref name="cdata" url="https://arrow.apache.org/docs/format/CDataInterface.html" title="The Arrow C data interface (Apache Arrow v26.0.1 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The C Stream Interface builds on it with a single struct, `ArrowArrayStream`, that exposes a sequence of record batches.<Ref name="cstream" url="https://arrow.apache.org/docs/format/CStreamInterface.html" title="The Arrow C stream interface (Apache Arrow v26.0.1 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Arrow Flight and Flight SQL
+
+Arrow defines two network protocols on top of gRPC. [Arrow Flight](/wiki/Arrow_Flight) is an RPC framework for streams of record batches, and [Arrow Flight SQL](/wiki/Arrow_Flight_SQL) is a protocol for SQL databases built on Flight. The implementation status page marks Flight SQL as experimental, and does not mark the Flight RPC layer that way.<Ref name="status" url="https://arrow.apache.org/docs/status.html" title="Implementation Status (Apache Arrow v26.0.1 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+[ADBC](/wiki/ADBC) is a separate Arrow project that defines a client API for databases returning Arrow data. Its Flight SQL driver is one of several ADBC drivers.
+
+## Implementations
+
+The main `apache/arrow` repository holds the C++ library and several language bindings, including Python, R, Ruby, C GLib and MATLAB. The status page lists feature support for the official libraries in C++, Java, Go, JavaScript, C#, Rust, Julia, Swift and nanoarrow.<Ref name="status" /> The main implementations live in separate repositories, each with its own release cycle. At the time of writing their latest GitHub releases are:
+
+- Java: `apache/arrow-java`, v20.0.0 (21 November 2026)<Ref name="arrowjava" url="https://github.com/apache/arrow-java/releases" title="apache/arrow-java releases" publisher="GitHub" accessDate="2026-12-08" />
+- Go: `apache/arrow-go`, v18.9.0 (16 November 2026)<Ref name="arrowgo" url="https://github.com/apache/arrow-go/releases" title="apache/arrow-go releases" publisher="GitHub" accessDate="2026-12-08" />
+- Rust: `apache/arrow-rs`, 60.2.0 (21 November 2026)<Ref name="arrowrs" url="https://github.com/apache/arrow-rs/releases" title="apache/arrow-rs releases" publisher="GitHub" accessDate="2026-12-08" />
+- JavaScript: `apache/arrow-js`, v21.2.0 (21 July 2026)<Ref name="arrowjs" url="https://github.com/apache/arrow-js/releases" title="apache/arrow-js releases" publisher="GitHub" accessDate="2026-12-08" />
+- C#: `apache/arrow-dotnet`, v23.0.0 (6 May 2026)<Ref name="arrowdotnet" url="https://github.com/apache/arrow-dotnet/releases" title="apache/arrow-dotnet releases" publisher="GitHub" accessDate="2026-12-08" />
+
+Libraries in the main repository are released under the Apache Arrow release number, such as 26.0.1. The separate repositories have their own version numbers, as the list above shows.
+
+## Versioning
+
+Arrow uses two version numbers. The **library version** is the release number of a library, such as 26.0.1. The **format version** describes the layout and serialization rules, and the Columnar format document is currently at version 1.5.<Ref name="versioning" /><Ref name="columnar" />
+
+From version 1.0.0 onward, the library releases follow semantic versioning with regard to API changes. A newer library can read data produced by an older one. An older library can read data from a newer format minor version unless it uses a feature that the older version does not know. A change in the format major version is an exceptional event that breaks these compatibility guarantees.<Ref name="versioning" />
+
+The format versions after 1.0.0 added features such as the 256-bit decimal type (1.1), the run-end encoded layout (1.3), and the binary view and list view layouts (1.4).<Ref name="versioning" />
+
+## Arrow and Apache Parquet
+
+Arrow and [Apache Parquet](/wiki/Apache_Parquet) are complementary. Arrow describes data in memory, where a reader can operate on it directly. Parquet defines a file format that begins with the magic number `PAR1` and is followed by column chunks.<Ref name="parquet" url="https://parquet.apache.org/docs/file-format/" title="Parquet File Format Documentation" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Arrow's main concern is the in-memory representation. Its IPC file format is also a file layout, but it serializes that in-memory representation directly, rather than the Parquet file structure.
+
+## Use in an open lakehouse
+
+Arrow appears wherever data moves between components without a shared file, such as results passing from an engine to a client. In [Apache Spark](/wiki/Apache_Spark), the [Arrow-optimized Python UDF](/wiki/Arrow-optimized_Python_UDF) moves batches between the JVM and Python workers as Arrow data instead of pickled objects.
+
+## See also
+
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Arrow Flight](/wiki/Arrow_Flight)
+- [Arrow Flight SQL](/wiki/Arrow_Flight_SQL)
+- [ADBC](/wiki/ADBC)
+- [Arrow-optimized Python UDF](</wiki/Arrow-optimized_Python_UDF>)
+
+## References
+
+<References />
