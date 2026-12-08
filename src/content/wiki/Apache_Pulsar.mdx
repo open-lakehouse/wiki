@@ -1,0 +1,99 @@
+---
+title: Apache Pulsar
+description: Apache Pulsar is an open source, multi-tenant messaging and streaming platform in which stateless brokers serve topics and Apache BookKeeper stores the messages, with built-in geo-replication, tiered storage to object stores, and both queue-style and stream-style subscriptions.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the pulsar.apache.org download page and release management table, the apache/pulsar GitHub releases (v5.0.1), the Pulsar 5.0.x docs (overview, architecture, messaging, tiered storage, multi-tenancy, geo-replication, schema, load balancing), the Apache Incubator status page for Pulsar and the projects.apache.org committee list; the Apache Kafka 4.4 docs (introduction, design, tiered storage, multi-tenancy, geo-replication, broker configs, basic operations, upgrade notes)
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation); originally Yahoo"
+  initial_release: Entered the Apache Incubator on 2017-06-01; top-level project since September 2018
+  latest_release: 5.0.1 (5.0 is a long-term support line)
+  latest_release_date: "2026-10-26"
+  written_in: Java
+  type_of: Distributed messaging and streaming platform
+  license: Apache License 2.0
+  website: "[pulsar.apache.org](https://pulsar.apache.org)"
+  repo: "[github.com/apache/pulsar](https://github.com/apache/pulsar)"
+  related: "[Apache Kafka](/wiki/Apache_Kafka), [Apache BookKeeper](/wiki/Apache_BookKeeper), [Redpanda](/wiki/Redpanda), [Schema registry](/wiki/Schema_registry)"
+navbox: true
+---
+
+**Apache Pulsar** is an open source, multi-tenant messaging and streaming platform in which stateless brokers serve topics and [Apache BookKeeper](/wiki/Apache_BookKeeper) stores the messages, with built-in geo-replication, tiered storage to object stores, and both queue-style and stream-style subscriptions.<Ref name="overview" url="https://pulsar.apache.org/docs/5.0.x/concepts-overview/" title="Pulsar Overview (Pulsar 5.0.x)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="arch" url="https://pulsar.apache.org/docs/5.0.x/concepts-architecture-overview/" title="Architecture Overview (Pulsar 5.0.x)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> It was originally developed at Yahoo and is a project of the Apache Software Foundation. Pulsar fills a similar role to [Apache Kafka](/wiki/Apache_Kafka), but separates serving from storage and covers both the [message queue and the event log](/wiki/Message_queue_vs_event_log) models with one subscription API.
+
+## History
+
+Pulsar was originally developed by Yahoo.<Ref name="overview" /> It entered the Apache Incubator on 2017-06-01 and graduated on 2018-09-19; the Pulsar project management committee was established in September 2018.<Ref name="incubator" url="https://incubator.apache.org/projects/pulsar.html" title="Pulsar Project Incubation Status" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="committees" url="https://projects.apache.org/json/foundation/committees.json" title="ASF committees (projects.apache.org)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Pulsar marks some release lines as long-term support (LTS). Version 5.0, an LTS line, was released on 2026-10-05, with active support until 2028-10-05 and security support until 2029-10-05; the latest release on 2026-12-08 was 5.0.1, of 2026-10-26.<Ref name="download" url="https://pulsar.apache.org/download/" title="Apache Pulsar downloads and release management" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="gh-rel" url="https://github.com/apache/pulsar/releases/tag/v5.0.1" title="Release v5.0.1, apache/pulsar" publisher="GitHub" accessDate="2026-12-08" />
+
+## Architecture
+
+A Pulsar cluster has three parts:<Ref name="arch" />
+
+- **Brokers.** A broker is a stateless component that receives messages from producers, dispatches them to consumers, and serves a REST API for administration and topic lookup. It stores messages in BookKeeper and serves reads from a cache when it can, falling back to BookKeeper when the backlog is larger than the cache.
+- **BookKeeper.** Messages are stored in BookKeeper, a distributed write-ahead log made of storage nodes called bookies. A topic is a sequence of **ledgers**: append-only logs with a single writer whose entries are replicated to several bookies. A ledger, once closed, is read-only. Subscription positions, called cursors, are also stored in BookKeeper.
+- **Metadata store.** Cluster metadata, such as topic ownership and BookKeeper ledger metadata, is kept in a metadata store: Oxia (recommended for new clusters) or Apache ZooKeeper. An instance-wide metadata store, the configuration store, holds tenants, namespaces and settings shared by several clusters.
+
+Brokers own topics in groups, called bundles, which the load balancer reassigns between brokers as load changes; the messages themselves stay in BookKeeper.<Ref name="lb" url="https://pulsar.apache.org/docs/5.0.x/administration-load-balance/" title="Load balance across brokers (Pulsar 5.0.x)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Capacity grows by adding bookies.<Ref name="arch" />
+
+## Subscriptions
+
+In Pulsar, consumers read a topic through a named **subscription**, and the subscription's type sets how messages are spread over its consumers.<Ref name="msg" url="https://pulsar.apache.org/docs/5.0.x/concepts-messaging/" title="Messaging (Pulsar 5.0.x)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Type | Consumers on one subscription | Ordering | Acknowledgement |
+|---|---|---|---|
+| Exclusive (the default) | One; a second consumer gets an error | Kept | Individual or cumulative |
+| Failover | Several; one active per partition, the others take over if it disconnects | Kept | Individual or cumulative |
+| Shared | Several; messages go round-robin, each to one consumer | Not kept | Individual only |
+| Key_Shared | Several; all messages with the same key go to the same consumer | Kept per key | Individual only |
+
+Source for the table: the Pulsar messaging docs.<Ref name="msg" />
+
+A unique subscription name per consumer gives publish-subscribe fan-out; one subscription name shared by several consumers gives a work queue.<Ref name="msg" /> Pulsar also has negative acknowledgement, retry letter topics and dead letter topics for messages that cannot be processed.<Ref name="msg" />
+
+By default, a Pulsar broker deletes a message as soon as every subscription has acknowledged it, and keeps every unacknowledged message in the subscription's backlog. A retention policy, set per namespace, keeps acknowledged messages for a time or size, and a time to live (TTL) expires unacknowledged ones.<Ref name="msg" />
+
+## Multi-tenancy, geo-replication and tiered storage
+
+**Multi-tenancy.** Every topic name has the form `persistent://tenant/namespace/topic`. A tenant is the unit of authentication, authorization and capacity, and can span clusters; a namespace groups topics, and its policies (such as retention) apply to all of them.<Ref name="tenancy" url="https://pulsar.apache.org/docs/5.0.x/concepts-multi-tenancy/" title="Multi Tenancy (Pulsar 5.0.x)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+**Geo-replication.** Brokers can replicate a topic's messages to other clusters of the same Pulsar instance, so that messages produced in one region can be consumed in another. Geo-replication copies topic data, not subscriptions: each cluster keeps its own subscriptions, and only the mark-delete position of a replicated subscription can be copied, if enabled.<Ref name="geo" url="https://pulsar.apache.org/docs/5.0.x/concepts-replication/" title="Geo Replication (Pulsar 5.0.x)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+**Tiered storage.** Once a ledger is closed it is immutable, so the broker can copy it to cheaper storage, such as Amazon S3, Google Cloud Storage, Azure Blob Storage, a file system or an S3-compatible store, and then delete it from BookKeeper, by default 4 hours later. Consumers read offloaded data through the broker as before. Offloading can be triggered by backlog size, by age, or by hand.<Ref name="tiered" url="https://pulsar.apache.org/docs/5.0.x/concepts-tiered-storage/" title="Tiered Storage (Pulsar 5.0.x)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+**Schemas.** Pulsar has a [schema registry](/wiki/Schema_registry) built into the brokers, which stores schemas in BookKeeper and checks each new schema version against a compatibility strategy.<Ref name="schema" url="https://pulsar.apache.org/docs/5.0.x/schema-overview/" title="Schema overview (Pulsar 5.0.x)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Comparison with Apache Kafka
+
+|  | Apache Pulsar 5.0 | Apache Kafka 4.4 |
+|---|---|---|
+| **Where messages are stored** | BookKeeper ledgers, separate from the stateless brokers<Ref name="arch" /> | Partition logs on the brokers' local disks<Ref name="kts" url="https://kafka.apache.org/44/operations/tiered-storage/" title="Tiered Storage (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Cluster metadata** | Oxia or ZooKeeper, plus a configuration store for the instance<Ref name="arch" /> | KRaft controllers; ZooKeeper mode removed in 4.0<Ref name="kup" url="https://kafka.apache.org/44/getting-started/upgrade/" title="Upgrading (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Consumption model** | Subscriptions of four types, with per-message acknowledgement<Ref name="msg" /> | [Consumer groups](/wiki/Kafka_consumer_group): each partition is read by one consumer of a group, which tracks one offset per partition<Ref name="kdesign" url="https://kafka.apache.org/44/design/design/" title="Design (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />; share groups, with per-record acknowledgement, production-ready since 4.2<Ref name="kup" /> |
+| **Default retention** | Acknowledged messages deleted; unacknowledged kept<Ref name="msg" /> | Kept for a configured time whether read or not<Ref name="kintro" url="https://kafka.apache.org/44/getting-started/introduction/" title="Introduction (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />; `log.retention.hours` defaults to 168<Ref name="kcfg" url="https://kafka.apache.org/44/configuration/broker-configs/" title="Broker Configs (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Tiered storage** | Offload of closed ledgers to object storage or a file system<Ref name="tiered" /> | Remote tier for completed log segments (KIP-405), off by default<Ref name="kts" /> |
+| **Multi-tenancy** | Tenants and namespaces in every topic name<Ref name="tenancy" /> | Conventions: hierarchical topic names, prefixed ACLs and quotas<Ref name="kmt" url="https://kafka.apache.org/44/operations/multi-tenancy/" title="Multi-Tenancy (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Geo-replication** | Built into the brokers; topic data replicated, subscriptions local<Ref name="geo" /> | MirrorMaker 2, built on Kafka Connect, replicates topics, configurations and consumer group offsets<Ref name="kgeo" url="https://kafka.apache.org/44/operations/geo-replication-cross-cluster-data-mirroring/" title="Geo-Replication (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Schema registry** | Built in<Ref name="schema" /> | Not included; provided by separate projects such as Confluent Schema Registry<Ref url="https://github.com/confluentinc/schema-registry/blob/master/README.md" title="confluentinc/schema-registry README" publisher="Confluent" accessDate="2026-12-08" /> |
+| **Processing and connectors** | Pulsar Functions and Pulsar IO<Ref name="overview" /> | [Kafka Streams](/wiki/Kafka_Streams) and [Kafka Connect](/wiki/Kafka_Connect)<Ref name="kintro" /> |
+| **License** | Apache License 2.0<Ref name="overview" /> | Apache License 2.0<Ref name="krepo" url="https://github.com/apache/kafka" title="apache/kafka" publisher="GitHub" accessDate="2026-12-08" /> |
+
+The two designs lead to different operations. In Kafka, a partition's data lives on its replica brokers, so moving a partition to a new broker means that broker replicates the partition's existing data before an old replica deletes its copy.<Ref name="kops" url="https://kafka.apache.org/44/operations/basic-kafka-operations/" title="Basic Kafka Operations (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In Pulsar, the broker that serves a topic holds no message data, so reassigning a bundle does not move the stored messages, and storage capacity is added as bookies.<Ref name="lb" /><Ref name="arch" /> On the consumption side, Kafka consumer groups track one offset per partition, which keeps consumer state small but ties parallelism to the number of partitions;<Ref name="kdesign" /> Pulsar's Shared and Key_Shared subscriptions, and Kafka's newer share groups, let more consumers than partitions work on one topic.<Ref name="msg" /><Ref name="kup" />
+
+## Use in an open lakehouse
+
+In a lakehouse, Pulsar plays the same role as Kafka: it carries events and [change data capture](/wiki/Change_data_capture) streams that engines such as [Apache Flink](/wiki/Apache_Flink) or [Apache Spark](/wiki/Apache_Spark) read and write into [open table formats](/wiki/Open_table_format). Pulsar's tiered storage moves old ledgers to object storage for cheaper retention; consumers still read the offloaded data through the broker, as part of the topic.<Ref name="tiered" />
+
+## See also
+
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [Redpanda](/wiki/Redpanda)
+- [Message queue vs event log](/wiki/Message_queue_vs_event_log)
+- [Schema registry](/wiki/Schema_registry)
+- [Stream processing](/wiki/Stream_processing)
+
+## References
+
+<References />
