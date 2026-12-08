@@ -1,0 +1,100 @@
+---
+title: dlt (data load tool)
+description: dlt (data load tool) is an open source Python library that loads data from APIs, databases, files and Python objects into datasets in a destination, inferring and evolving the schema and supporting incremental loading.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the dlt-hub/dlt GitHub releases 1.0.0 and 1.33.0, pyproject.toml, dlt/common/schema/typing.py, dlt/common/schema/utils.py and dlt/extract/incremental/__init__.py at tag 1.33.0, and the dlt documentation (introduction, how dlt works, resource, incremental loading, cursor-based incremental loading, merge loading, schema evolution, schema contracts, filesystem, Delta and Iceberg destinations)
+infobox:
+  type: software
+  developer: dltHub
+  initial_release: 1.0.0 (2024-09-16)
+  latest_release: "1.33.0"
+  latest_release_date: "2026-12-02"
+  written_in: Python
+  type_of: Data ingestion library
+  license: Apache License 2.0
+  website: "[dlthub.com/docs](https://dlthub.com/docs/intro)"
+  repo: "[github.com/dlt-hub/dlt](https://github.com/dlt-hub/dlt)"
+  related: "[Data ingestion](/wiki/Data_ingestion), [Airbyte](/wiki/Airbyte), [DuckDB](/wiki/DuckDB), [Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg)"
+navbox: true
+---
+
+**dlt** (**data load tool**) is an open source Python library that loads data from APIs, databases, files and Python objects into datasets in a destination, inferring and evolving the schema and supporting incremental loading.<Ref name="intro" url="https://dlthub.com/docs/intro" title="Introduction (dlt documentation)" publisher="dltHub" accessDate="2026-12-08" /> A dlt pipeline is ordinary Python code, installed with `pip install dlt`.<Ref name="intro" /> dlt is developed by dltHub and released under the Apache License 2.0.<Ref name="pyproject" url="https://github.com/dlt-hub/dlt/blob/1.33.0/pyproject.toml" title="pyproject.toml (tag 1.33.0)" publisher="dlt-hub on GitHub" accessDate="2026-12-08" />
+
+## Sources, resources and pipelines
+
+A **resource** is a function, optionally async, that yields data; it is declared with the `@dlt.resource` decorator, and each resource usually becomes a table.<Ref name="resource" url="https://dlthub.com/docs/general-usage/resource" title="Resource (dlt documentation)" publisher="dltHub" accessDate="2026-12-08" /> Related resources are grouped in a **source**, a function decorated with `@dlt.source`.<Ref name="resource" /> dlt ships ready-made sources for REST APIs, SQL databases and files in cloud storage, and any Python data structure can be loaded too.<Ref name="intro" />
+
+A **pipeline**, created with `dlt.pipeline()`, moves the data of a source to a destination. Calling `run` executes three stages:<Ref name="how" url="https://dlthub.com/docs/reference/explainers/how-dlt-works" title="How dlt works (dlt documentation)" publisher="dltHub" accessDate="2026-12-08" />
+
+| Stage | What it does |
+|---|---|
+| Extract | Reads the data from the sources onto local disk, into a new load package with a unique id. |
+| Normalize | Inspects the data, unnests it and computes a schema for it. |
+| Load | Runs any needed schema migrations on the destination, then loads the data; a load that fails, for example on a lost connection, can be rerun safely. |
+
+## Schema inference and evolution
+
+On the first run, dlt scans the data and generates a schema: it flattens nested dictionaries into columns, unpacks nested lists into child tables, and infers each column's data type.<Ref name="evolution" url="https://dlthub.com/docs/general-usage/schema-evolution" title="Schema evolution (dlt documentation)" publisher="dltHub" accessDate="2026-12-08" /> When the data changes on a later run, a new field becomes a new column, and a value whose type no longer fits its column goes into a separate variant column (for example `inventory_nr__v_text`). A removed or renamed field is not deleted: the old column simply stops receiving data.<Ref name="evolution" />
+
+**Schema contracts** limit how a schema may change. A contract can be set separately for new tables, new columns and changed data types, with one of four modes:<Ref name="contracts" url="https://dlthub.com/docs/general-usage/schema-contracts" title="Schema and data contracts (dlt documentation)" publisher="dltHub" accessDate="2026-12-08" /><Ref name="typing" url="https://github.com/dlt-hub/dlt/blob/1.33.0/dlt/common/schema/typing.py" title="dlt/common/schema/typing.py (tag 1.33.0)" publisher="dlt-hub on GitHub" accessDate="2026-12-08" />
+
+| Mode | Effect on data that does not fit the existing schema |
+|---|---|
+| `evolve` (default) | The schema changes to fit it. |
+| `freeze` | dlt raises an exception and loads nothing. |
+| `discard_row` | The whole row is dropped. |
+| `discard_value` | The row is loaded without the values that do not fit. |
+
+## Write dispositions and incremental loading
+
+A resource's **write disposition** decides how its data is written to the destination table. The disposition is `append` unless set otherwise; `replace` replaces the table's contents with what the source produced on this run; and `merge` updates existing rows by `primary_key` or `merge_key`.<Ref name="incremental" url="https://dlthub.com/docs/general-usage/incremental-loading" title="Incremental loading (dlt documentation)" publisher="dltHub" accessDate="2026-12-08" /><Ref url="https://github.com/dlt-hub/dlt/blob/1.33.0/dlt/common/schema/utils.py" title="dlt/common/schema/utils.py (tag 1.33.0)" publisher="dlt-hub on GitHub" accessDate="2026-12-08" /> A merge uses one of five strategies: `delete-insert` (the default), `upsert`, `scd2` (a [slowly changing dimension](/wiki/Slowly_changing_dimension) of type 2, which keeps old versions of a row with validity columns), `insert-only` and `cdc`.<Ref name="typing" /><Ref name="merge" url="https://dlthub.com/docs/general-usage/merge-loading" title="Merge loading (dlt documentation)" publisher="dltHub" accessDate="2026-12-08" />
+
+For incremental loading, a resource argument of type `dlt.sources.incremental` names a cursor field, such as an update timestamp, and an initial value. dlt keeps the last cursor value it has seen in the pipeline's state, starts the next run from it, and filters out items that were already loaded.<Ref name="cursor" url="https://dlthub.com/docs/general-usage/incremental/cursor" title="Cursor-based incremental loading (dlt documentation)" publisher="dltHub" accessDate="2026-12-08" /> Combined with a merge disposition, this makes a rerun of the same window [idempotent](</wiki/Idempotency_(data_pipelines)>): rows already in the table are replaced, not duplicated.
+
+The following pipeline, for dlt 1.33.0, loads only orders that changed since the last run and merges them into a [DuckDB](/wiki/DuckDB) table by `id`:<Ref name="cursor" /><Ref name="merge" />
+
+```python
+import dlt
+
+
+@dlt.resource(primary_key="id", write_disposition="merge")
+def orders(
+    updated_at=dlt.sources.incremental("updated_at", initial_value="2026-01-01T00:00:00Z"),
+):
+    yield [
+        {"id": 1, "status": "paid", "updated_at": "2026-12-01T10:00:00Z"},
+        {"id": 2, "status": "shipped", "updated_at": "2026-12-02T08:30:00Z"},
+    ]
+
+
+pipeline = dlt.pipeline(pipeline_name="shop", destination="duckdb", dataset_name="raw")
+print(pipeline.run(orders()))
+```
+
+## Writing open table formats
+
+The **filesystem** destination writes files to local disk, Amazon S3, Google Cloud Storage or Azure Blob Storage, as JSONL (its preferred format), Parquet or CSV.<Ref name="filesystem" url="https://dlthub.com/docs/dlt-ecosystem/destinations/filesystem" title="Cloud storage and filesystem (dlt documentation)" publisher="dltHub" accessDate="2026-12-08" /> It can also write [Delta Lake](/wiki/Delta_Lake) and [Apache Iceberg](/wiki/Apache_Iceberg) tables, chosen with `table_format="delta"` or `table_format="iceberg"` on a resource or in `pipeline.run`.<Ref name="filesystem" /><Ref name="delta" url="https://dlthub.com/docs/dlt-ecosystem/destinations/delta-iceberg" title="Delta table format (dlt documentation)" publisher="dltHub" accessDate="2026-12-08" />
+
+| | Delta Lake | Apache Iceberg |
+|---|---|---|
+| Library used | `deltalake` (extra `dlt[deltalake]`)<Ref name="delta" /> | PyIceberg (extra `dlt[pyiceberg]`)<Ref name="iceberg" url="https://dlthub.com/docs/dlt-ecosystem/destinations/iceberg" title="Iceberg table format (dlt documentation)" publisher="dltHub" accessDate="2026-12-08" /> |
+| Merge strategies | `upsert`, `insert-only`, `cdc`<Ref name="delta" /> | `upsert`, `insert-only`<Ref name="iceberg" /> |
+| Catalog | None (the table lives in storage) | Any catalog PyIceberg can load, including REST and SQL catalogs; `sql` if no type is set<Ref name="iceberg" /> |
+
+## History
+
+dlt version 1.0.0 was released on 16 September 2024.<Ref url="https://github.com/dlt-hub/dlt/releases/tag/1.0.0" title="Release 1.0.0" publisher="dlt-hub on GitHub" accessDate="2026-12-08" /> The latest release on 8 December 2026 is 1.33.0, published on 2 December 2026; it requires Python 3.10 to 3.14.<Ref url="https://github.com/dlt-hub/dlt/releases/tag/1.33.0" title="Release 1.33.0" publisher="dlt-hub on GitHub" accessDate="2026-12-08" /><Ref name="pyproject" />
+
+## See also
+
+- [Data ingestion](/wiki/Data_ingestion)
+- [Airbyte](/wiki/Airbyte)
+- [Apache SeaTunnel](/wiki/Apache_SeaTunnel)
+- [ELT vs ETL](/wiki/ELT_vs_ETL)
+- [Idempotency (data pipelines)](</wiki/Idempotency_(data_pipelines)>)
+
+## References
+
+<References />
