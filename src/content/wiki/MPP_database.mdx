@@ -1,0 +1,60 @@
+---
+title: MPP database
+description: A massively parallel processing (MPP) database runs each query on many nodes at once, each with its own processors, memory and disk, which work on their share of the data in parallel and exchange intermediate results over the network.
+categories: [Concepts, Glossary terms, Query engines]
+verified:
+  date: "2026-12-08"
+  against: the Apache Cloudberry architecture documentation and README, the apache/doris README, the Apache Impala README and documentation (components, introduction, transparent query retries), the Trino 484 concepts and fault-tolerant execution pages, and the Apache Spark 4.3.0 cluster overview, RDD programming guide and DAGScheduler.scala at v4.3.0
+infobox:
+  type: concept
+  also_known_as: Massively parallel processing database; MPP query engine
+  field: Distributed databases and query processing
+  key_parts: Coordinator, worker nodes (segments or daemons), data distribution across nodes, network exchange of intermediate results
+  implementations: "Apache Cloudberry, Apache Doris, [Apache Impala](/wiki/Apache_Impala), [Trino](/wiki/Trino)"
+  related: "[Apache Spark](/wiki/Apache_Spark), [Shuffle](/wiki/Shuffle), [Query engine](/wiki/Query_engine), [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)"
+navbox: true
+---
+
+A **massively parallel processing (MPP) database** runs each query on many nodes at once, each with its own processors, memory and disk, which work on their share of the data in parallel and exchange intermediate results over the network. A coordinator plans the query and gathers the result. The same pattern is used both by databases that store their own data, such as Apache Cloudberry, and by [query engines](/wiki/Query_engine) that read shared files, such as [Apache Impala](/wiki/Apache_Impala) and [Trino](/wiki/Trino). This page explains the pattern and how it differs from the stage-by-stage model of [Apache Spark](/wiki/Apache_Spark).
+
+## How an MPP database works
+
+In the classic design, each host has its own processor, memory, disk, network and operating system, and nothing is shared between hosts; this is often called a shared-nothing architecture. Apache Cloudberry (incubating), an open source MPP database built on PostgreSQL,<Ref name="cbdocs" url="https://cloudberry.apache.org/docs/" title="Apache Cloudberry documentation" publisher="Apache Software Foundation" accessDate="2026-12-08" /> is an example: the coordinator node acts as the global system directory, the data is held by segment instances, each an individual Postgres process, and user tables and their indexes are distributed across the segments. The segments exchange data through a network layer called the interconnect, and each segment runs a process for its part of every query.<Ref name="cbarch" url="https://cloudberry.apache.org/docs/introduction/cbdb-architecture" title="Apache Cloudberry Architecture" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="cbreadme" url="https://github.com/apache/cloudberry" title="apache/cloudberry" publisher="GitHub" accessDate="2026-12-08" />
+
+Apache Doris describes itself as a real-time analytics database built on an MPP architecture.<Ref name="doris" url="https://github.com/apache/doris/blob/master/README.md" title="README.md (apache/doris)" publisher="GitHub" accessDate="2026-12-08" /> Apache Impala calls itself a massively parallel C++ query engine,<Ref name="impreadme" url="https://github.com/apache/impala/blob/master/README.md" title="README.md (apache/impala)" publisher="GitHub" accessDate="2026-12-08" /> but it does not own its storage: it reads files in HDFS, object storage and [Apache Iceberg](/wiki/Apache_Iceberg) tables.
+
+## MPP query engines over shared storage
+
+In an [open lakehouse](/wiki/Open_lakehouse), the data sits in object storage in [open table formats](/wiki/Open_table_format) rather than on the disks of database nodes. Engines such as Impala and Trino keep the MPP execution model (a coordinator and long-running worker processes that run parts of a query in parallel) but read their input from that shared storage.
+
+In Impala, a client connects to any Impala daemon, which becomes the coordinator for the query; the query is distributed among the daemons, which run parallel query fragments and send intermediate results back to the coordinator.<Ref name="impintro" url="https://impala.apache.org/docs/build/html/topics/impala_intro.html" title="Introducing Apache Impala" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="impcomp" url="https://impala.apache.org/docs/build/html/topics/impala_components.html" title="Components of the Impala Server" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+In Trino, the coordinator models a distributed query plan as stages, which are carried out by tasks on the workers. Tasks operate on splits of the data, and exchanges move data between nodes for different stages: tasks write into an output buffer and read from other tasks through an exchange client.<Ref name="trino" url="https://trino.io/docs/current/overview/concepts.html" title="Trino concepts (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+## Comparison with Apache Spark
+
+[Apache Spark](/wiki/Apache_Spark) also splits work across many machines, but it schedules a query as a graph of stages. Spark breaks the graph at [shuffle](/wiki/Shuffle) boundaries: operations with narrow dependencies run together inside a stage, while a shuffle needs one stage that writes map output files and another that reads them after a barrier.<Ref name="dag" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala" title="DAGScheduler.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The shuffle files are written to disk and kept, so that they do not have to be recreated if lost data is recomputed from lineage.<Ref name="rdd" url="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html" title="RDD Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The table compares the three models. "Classic MPP database" uses Apache Cloudberry as the example.
+
+|  | Classic MPP database | MPP query engine (Impala, Trino) | Apache Spark |
+|---|---|---|---|
+| **Where the data lives** | On the segments; tables are distributed across them<Ref name="cbarch" /> | In shared storage such as HDFS, object storage or Iceberg tables<Ref name="impreadme" /> | In external storage systems; data is shared between applications only by writing it there<Ref name="cluster" url="https://spark.apache.org/docs/4.3.0/cluster-overview.html" title="Cluster Mode Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Processes** | A coordinator and long-running segment processes<Ref name="cbarch" /> | A coordinator and long-running worker daemons shared by all queries<Ref name="impcomp" /><Ref name="trino" /> | A driver and executors started for each application; executors are not shared between applications<Ref name="cluster" /> |
+| **Data between steps** | Sent between segments over the interconnect<Ref name="cbarch" /> | Sent between workers through exchanges and output buffers (Trino), or back to the coordinator (Impala)<Ref name="trino" /><Ref name="impcomp" /> | Written as shuffle files on disk and read by the next stage after a barrier<Ref name="dag" /> |
+| **If a node fails during a query** | Mirror segments and a standby coordinator provide high availability<Ref name="cbdocs" /> | By default the query fails. Impala can retry the whole query (`RETRY_FAILED_QUERIES`); Trino can retry the query or single tasks, spooling exchange data to external storage<Ref name="impretry" url="https://impala.apache.org/docs/build/html/topics/impala_transparent_query_retries.html" title="Transparent Query Retries" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="trinofte" url="https://trino.io/docs/current/admin/fault-tolerant-execution.html" title="Fault-tolerant execution (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> | Failed tasks are retried; if shuffle output is lost, earlier stages are resubmitted, and lost partitions are recomputed from lineage<Ref name="dag" /><Ref name="rdd" /> |
+
+The difference is mainly in what happens between steps and after a failure. An MPP engine keeps its workers running and passes intermediate data between them while the query runs, and by default a node failure fails the whole query. Spark writes shuffle output to disk at each stage boundary, so after a failure it can resubmit only the stages whose output was lost.<Ref name="dag" /> Trino's fault-tolerant execution moves an MPP engine part of the way toward the batch model: it is off by default (`retry-policy` is `NONE`), and when it is on, intermediate exchange data is spooled to external storage so that another worker can reuse it after a failure.<Ref name="trinofte" />
+
+## See also
+
+- [Query engine](/wiki/Query_engine)
+- [Apache Impala](/wiki/Apache_Impala)
+- [Trino](/wiki/Trino)
+- [Shuffle](/wiki/Shuffle)
+- [Executor](/wiki/Executor)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+
+## References
+
+<References />
