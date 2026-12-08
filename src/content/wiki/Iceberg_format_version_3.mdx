@@ -1,0 +1,95 @@
+---
+title: Iceberg format version 3
+description: Iceberg format version 3 (v3) is the third version of the Apache Iceberg table spec. It adds new data types, column default values, row lineage, binary deletion vectors, multi-argument transforms and table encryption keys.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Format Versioning, Schemas, Default values, Row Lineage, Delete Formats, Encryption Keys and Appendix E), the configuration docs and TableMetadata.java at apache-iceberg-1.12.0, the Iceberg releases page (1.8.0 to 1.12.0), and the Trino 484 Iceberg connector docs
+infobox:
+  type: concept
+  also_known_as: Iceberg v3; format-version 3
+  field: Table formats
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg) table spec"
+  key_parts: New types (variant, geometry, geography, unknown, nanosecond timestamps), default values, row lineage, deletion vectors, multi-argument transforms, encryption keys
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Java library (from 1.8.0, in stages); [Trino](/wiki/Trino) (experimental)"
+  related: "[Iceberg table spec versions](/wiki/Iceberg_table_spec_versions), [Deletion vector](/wiki/Deletion_vector), [Variant type](/wiki/Variant_type), [Iceberg row lineage](/wiki/Iceberg_row_lineage)"
+navbox: true
+---
+
+**Iceberg format version 3** (v3) is the third version of the [Apache Iceberg](/wiki/Apache_Iceberg) table spec. The spec titles it "Extended Types and Capabilities" and lists six additions: new data types, default values for columns, multi-argument transforms for partitioning and sorting, row lineage tracking, binary deletion vectors and table encryption keys.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Version 3 is complete and adopted, but it is not the default: the Iceberg Java library still creates version 2 tables unless `format-version` is set to 3.<Ref name="spec" /><Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> For how v3 relates to the other versions, see [Iceberg table spec versions](/wiki/Iceberg_table_spec_versions).
+
+## New data types
+
+Version 3 adds six types. Using them in a v1 or v2 table can break forward compatibility, because older readers do not know them.<Ref name="spec" />
+
+| Type | What it holds |
+|---|---|
+| `variant` | Semi-structured values, similar to JSON but with more primitive types such as dates, timestamps, binary and decimals. The type and its binary encoding are defined by the Parquet project. |
+| `geometry(C)` | Geospatial features from the OGC Simple Feature Access standard, with planar edges, in coordinate reference system C (default `OGC:CRS84`) |
+| `geography(C, A)` | Geospatial features with an edge-interpolation algorithm A (default `spherical`) |
+| `timestamp_ns` | Timestamp without time zone, nanosecond precision |
+| `timestamptz_ns` | Timestamp with time zone, nanosecond precision, stored as UTC |
+| `unknown` | A placeholder for a column whose type is not yet known; it must be optional, always null, and is not stored in data files |
+
+<Ref name="spec" />
+
+The `variant` type is covered in more depth in [Variant type](/wiki/Variant_type). In Parquet, a variant column can be shredded, meaning that common fields are stored as their own typed columns; the spec says shredding is not supported in Avro or ORC.<Ref name="spec" /> Columns of the `unknown`, `variant`, `geometry` and `geography` types must default to null.<Ref name="spec" /> Version 3 also widens [schema evolution](/wiki/Iceberg_schema_evolution): `unknown` can be promoted to any type, and `date` can be promoted to `timestamp` or `timestamp_ns`.<Ref name="spec" />
+
+## Default values
+
+A v3 field can carry two defaults. The `initial-default` fills the field for every row written before the field was added, and the `write-default` fills it for later rows when a writer does not supply a value.<Ref name="spec" /> Together they give SQL `DEFAULT` behaviour without rewriting data files: adding a column with a default makes every existing row read as if it had been written with that value.<Ref name="spec" />
+
+The `initial-default` is set when the field is added and never changes; the `write-default` can be changed later. Adding a required field needs non-null values for both.<Ref name="spec" /> Older readers handle defaults only partly: a table whose optional fields have null initial defaults reads correctly, but an old reader fills optional columns with null instead of a non-null default, and fails on a required column that is filled by `initial-default`.<Ref name="spec" />
+
+## Row lineage
+
+Every v3 table tracks row lineage. Each row gets a `_row_id` that is unique in the table, and a `_last_updated_sequence_number` that names the commit which last changed it.<Ref name="spec" /> Both values are assigned by inheritance from snapshot and manifest metadata, so files do not have to be rewritten when an optimistic commit is retried. The table keeps a `next-row-id` counter in its metadata.<Ref name="spec" /> When a table is upgraded, `next-row-id` starts at 0, and rows in snapshots from before the upgrade have no row ID.<Ref name="spec" /> See [Iceberg row lineage](/wiki/Iceberg_row_lineage).
+
+## Deletion vectors
+
+Version 3 adds [deletion vectors](/wiki/Deletion_vector): a bitmap of deleted row positions for one data file, stored as a `deletion-vector-v1` blob in a Puffin file. A snapshot may have at most one deletion vector per data file, so writers must merge new deletes with the existing vector.<Ref name="spec" /> Writers must not add [position delete files](/wiki/Iceberg_position_delete) to a v3 table. Position delete files left over from v2 stay valid until a deletion vector is written for their data file, at which point their deletes must be merged into it.<Ref name="spec" /> [Equality delete files](/wiki/Iceberg_equality_delete) are still allowed in v3.<Ref name="spec" />
+
+## Transforms, partitioning and encryption
+
+In v3, a partition field or sort field can name several source columns through a `source-ids` list, for transforms that take more than one argument; a single-argument transform keeps using `source-id`.<Ref name="spec" /> The transform table in the 1.12.0 spec does not yet define a multi-argument transform. Version 3 also makes a long-standing recommendation strict: every reader must be able to read a table that has partition fields with unknown transforms, by ignoring those fields when it filters files.<Ref name="spec" />
+
+Table encryption keys are tracked in a new `encryption-keys` list in table metadata, and a snapshot names the key that encrypts its manifest list key metadata with `key-id`. The format of the key metadata depends on the table's encryption scheme.<Ref name="spec" />
+
+## Implementation status
+
+In the Iceberg Java library, v3 support arrived over several releases.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Release | Date | v3 work listed in the release notes |
+|---|---|---|
+| 1.8.0 | 13 February 2025 | Reading and writing deletion vectors; the variant encoding; the `unknown` type; table metadata fields for row lineage; reading default values from Parquet and Avro |
+| 1.9.0 | 28 April 2025 | Row lineage enabled for all v3 tables; variant readers and writers; nanosecond timestamps and `unknown`; geometry and geography types; default values in schema updates; a Spark action to rewrite v2 position deletes as deletion vectors |
+| 1.10.0 | 11 September 2025 | Row lineage in the Avro and vectorized Parquet readers and in Spark 4.0; row lineage kept during compaction; variant reads in Spark |
+| 1.11.0 | 19 May 2026 | Writing shredded variant from Spark; row lineage in the ORC reader |
+| 1.12.0 | 29 September 2026 | Geometry and geography values in Avro and Parquet, and in Spark 4.1; vectorized Spark reads of unshredded variant |
+
+<Ref name="releases" />
+
+Support in other engines is separate from the Java library. The Trino 484 Iceberg connector can create v3 tables with `format_version = 3` but calls v3 support experimental; on v3 tables its row-level updates and deletes write deletion vectors, and it requires v3 for tables with `VARIANT` columns.<Ref name="trino" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+## Upgrading a table to version 3
+
+A v2 table is upgraded by raising its `format-version` property. In the Java library a format version cannot be lowered afterwards.<Ref name="tablemeta" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```sql
+-- Spark SQL with an Iceberg catalog
+ALTER TABLE demo.db.orders SET TBLPROPERTIES ('format-version' = '3');
+```
+
+The upgrade is a metadata change. Existing data files, position delete files and snapshots are kept as they are: position deletes are merged into deletion vectors only as the affected data files receive new deletes, and only snapshots written after the upgrade carry row IDs.<Ref name="spec" /> Every engine that reads or writes the table must support v3 first; an engine that only supports v2 must refuse to load the table.<Ref name="spec" />
+
+## See also
+
+- [Iceberg table spec versions](/wiki/Iceberg_table_spec_versions)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Variant type](/wiki/Variant_type)
+- [Iceberg row lineage](/wiki/Iceberg_row_lineage)
+- [Iceberg position delete](/wiki/Iceberg_position_delete)
+
+## References
+
+<References />
