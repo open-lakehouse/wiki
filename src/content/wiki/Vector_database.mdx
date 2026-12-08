@@ -1,0 +1,63 @@
+---
+title: Vector database
+description: A vector database is a system built to store embeddings and serve vector search. This page compares dedicated vector databases with vector indexes kept inside a lakehouse table format or a general database.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the README and LICENSE files of Milvus, Qdrant, Weaviate, Chroma, pgvector, Lance, LanceDB, duckdb-vss, Faiss and DiskANN, the Milvus, Qdrant, Weaviate and Chroma index documentation, the pgvector and DuckDB vss documentation, the LanceDB vector index documentation and the Faiss index wiki
+infobox:
+  type: concept
+  also_known_as: "Vector store, vector DB"
+  field: Information retrieval
+  key_parts: "Vector storage, vector index, metadata filters, update path, query API"
+  implementations: "[Milvus](https://github.com/milvus-io/milvus), [Qdrant](https://github.com/qdrant/qdrant), [Weaviate](https://github.com/weaviate/weaviate), [Chroma](https://github.com/chroma-core/chroma), [pgvector](https://github.com/pgvector/pgvector), [Lance](https://lance.org)"
+  related: "[Vector search](/wiki/Vector_search), [Embeddings](/wiki/Embeddings), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake)"
+navbox: true
+---
+
+A **vector database** is a data system that stores [embeddings](/wiki/Embeddings) and answers [vector search](/wiki/Vector_search) queries, usually with approximate nearest-neighbour indexes and metadata filters. The term covers two designs: a dedicated system that holds vectors in its own storage, and a vector index that lives inside a database or a table format that already holds the source rows. The two designs answer the same query but differ in where the data lives and who maintains it.
+
+## Examples
+
+The projects below illustrate the two designs. The table lists each project's license and index types as stated in its own repository or documentation, and does not rank them.
+
+| System | Kind | License | Index types named in its documentation |
+|---|---|---|---|
+| Milvus | Dedicated vector database | Apache 2.0; the project is under LF AI & Data Foundation<Ref name="milvus" url="https://github.com/milvus-io/milvus" title="Milvus (README)" publisher="Milvus project" accessDate="2026-12-08" /> | FLAT, IVF_FLAT, IVF_SQ8, IVF_PQ, HNSW, DISKANN, SCANN and others for float vectors<Ref name="milvusidx" url="https://milvus.io/docs/index-explained.md" title="Index Explained (Milvus documentation)" publisher="Milvus project" accessDate="2026-12-08" /> |
+| Qdrant | Dedicated vector similarity search engine and vector database<Ref name="qdrant" url="https://github.com/qdrant/qdrant" title="Qdrant (README)" publisher="Qdrant project" accessDate="2026-12-08" /> | Apache License 2.0 | HNSW<Ref name="qdrantidx" url="https://qdrant.tech/documentation/concepts/indexing/" title="Indexing (Qdrant documentation)" publisher="Qdrant project" accessDate="2026-12-08" /> |
+| Weaviate | Cloud-native vector database that stores objects and vectors<Ref name="weaviate" url="https://github.com/weaviate/weaviate" title="Weaviate (README)" publisher="Weaviate project" accessDate="2026-12-08" /> | BSD-3-Clause | `hnsw`, `flat`, `dynamic` and `hfresh`<Ref name="weaviateidx" url="https://docs.weaviate.io/weaviate/concepts/indexing/vector-index" title="Vector index (Weaviate documentation)" publisher="Weaviate project" accessDate="2026-12-08" /> |
+| Chroma | Open source data infrastructure for AI (README tagline)<Ref name="chroma" url="https://github.com/chroma-core/chroma" title="Chroma (README)" publisher="Chroma project" accessDate="2026-12-08" /> | Apache 2.0 | HNSW on a single node; SPANN in distributed deployments and Chroma Cloud<Ref name="chromaidx" url="https://docs.trychroma.com/docs/collections/configure" title="Configure collections (Chroma documentation)" publisher="Chroma project" accessDate="2026-12-08" /> |
+| pgvector | Extension to PostgreSQL | PostgreSQL License (text of the LICENSE file)<Ref name="pgvlic" url="https://github.com/pgvector/pgvector/blob/master/LICENSE" title="pgvector LICENSE" publisher="pgvector project" accessDate="2026-12-08" /> | `ivfflat`, `hnsw`<Ref name="pgvector" url="https://github.com/pgvector/pgvector" title="pgvector (README)" publisher="pgvector project" accessDate="2026-12-08" /> |
+| DuckDB vss | Experimental extension to DuckDB | MIT<Ref name="duckvsslic" url="https://github.com/duckdb/duckdb-vss/blob/main/LICENSE" title="duckdb-vss LICENSE" publisher="DuckDB Foundation" accessDate="2026-12-08" /> | HNSW<Ref name="duckvss" url="https://duckdb.org/docs/2.0/core_extensions/vss.html" title="VSS extension (DuckDB documentation)" publisher="DuckDB" accessDate="2026-12-08" /> |
+| Lance and LanceDB | Columnar format and its database client | Apache 2.0 for Lance<Ref name="lance" url="https://lance.org/" title="Lance" publisher="Lance project" accessDate="2026-12-08" />; LanceDB under Apache 2.0<Ref name="lancedblic" url="https://github.com/lancedb/lancedb/blob/main/LICENSE" title="lancedb LICENSE" publisher="LanceDB" accessDate="2026-12-08" /> | `IVF_PQ`, `IVF_HNSW_SQ`, `IVF_HNSW_FLAT`, `IVF_RQ`<Ref name="lancedbidx" url="https://docs.lancedb.com/indexing/vector-index" title="Vector index (LanceDB documentation)" publisher="LanceDB" accessDate="2026-12-08" /> |
+| Faiss | Library, not a database | MIT<Ref name="faiss" url="https://github.com/facebookresearch/faiss" title="Faiss (README)" publisher="Meta" accessDate="2026-12-08" /> | Flat, IVF, PQ and HNSW indexes<Ref name="faissidx" url="https://github.com/facebookresearch/faiss/wiki/Faiss-indexes" title="Faiss indexes" publisher="Meta" accessDate="2026-12-08" /> |
+
+## Comparison
+
+The table compares the two designs on the dimensions that usually decide the choice. The statements describe typical design trade-offs, not the behaviour of any one product.
+
+| Dimension | Dedicated vector database | Vector index inside a lakehouse table format or database |
+|---|---|---|
+| Storage | Vectors and metadata are kept in the system's own storage, often as a second copy of the source data. | Vectors sit in the same files or database as the rows they came from. Lance keeps vector storage in its own format; a Parquet column holds the vectors themselves. |
+| Index types | Typically a broad set of approximate indexes, often tuned for one workload. | Often a smaller set. pgvector offers `ivfflat` and `hnsw`; the DuckDB vss extension offers HNSW. |
+| Updates | The system runs its own write path and index maintenance. Some index types handle inserts and deletes differently from others. | Index maintenance follows the table or database commit model. Table formats that rewrite or mark rows, such as [Delta Lake](/wiki/Delta_Lake) and [Apache Iceberg](/wiki/Apache_Iceberg) with deletion vectors, change which rows an index must cover. |
+| Filtering | Metadata filters are part of the query API of the system. | Filters are ordinary SQL predicates on the same table, which can reuse the engine's planner. |
+| Consistency with source tables | The copy can lag the source table unless a sync job keeps it current. | A query can read the vectors and the source rows at one table snapshot or transaction, when the engine supports it. |
+| Governance | Access control is defined inside the vector system, separate from the lakehouse catalog. | Access control can follow the catalog that governs the table, such as a [data catalog](/wiki/Data_catalog) or [Unity Catalog](/wiki/Unity_Catalog). |
+| Operational cost | A second system to run, scale, back up and monitor. | No extra service when the engine already runs, but large-scale low-latency serving may need tuning or a separate index. |
+
+## Choosing between the designs
+
+A dedicated system suits workloads where vector search is the main query, where latency targets are strict, or where the vector store must be separate from the analytics platform. An index inside the lakehouse suits workloads where the vectors are one column among many, where the same tables serve analytics, or where governance must stay in one catalog. Many deployments use both: the lakehouse holds the source of truth and a vector index serves the online queries.
+
+## See also
+
+- [Vector search](/wiki/Vector_search)
+- [Embeddings](/wiki/Embeddings)
+- [Retrieval-augmented generation](/wiki/Retrieval-augmented_generation)
+- [Multimodal lakehouse](/wiki/Multimodal_lakehouse)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />
