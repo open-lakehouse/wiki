@@ -1,0 +1,74 @@
+---
+title: Optimistic concurrency control
+description: "Optimistic concurrency control (OCC) is a way to run concurrent transactions without locking data: each writer works from a snapshot, then commits only if a check shows that no conflicting change was committed in the meantime. Open table formats use it to commit to tables on object storage."
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: "the Apache Iceberg table spec (Optimistic Concurrency, Commit Conflict Resolution and Retry), `docs/docs/configuration.md` and `SnapshotProducer.java` at tag apache-iceberg-1.12.0, the Iceberg REST catalog OpenAPI spec at the same tag, the Delta Lake PROTOCOL.md and `isolationLevels.scala` at tag v4.4.1, the Delta Lake concurrency control docs, the Apache Hudi 1.2.1 concurrency control docs, and the Kung and Robinson paper record (ACM TODS 6(2), 1981)"
+infobox:
+  type: concept
+  also_known_as: OCC, optimistic locking
+  field: Databases, [open table formats](/wiki/Open_table_format)
+  introduced: Kung and Robinson, ACM Transactions on Database Systems, 1981
+  key_parts: Snapshot read, staged write, validation, atomic commit, retry
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Hudi](/wiki/Apache_Hudi) (multi-writer mode)"
+  related: "[Commit conflict](/wiki/Commit_conflict), [Atomic rename and object storage](/wiki/Atomic_rename_and_object_storage), [S3 conditional writes](/wiki/S3_conditional_writes)"
+navbox: true
+---
+
+**Optimistic concurrency control** (OCC) is a way to run concurrent transactions without locking the data they touch: each writer reads a snapshot, does its work, and commits only if a validation step shows that no conflicting change was committed since that snapshot. If validation fails, the writer retries or aborts instead of overwriting the other change. [Open table formats](/wiki/Open_table_format) such as [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) and [Apache Hudi](/wiki/Apache_Hudi) use OCC to let several engines write to one table on object storage, where long-held locks are impractical.<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="delta-cc" url="https://docs.delta.io/concurrency-control/" title="Concurrency control" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## Where does the idea come from?
+
+H. T. Kung and John T. Robinson described optimistic methods in "On optimistic methods for concurrency control" (ACM Transactions on Database Systems, volume 6, issue 2, June 1981). The paper presents two families of non-locking concurrency controls that rely mainly on backing up a transaction when it conflicts, "hoping" that conflicts will be rare, and discusses the workloads where this should beat locking.<Ref name="kung" url="https://doi.org/10.1145/319566.319567" title="On optimistic methods for concurrency control" author="H. T. Kung; John T. Robinson" publisher="ACM Transactions on Database Systems 6(2)" date="1981-06" accessDate="2026-12-08" />
+
+The trade-off is the same in a lakehouse. OCC wastes work only when two writers really collide; a lock would serialize every writer even when they touch different data.
+
+## How do table formats commit?
+
+All three formats follow the same outline:
+
+1. **Read** the current table version and plan the change.
+2. **Write** new data files and, for Iceberg, new manifests, without making them visible. Readers ignore files that no committed version references.
+3. **Validate and commit** by atomically installing a new table version that is based on the version read in step 1. If another writer installed a version first, check whether its change conflicts; if not, rebase and try again.
+
+The atomic step differs by format, and it is the part that object storage makes hard (see [Atomic rename and object storage](/wiki/Atomic_rename_and_object_storage)).
+
+### Apache Iceberg
+
+The Iceberg spec defines table state as a metadata file and makes every change by writing a new metadata file and replacing the old one with an atomic swap. Writers create metadata optimistically, assuming the current version will not change before they commit, and commit by swapping the table's metadata pointer from the base version to the new one. If the base is no longer current, the writer must retry against the new current version.<Ref name="ice-spec" /> Where the pointer lives is up to the catalog: a metastore or database updated with check-and-put, or, in the [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), a commit request whose "requirements" (such as `assert-ref-snapshot-id`) the server checks before applying the updates; a failed requirement returns HTTP 409 `CommitFailedException`, and the client may retry.<Ref name="ice-spec" /><Ref name="ice-rest" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="Iceberg REST Catalog API (open-api/rest-catalog-open-api.yaml, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The Java library retries only on `CommitFailedException`, with exponential backoff bounded by the `commit.retry.*` table properties (defaults: 4 retries, 100 ms minimum wait, 60 s maximum wait, 30 minutes total).<Ref name="ice-producer" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/SnapshotProducer.java" title="SnapshotProducer.java (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="ice-config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### Delta Lake
+
+The Delta protocol describes transactions as multi-version concurrency control: writers first optimistically write new data files, then commit by adding the next entry to the [transaction log](/wiki/Delta_Lake_transaction_log), a JSON file named with the next version number. Writers must never overwrite an existing log entry.<Ref name="delta-protocol" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md, Delta Lake 4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> The Delta documentation names the three stages read, write, and validate and commit; on a conflict the write fails with a concurrent modification exception.<Ref name="delta-cc" /> For tables with the `catalogManaged` table feature, the catalog that manages the table decides whether a commit attempt succeeded.<Ref name="delta-protocol" />
+
+### Apache Hudi
+
+Hudi publishes each commit atomically to its timeline, stamped with an instant time. For multiple writers it uses file-level OCC: writers that touch non-overlapping files both succeed, and when they touch the same files only one succeeds. Unlike Iceberg and Delta, Hudi's OCC mode requires a lock provider (for example ZooKeeper, Hive Metastore, DynamoDB, or a storage-based lock that uses conditional writes on a lock file), held briefly at critical sections. Hudi also has a `NON_BLOCKING_CONCURRENCY_CONTROL` mode in which writers can write to the same file group and readers and the compactor resolve the conflicts; it works only for merge-on-read tables with bucket indexes.<Ref name="hudi-cc" url="https://hudi.apache.org/docs/concurrency_control" title="Concurrency Control (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Comparison
+
+|  | Apache Iceberg | Delta Lake | Apache Hudi |
+|---|---|---|---|
+| **Unit of commit** | New table metadata file, installed by swapping the catalog's pointer<Ref name="ice-spec" /> | Next numbered JSON file in `_delta_log`<Ref name="delta-protocol" /> | Completed instant on the timeline<Ref name="hudi-cc" /> |
+| **Atomic primitive** | Catalog check-and-put; REST catalog requirements<Ref name="ice-spec" /><Ref name="ice-rest" /> | Put-if-absent or rename without overwrite through a LogStore; or the managing catalog<Ref name="delta-protocol" /><Ref name="delta-storage" url="https://docs.delta.io/delta-storage/" title="Storage configuration" publisher="Delta Lake" accessDate="2026-12-08" /> | Lock provider around the commit<Ref name="hudi-cc" /> |
+| **Conflict granularity** | Per operation: appends always apply; replaces and file deletes check that their files still exist; schema changes check the schema<Ref name="ice-spec" /> | Files read or removed by the transaction; metadata and protocol changes<Ref name="delta-cc" /> | Files (file groups) written<Ref name="hudi-cc" /> |
+| **Isolation options** | `serializable` (default) or `snapshot` for delete, update and merge<Ref name="ice-config" /> | `Serializable` or `WriteSerializable` (default) per table<Ref name="delta-iso" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/isolationLevels.scala" title="isolationLevels.scala (Delta Lake 4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> | OCC or non-blocking concurrency control between writers; MVCC with table services<Ref name="hudi-cc" /> |
+
+## Limitations
+
+OCC suits tables where most concurrent writes do not overlap, such as appends from many jobs. Under heavy contention, such as several jobs updating the same partition, the losing writers redo their work, sometimes repeatedly. Each format documents ways to avoid that: Delta recommends partitioning on, or adding explicit predicates for, the columns that separate concurrent operations, and Hudi added early conflict detection (experimental, off by default, since 0.13.0) to abort a doomed write before it finishes.<Ref name="delta-cc" /><Ref name="hudi-cc" /> The common conflicts and the retry settings are covered in [Commit conflict](/wiki/Commit_conflict).
+
+## See also
+
+- [Commit conflict](/wiki/Commit_conflict)
+- [Atomic rename and object storage](/wiki/Atomic_rename_and_object_storage)
+- [S3 conditional writes](/wiki/S3_conditional_writes)
+- [Data catalog](/wiki/Data_catalog)
+- [Open table format](/wiki/Open_table_format)
+
+## References
+
+<References />
