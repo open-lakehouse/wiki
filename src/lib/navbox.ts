@@ -21,7 +21,32 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     group: "Pipelines and orchestration",
     links: ["Spark Declarative Pipelines", "Structured Streaming", "Apache Airflow"],
   },
-  { group: "Agents", links: ["Agentic lakehouse", "Model Context Protocol"] },
+  {
+    group: "Agents",
+    links: [
+      "Agentic lakehouse",
+      "Model Context Protocol",
+      "Agent memory",
+      "Agent observability",
+      "AI gateway",
+      "LLM functions in SQL",
+    ],
+  },
+  {
+    group: "AI and ML",
+    links: [
+      "MLflow",
+      "MLflow tracing",
+      "LLM evaluation",
+      "Model serving",
+      ["VLLM", "vLLM"],
+      "Ollama",
+      "Unstructured data processing",
+      "Document parsing",
+      "Chunking (RAG)",
+      "Synthetic data generation",
+    ],
+  },
   { group: "How engines work", links: ["Executor", "Shuffle", "Partition", "Predicate pushdown"] },
   {
     group: "Data layout",
