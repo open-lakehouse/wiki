@@ -1,0 +1,93 @@
+---
+title: Attribute-based access control
+description: Attribute-based access control (ABAC) is an access control method that allows or denies each request by evaluating policies against attributes of the user, the resource, the action and sometimes the environment, instead of permissions granted to the user or their roles.
+categories: [Concepts, Glossary terms, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: NIST SP 800-162 (January 2014, updated 2019-08-02) and its CSRC publication page, the NIST CSRC RBAC project pages, the AWS Lake Formation tag-based access control guide, the BigQuery data masking introduction, the Databricks Unity Catalog ABAC overview and core concepts pages, the Trino 484 Open Policy Agent access control page, and the Apache Polaris 1.9.1 access control page
+infobox:
+  type: concept
+  also_known_as: ABAC; tag-based access control in some products
+  field: Data security, access control
+  introduced: NIST SP 800-162 (January 2014) gave a common definition
+  key_parts: Subject attributes, object attributes, operations, environment conditions, policies, a policy decision point (PDP) and a policy enforcement point (PEP)
+  implementations: "AWS Lake Formation LF-Tags, BigQuery policy tags, [Unity Catalog](/wiki/Unity_Catalog) ABAC policies, [Open Policy Agent](/wiki/Open_Policy_Agent) with [Trino](/wiki/Trino) or [Apache Polaris](/wiki/Apache_Polaris)"
+  related: "[Role-based access control](/wiki/Role-based_access_control), [Column masking](/wiki/Column_masking), [Row-level security](/wiki/Row-level_security), [Data catalog](/wiki/Data_catalog)"
+navbox: true
+---
+
+**Attribute-based access control** (**ABAC**) is an access control method in which each request is allowed or denied by evaluating policies against attributes of the user, the resource, the requested action and, sometimes, the environment, instead of against a list of permissions granted to the user or the user's roles. The US National Institute of Standards and Technology (NIST) set out a definition of ABAC in Special Publication 800-162, first published in January 2014 and last updated in August 2019.<Ref name="sp-page" url="https://csrc.nist.gov/pubs/sp/800/162/upd2/final" title="SP 800-162, Guide to Attribute Based Access Control (ABAC) Definition and Considerations" publisher="National Institute of Standards and Technology" accessDate="2026-12-08" /> In data platforms, ABAC usually means tagging tables and columns with labels such as `pii` or `department=sales`, and writing policies that grant, filter or mask data by tag, so that newly tagged data is governed without new grants.
+
+## How ABAC works
+
+NIST SP 800-162 describes an ABAC decision as a function of four inputs: attributes of the subject (the user or service making the request), attributes of the object (the resource), the operation requested, and environment conditions such as the time or location of the request, all checked against a set of policies.<Ref name="sp" url="https://nvlpubs.nist.gov/nistpubs/specialpublications/NIST.SP.800-162.pdf" title="NIST SP 800-162: Guide to Attribute Based Access Control (ABAC) Definition and Considerations" author="Hu, V. C.; Ferraiolo, D.; Kuhn, R.; et al." publisher="National Institute of Standards and Technology" date="2014-01" accessDate="2026-12-08" /> The guide lists the functional parts of such a system, which follow the XACML reference architecture:<Ref name="sp" />
+
+| Part | Role |
+|---|---|
+| Policy decision point (PDP) | Computes the access decision by evaluating the policies that apply. |
+| Policy enforcement point (PEP) | Enforces the decision, for example by refusing a request or rewriting a query. |
+| Policy information point (PIP) | Supplies attribute values the PDP needs. |
+| Policy administration point (PAP) | Where policies are written and managed. |
+
+The guide's main point is that ABAC does not need permissions to be assigned to a subject, or to the subject's roles or groups, before the request is made. Policies can be written without naming the users and objects they cover, and users and objects can be added without editing policies.<Ref name="sp" />
+
+## ABAC compared with RBAC
+
+[Role-based access control](/wiki/Role-based_access_control) (RBAC) grants permissions to roles and roles to users. NIST SP 800-162 treats RBAC, and access control lists, as special cases of ABAC that each use one attribute: a role, or an identity. The difference it names is that ABAC policies can express a Boolean rule over many attributes.<Ref name="sp" />
+
+|  | RBAC | ABAC |
+|---|---|---|
+| **Decision input** | The roles the user holds and the permissions granted to them<Ref name="nist-rbac" url="https://csrc.nist.gov/projects/role-based-access-control/faqs" title="Role Based Access Control: FAQs" publisher="National Institute of Standards and Technology" accessDate="2026-12-08" /> | Attributes of user, resource, action and environment, evaluated by a policy<Ref name="sp" /> |
+| **When access is set up** | Before the request: a grant links a role to an object | At request time: the policy is evaluated against current attributes<Ref name="sp" /> |
+| **New data** | Needs a new grant, unless the platform inherits grants from a parent object | Covered as soon as it carries a matching tag |
+| **Known problem** | "Role explosion": many narrow roles created to express conditions such as location or training<Ref name="sp" /> | Policies and attribute values must be kept correct; a missing or wrong tag changes access |
+
+In practice, data platforms combine the two. A grant model decides who may use a catalog or schema at all, and attribute-based policies decide which rows and columns each user sees inside it. Lake Formation, for example, recommends its tag-based method when a catalog has many objects, and still lets permissions be granted on named resources.<Ref name="lf" url="https://docs.aws.amazon.com/lake-formation/latest/dg/tag-based-access-control.html" title="Lake Formation tag-based access control" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+## ABAC in data platforms
+
+In data platforms the object attributes are usually tags on catalogs, schemas, tables and columns. The subject attributes are usually group membership or properties synced from an identity provider.
+
+| Platform | Attributes | What policies do |
+|---|---|---|
+| AWS Lake Formation | LF-Tags: key-value pairs such as `department=sales` on Data Catalog resources. Tables inherit tags from databases, and columns from tables; inherited values can be overridden.<Ref name="lf" /> | Principals are granted permissions on LF-Tag expressions; an operation is allowed when the principal's granted tag value matches the resource's tag value.<Ref name="lf" /> |
+| BigQuery | Policy tags in a taxonomy, assigned to columns.<Ref name="bq" url="https://cloud.google.com/bigquery/docs/column-data-masking-intro" title="Introduction to data masking (BigQuery)" publisher="Google Cloud" accessDate="2026-12-08" /> | A data policy maps a masking rule and principals to a policy tag; Google describes this as enabling attribute-based access control.<Ref name="bq" /> |
+| Databricks Unity Catalog | Governed tags on securable objects; identity attributes and request context attributes are in Beta.<Ref name="uc-abac" url="https://docs.databricks.com/aws/en/data-governance/unity-catalog/abac/" title="Attribute-based access control in Unity Catalog" publisher="Databricks" accessDate="2026-12-08" /> | Row filter and column mask policies attached to a catalog, schema or table select tables with a `WHEN` condition and columns with `MATCH COLUMNS`, using functions such as `has_tag_value('pii', 'email')`.<Ref name="uc-core" url="https://docs.databricks.com/aws/en/data-governance/unity-catalog/abac/core-concepts" title="Core concepts for attribute-based access control (ABAC)" publisher="Databricks" accessDate="2026-12-08" /> |
+| [Trino](/wiki/Trino) with [Open Policy Agent](/wiki/Open_Policy_Agent) | Whatever the Rego policy reads from the request and from OPA's own data | Policies are defined in OPA and Trino checks access privileges in OPA; optional OPA endpoints return row filters and column masks.<Ref name="trino-opa" url="https://trino.io/docs/484/security/opa-access-control.html" title="Open Policy Agent access control (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> |
+| [Apache Polaris](/wiki/Apache_Polaris) | Defined by an external policy decision point | Polaris's own model is RBAC; for advanced scenarios it can hand decisions to an external PDP such as OPA.<Ref name="polaris" url="https://polaris.apache.org/releases/1.9.1/managing-security/access-control/" title="Role-Based Access Control (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+
+In this split, the catalog or a policy service is the PDP and the query engine is the PEP. The engine is where a row filter or [column mask](/wiki/Column_masking) is actually applied, so an attribute-based policy protects data only for readers that go through an engine that enforces it.
+
+## Example
+
+A Unity Catalog column mask policy, from Databricks' documentation, that masks every column tagged `pii : email` in the `customers` schema unless the row's consent column, tagged `consent_to_contact`, is true:<Ref name="uc-core" />
+
+```sql
+CREATE FUNCTION mask_email_by_consent(email STRING, consent BOOLEAN)
+RETURNS STRING
+RETURN CASE WHEN consent = true THEN email ELSE '****@****.***' END;
+
+CREATE POLICY mask_email_with_consent
+ON SCHEMA customers
+COLUMN MASK mask_email_by_consent
+TO `account users`
+FOR TABLES
+MATCH COLUMNS has_tag_value('pii', 'email') AS m,
+  has_tag('consent_to_contact') AS c
+ON COLUMN m
+USING COLUMNS (c);
+```
+
+The policy names no table. It applies to every table in the schema, present or future, that has both tagged columns, and does not apply to a table that lacks either.<Ref name="uc-core" />
+
+## See also
+
+- [Role-based access control](/wiki/Role-based_access_control)
+- [Column masking](/wiki/Column_masking)
+- [Row-level security](/wiki/Row-level_security)
+- [Fine-grained access control](/wiki/Fine-grained_access_control)
+- [Open Policy Agent](/wiki/Open_Policy_Agent)
+
+## References
+
+<References />
