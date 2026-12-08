@@ -1,0 +1,91 @@
+---
+title: Apache Fluss
+description: Apache Fluss is an open source streaming storage system for real-time analytics. It stores append-only log tables and updatable primary-key tables, serves them with sub-second latency, and tiers their data into lake formats such as Apache Paimon and Apache Iceberg.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Fluss 1.0 documentation at tag v1.0.0 of apache/fluss (architecture, log tables, primary-key tables, merge engines, lakehouse overview, tiering service, union read), the v1.0.0 GitHub release notes, the Fluss downloads page, the Fluss blog posts of 2024-11-29 and 2025-07-10, and the Apache Incubator Fluss status page
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation); originally Alibaba Cloud"
+  initial_release: 2024 (open sourced)
+  latest_release: 1.0.0
+  latest_release_date: "2026-09-22"
+  written_in: Java
+  type_of: Streaming storage
+  license: Apache License 2.0
+  website: "[fluss.apache.org](https://fluss.apache.org)"
+  repo: "[github.com/apache/fluss](https://github.com/apache/fluss)"
+  related: "[Apache Paimon](/wiki/Apache_Paimon), [Apache Flink](/wiki/Apache_Flink), [Apache Kafka](/wiki/Apache_Kafka), [Apache Iceberg](/wiki/Apache_Iceberg)"
+navbox: true
+---
+
+**Apache Fluss** is an open source streaming storage system for real-time analytics. It stores append-only log tables and updatable primary-key tables, serves them with sub-second latency, and tiers their data into lake formats such as [Apache Paimon](/wiki/Apache_Paimon) and [Apache Iceberg](/wiki/Apache_Iceberg).<Ref name="lake" url="https://fluss.apache.org/docs/1.0/streaming-lakehouse/overview/" title="Lakehouse Overview (Fluss 1.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Its authors present it as an alternative to a separate message queue such as [Apache Kafka](/wiki/Apache_Kafka) in analytics pipelines, with data stored as tables that have schemas and that stay readable in the lake.<Ref name="oss" url="https://fluss.apache.org/blog/fluss-open-source/" title="Fluss is Now Open Source" author="Jark Wu and Giannis Polyzos" publisher="Apache Fluss" date="2024-11-29" accessDate="2026-12-08" /> It is a top-level project of the Apache Software Foundation.
+
+## History
+
+The Flink team at Alibaba Cloud started Fluss in July 2023. Alibaba announced the open-sourcing of the project, under the Apache License 2.0, on 29 November 2024.<Ref name="joins" url="https://fluss.apache.org/blog/fluss-joins-asf/" title="Fluss Joins the Apache Incubator" author="Jark Wu" publisher="Apache Fluss" date="2025-07-10" accessDate="2026-12-08" /><Ref name="oss" />
+
+Alibaba donated Fluss to the Apache Software Foundation. It entered the Apache Incubator on 2025-06-05 and graduated as a top-level project on 2026-07-16.<Ref name="incubator" url="https://incubator.apache.org/projects/fluss.html" title="Apache Fluss Project Incubation Status" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="joins" /> Fluss 1.0.0, the first release after graduation, was published on 2026-09-22 and is the latest stable release on 2026-12-08.<Ref name="rel" url="https://github.com/apache/fluss/releases/tag/v1.0.0" title="Apache Fluss 1.0.0" publisher="Apache Software Foundation (GitHub)" date="2026-09-22" accessDate="2026-12-08" /><Ref url="https://fluss.apache.org/downloads/" title="Downloads" publisher="Apache Fluss" accessDate="2026-12-08" />
+
+## Architecture
+
+A Fluss cluster has two kinds of server process.<Ref name="arch" url="https://fluss.apache.org/docs/1.0/concepts/architecture/" title="Architecture (Fluss 1.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Component | Role |
+|---|---|
+| **CoordinatorServer** | Keeps metadata, assigns tablets to servers, handles permissions, and coordinates table creation and deletion, rebalancing and failover |
+| **TabletServer** | Stores data and serves reads and writes. Each TabletServer holds a **LogStore**, an append-only log, and for primary-key tables also a **KvStore** |
+| **Remote storage** | Holds offloaded log segments and durable copies of KvStore data, which lowers storage cost, speeds up scaling and supports recovery |
+
+The LogStore works like a database binlog: records can only be appended, it serves low-latency streaming reads, and it is the write-ahead log from which the KvStore is restored. The KvStore holds the current rows of a primary-key table, supports updates, deletes and point lookups, and generates the table's changelog.<Ref name="arch" /> Fluss 1.0 added high availability for the CoordinatorServer, with leader election among several coordinators.<Ref name="rel" /> The 1.0 architecture page states that Fluss uses Apache ZooKeeper for coordination and metadata.<Ref name="arch" />
+
+Each table is split into **buckets**, the unit of parallelism and the smallest unit of storage for reads and writes. Log data is stored in [Apache Arrow](/wiki/Apache_Arrow) columnar format by default, which lets Fluss return only the columns a query asks for, even in a streaming read.<Ref name="log" url="https://fluss.apache.org/docs/1.0/table-design/table-types/log-table/" title="Log Table (Fluss 1.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Table types
+
+| Table type | Created by | Writes | Reads |
+|---|---|---|---|
+| Log table | `CREATE TABLE` without a primary key | Appends only<Ref name="log" /> | Streaming reads in write order within a bucket; no ordering across buckets<Ref name="log" /> |
+| Primary-key table | `CREATE TABLE` with `PRIMARY KEY` | Inserts, updates, deletes and partial updates by key<Ref name="pk" url="https://fluss.apache.org/docs/1.0/table-design/table-types/pk-table/" title="Primary Key Table (Fluss 1.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | A snapshot followed by the changelog by default; lookups by key or key prefix<Ref name="pk" /> |
+
+When several records with the same key reach a primary-key table, a merge engine decides the result. Fluss 1.0 has four: the default (keep the last row), first-row, versioned and aggregation.<Ref url="https://fluss.apache.org/docs/1.0/table-design/merge-engines/" title="Merge Engines (Fluss 1.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The changelog of a primary-key table can be read as a virtual table, `T$changelog`, whose rows carry the change types `insert`, `update_before`, `update_after` and `delete`.<Ref name="pk" />
+
+## Tiering into lake formats
+
+A table created with `'table.datalake.enabled' = 'true'` lives in two layers: recent data in Fluss, in Arrow format, and older data in a lake table in the configured lake format.<Ref name="union" url="https://fluss.apache.org/docs/1.0/streaming-lakehouse/union-read/" title="Union Read (Fluss 1.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="lake" /> The **tiering service**, an [Apache Flink](/wiki/Apache_Flink) job, reads the records that the lake table does not have yet, writes them in the configured format, and commits in two phases (first to the lake, then to the Fluss coordinator) to keep exactly-once semantics between the two layers. Fluss 1.0 can tier into Apache Paimon, Apache Iceberg, [Apache Hudi](/wiki/Apache_Hudi) and Lance.<Ref name="tier" url="https://fluss.apache.org/docs/1.0/streaming-lakehouse/tiering-service/" title="Tiering Service (Fluss 1.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+A query on such a table performs a **union read**, which merges the lake data with the newer data still in Fluss. Flink and [Apache Spark](/wiki/Apache_Spark) support union reads. For tables exposed through the Fluss lake catalog, such as Paimon and Iceberg tables, the `$lake` suffix reads only the lake data, and other engines can read the lake table directly through its catalog.<Ref name="union" /><Ref name="lake" />
+
+The Fluss documentation warns against changing the schema of a tiered lake table from another engine: the tiering job fails until the schemas match again. Columns should be added with `ALTER TABLE` on the Fluss table instead.<Ref name="tier" />
+
+## Example
+
+A Flink SQL log table with three buckets:<Ref name="log" />
+
+```sql
+CREATE TABLE log_table (
+  order_id BIGINT,
+  item_id BIGINT,
+  amount INT,
+  address STRING,
+  dt DATE
+)
+WITH ('bucket.num' = '3');
+```
+
+## Comparison with a message broker
+
+The Fluss documentation compares log tables to the typical uses of Apache Kafka.<Ref name="log" /> What Fluss adds to an append-only log is described in its own documentation: tables have schemas and columnar storage, so streaming reads can skip columns; primary-key tables keep the current row for each key and answer lookups by key; and a table with lake tiering enabled continues as a lake table without a separate ingestion job.<Ref name="log" /><Ref name="pk" /><Ref name="tier" /> See [Message queue vs event log](/wiki/Message_queue_vs_event_log) and [Stream table duality](/wiki/Stream_table_duality) for the underlying ideas.
+
+## See also
+
+- [Apache Paimon](/wiki/Apache_Paimon)
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [Apache Flink](/wiki/Apache_Flink)
+- [Streaming lakehouse](/wiki/Streaming_lakehouse)
+- [Stream table duality](/wiki/Stream_table_duality)
+
+## References
+
+<References />
