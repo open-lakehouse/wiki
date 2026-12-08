@@ -1,0 +1,85 @@
+---
+title: Dry run (pipelines)
+description: In data pipelines, a dry run is an execution of a pipeline's definition that checks it for errors, or shows what a real run would do, without writing the pipeline's output data.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide and python/pyspark/pipelines/cli.py at tag v4.3.0; the dbt docs for compile, parse, build and ref; the Airflow 3.4.0 CLI reference and best practices page; the SQLMesh CLI reference and plans page at tag v0.236.4
+infobox:
+  type: concept
+  also_known_as: Validation run
+  field: Data engineering
+  implementations: "`spark-pipelines dry-run`, `dbt parse`, `dbt compile`, `airflow dags list-import-errors`, `sqlmesh plan`"
+  related: "[Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines), [Data pipeline testing](/wiki/Data_pipeline_testing), [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+navbox: true
+---
+
+In data pipelines, a **dry run** is an execution of a pipeline's definition that checks it for errors, or shows what a real run would do, without writing the pipeline's output data. It catches mistakes such as a syntax error, a reference to a table that does not exist or a cycle in the dependencies before a scheduled run fails on them. The word means different things in different tools: some dry runs never touch the data platform, some query its metadata, and one command named `--dry-run` changes state. This page compares them.
+
+## What a dry run can check
+
+How much a dry run can check depends on how much the tool knows about the pipeline without running it. A tool that reads the pipeline as a graph of datasets can resolve every table and column reference; a tool that only knows tasks can check that the code loads and the graph is acyclic, but not what the tasks will do to data. This is one of the main practical differences between [declarative and imperative pipelines](/wiki/Declarative_vs_imperative_pipelines).
+
+The checks fall into three levels:
+
+1. **Parsing**: the code is valid Python, SQL, Jinja or YAML and the definition loads.
+2. **Graph validation**: every dependency resolves and the graph has no cycles.
+3. **Analysis**: each query is resolved against real schemas, so a missing table or column is reported.
+
+A dry run is not a test of results. It does not show that a query returns the right rows; that is the job of [data pipeline testing](/wiki/Data_pipeline_testing).
+
+## Comparison
+
+| Tool and command | Connects to the data platform | Parses code | Validates the graph | Resolves tables and columns | Writes output data |
+|---|---|---|---|---|---|
+| [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines): `spark-pipelines dry-run` | Yes (starts a Spark run) | Yes | Yes, including cycles | Yes | No<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [dbt](/wiki/dbt): `dbt parse` | No | Yes (Jinja and YAML) | Builds the graph from `ref()`<Ref name="ref" url="https://docs.getdbt.com/reference/dbt-jinja-functions/ref" title="About ref function" publisher="dbt Labs" accessDate="2026-12-08" /> | No | No<Ref name="parse" url="https://docs.getdbt.com/reference/commands/parse" title="About dbt parse command" publisher="dbt Labs" accessDate="2026-12-08" /> |
+| dbt: `dbt compile` | Yes, for metadata and introspective queries | Yes | Yes | No; the compiled SQL is not run | No<Ref name="compile" url="https://docs.getdbt.com/reference/commands/compile" title="About dbt compile command" publisher="dbt Labs" accessDate="2026-12-08" /> |
+| dbt: `dbt build --empty` | Yes | Yes | Yes | Yes; the model SQL runs, with refs and sources limited to zero rows | Builds the models, without reading input data<Ref name="build" url="https://docs.getdbt.com/reference/commands/build" title="About dbt build command" publisher="dbt Labs" accessDate="2026-12-08" /> |
+| [Apache Airflow](/wiki/Apache_Airflow): Dag parsing, `airflow dags list-import-errors` | No | Yes (imports the Dag files) | Only as far as the Dag must load | No | No<Ref name="airflowcli" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/cli-and-env-variables-ref.html" title="Command Line Interface and Environment Variables Reference (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Airflow: `airflow dags test` | Runs the tasks | Yes | Yes | Whatever the tasks do | Yes; it runs a real Dag run<Ref name="airflowcli" /> |
+| [SQLMesh](/wiki/SQLMesh): `sqlmesh plan` (without applying) | Reads SQLMesh's state | Yes, with SQLGlot | Yes | No | No, until the plan is applied<Ref name="plans" url="https://sqlmesh.readthedocs.io/en/stable/concepts/plans/" title="Plans" publisher="SQLMesh documentation" accessDate="2026-12-08" /> |
+| SQLMesh: `sqlmesh plan --dry-run` | Yes | Yes, with SQLGlot | Yes | No | Skips the backfill but applies a virtual update<Ref name="sqlmeshcli" url="https://github.com/SQLMesh/sqlmesh/blob/v0.236.4/docs/reference/cli.md" title="CLI reference (v0.236.4)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" /> |
+
+## Spark Declarative Pipelines
+
+In [Apache Spark](/wiki/Apache_Spark) 4.3.0, `spark-pipelines dry-run --spec <path>` launches a run that validates the pipeline's graph and checks for errors.<Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The programming guide says that the dry run neither reads nor writes data, and gives three kinds of error it catches: syntax errors in Python or SQL, analysis errors such as selecting from a table or column that does not exist, and graph validation errors such as cyclic dependencies.<Ref name="sdp" /> Because SDP evaluates the code that defines a pipeline several times while planning, dataset functions should contain only the code needed to define the dataset; code with side effects would also run during a dry run.<Ref name="sdp" /> The Airflow Spark provider's `SparkPipelinesOperator` can run `dry-run` as a step before `run`; see [Apache Airflow](/wiki/Apache_Airflow).
+
+## dbt
+
+`dbt parse` parses and validates a project and fails on Jinja or YAML syntax errors. It does not connect to the warehouse, so the manifest it writes contains no compiled SQL.<Ref name="parse" /> dbt builds the order of models from the `ref()` calls it finds while parsing.<Ref name="ref" />
+
+`dbt compile` goes further and generates the executable SQL for models, tests, analyses and snapshots without materializing anything. It needs a connection, because it caches metadata and runs introspective queries such as those in `run_query`; with `--no-introspect` it raises an error instead of running one. The compiled SQL can therefore depend on the warehouse's metadata at the time.<Ref name="compile" /> `dbt compile` does not run the SQL, so the warehouse does not check whether the referenced columns exist.
+
+The `--empty` flag of `dbt build` limits refs and sources to zero rows: the model SQL still runs against the warehouse, which checks it, but without expensive reads of input data.<Ref name="build" />
+
+## Apache Airflow
+
+Airflow has no single dry-run command for a Dag. Its first check is parsing: Dag files are Python, and top-level code in them runs every time a file is parsed, so the best practices page warns against database access, network calls and heavy computation at the top level.<Ref name="bp" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/best-practices.html" title="Best Practices (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In Airflow 3.4.0, `airflow dags list-import-errors` lists the Dags that failed to import, and `airflow dags report` shows the DagBag loading report.<Ref name="airflowcli" /> The best practices page gives a pytest test that loads a `DagBag` and asserts that `import_errors` is empty.<Ref name="bp" />
+
+`airflow dags test` is not a dry run: it executes one Dag run for a given logical date, by default without an executor. `airflow tasks test` runs one task without checking dependencies or recording its state in the database.<Ref name="airflowcli" /> Both run the task code, so they write whatever the tasks write. Some other Airflow commands do take `--dry-run`, for example `airflow backfill create`, which creates a [backfill](/wiki/Backfill).<Ref name="airflowcli" />
+
+## SQLMesh
+
+In SQLMesh, `sqlmesh plan` is the preview step: it lists added, removed and modified models with diffs and the intervals that would be backfilled, and nothing changes until the plan is applied.<Ref name="plans" /> Its `--dry-run` flag is different from the others on this page: it is an alias of `--skip-backfill`, which skips the backfill and creates only a virtual update of the environment. `--explain` explains the plan instead of applying it.<Ref name="sqlmeshcli" />
+
+## Example
+
+A check that could run in continuous integration before a merge, for a Spark Declarative Pipelines project and a dbt project:
+
+```bash
+spark-pipelines dry-run --spec pipelines/sales/spark-pipeline.yml
+dbt parse
+```
+
+## See also
+
+- [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)
+- [Data pipeline testing](/wiki/Data_pipeline_testing)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [SQLMesh](/wiki/SQLMesh)
+- [Apache Airflow](/wiki/Apache_Airflow)
+
+## References
+
+<References />
