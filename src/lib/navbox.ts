@@ -9,7 +9,7 @@ export const NAVBOX_TITLE = "Open lakehouse";
 export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }> = [
   {
     group: "Concepts",
-    links: ["Open lakehouse", "Agentic lakehouse", "Open table format", "Data catalog", "Medallion architecture", "Data lake"],
+    links: ["Open lakehouse", "Agentic lakehouse", "Open table format", "Data catalog", "Medallion architecture", "Data lake", "Data warehouse"],
   },
   { group: "Table formats", links: ["Apache Iceberg", "Delta Lake", "Apache Hudi", "Apache Parquet"] },
   {
