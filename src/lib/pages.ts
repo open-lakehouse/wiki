@@ -31,6 +31,8 @@ export interface PageSummary {
   verified?: string | undefined;
   /** The key to file the page under in category lists, when it isn't the title. */
   sort?: string | undefined;
+  /** The file whose GitHub history is the page's (Recent changes only). */
+  history?: string | undefined;
 }
 
 export function summarize(page: Page): PageSummary {

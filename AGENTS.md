@@ -26,8 +26,8 @@ Re-scan `.agents/` whenever the task changes.
 
 ## The project
 
-The Open Lakehouse Wiki, served at `openlakehouse.io/wiki`. It is moving from
-MediaWiki to an MDX site:
+The Open Lakehouse Wiki, served at `openlakehouse.io/wiki`. It moved from
+MediaWiki to an MDX site, and its pages are MDX files:
 
 | Part | Where |
 |---|---|
@@ -35,15 +35,13 @@ MediaWiki to an MDX site:
 | Pages, as MDX | `src/content/{wiki,category,project}/*.mdx` |
 | Writing guide for MDX pages | [`docs/mdx-content.md`](docs/mdx-content.md) |
 | What to write (neutral tone, citations, living persons) | [`docs/STYLE.md`](docs/STYLE.md) |
-| Converter from the MediaWiki sources | `scripts/convert-wiki/` (`bun run convert:wiki`), checked by `bun run check:content` |
-| MediaWiki (until the switch-over) | `content/**/*.wiki`, `config/`, `Dockerfile`, `docker-compose.yml`, `scripts/*.sh` |
+| Glossary, generated from the concept articles | `bun run build:glossary` (`scripts/build-glossary.ts`) |
+| The MediaWiki service, until it is retired | `config/`, `Dockerfile`, `docker-compose.yml`, `scripts/*.sh` |
 
-**Until the switch-over, `content/**/*.wiki` is the source and the MDX is
-generated from it.** Edit the `.wiki` file and rerun `bun run convert:wiki`;
-edits to the MDX are overwritten. For the same reason, the site's Edit on
-GitHub, View history and Create on GitHub links open the `.wiki` file
-(`sourceFile` in `src/lib/site.ts`). After the switch-over the `.wiki` files go,
-the MDX becomes the source, and `sourceFile` returns the MDX file.
+**The MDX files are the source.** Edit them directly; `bun run check:content`
+checks them. The pages were written in wikitext (`content/**/*.wiki`) until
+the switch to MDX, and that history stays in git: a converted page keeps the
+date of its last wikitext edit until its MDX changes (`src/lib/git-dates.ts`).
 
 ## Commands
 
@@ -53,13 +51,14 @@ bun install                          # strips proxy URLs from bun.lock afterward
 bun run dev                          # http://localhost:3000/wiki/Main_Page
 bun run build                        # prerenders every page
 bun run typecheck
-bun run convert:wiki && bun run check:content
+bun run check:content                # after changing pages
+bun run build:glossary               # after adding or editing a concept article
 ```
 
 ## Conventions
 
 - **Design:** MediaWiki's Vector 2022 skin, as the wiki looked on MediaWiki
-  with its `content/MediaWiki/Common.css.wiki`: Vector's layout, grays and
+  with its `MediaWiki:Common.css`: Vector's layout, grays and
   typography, with openlakehouse.io's brand tokens (Green primary, Blue
   accent, Yellow highlight, Navy ink) for links, boxes and the Main Page, in
   `src/styles/app.css`. Use the tokens, never hex.

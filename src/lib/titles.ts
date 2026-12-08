@@ -93,10 +93,3 @@ export function contentFile(key: string): string | undefined {
   const dir = ns === "main" ? "wiki" : ns;
   return `src/content/${dir}/${name}.mdx`;
 }
-
-/** The folder of wikitext that each folder of src/content/ is converted from, until the switch-over. */
-export const WIKITEXT_DIR: Record<string, string> = {
-  wiki: "content/Main",
-  category: "content/Category",
-  project: "content/Open_Lakehouse_Wiki",
-};
