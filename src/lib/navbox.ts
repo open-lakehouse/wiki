@@ -11,12 +11,12 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     group: "Concepts",
     links: ["Open lakehouse", "Agentic lakehouse", "Open table format", "Data catalog", "Medallion architecture"],
   },
-  { group: "Table formats", links: ["Apache Iceberg", "Delta Lake", "Apache Hudi", "Apache Parquet"] },
+  { group: "Table formats", links: ["Apache Iceberg", "Delta Lake", "Apache Hudi", "Apache Paimon", "Apache Parquet"] },
   {
     group: "Catalogs",
     links: ["Unity Catalog", "Apache Polaris", "Iceberg REST catalog", "Hive Metastore", "Project Nessie"],
   },
-  { group: "Engines", links: ["Apache Spark", "Spark Connect", "DuckDB", "Trino", "Apache Hive"] },
+  { group: "Engines", links: ["Apache Spark", "Spark Connect", "Apache Flink", "DuckDB", "Trino", "Apache Hive"] },
   {
     group: "Pipelines and orchestration",
     links: ["Spark Declarative Pipelines", "Structured Streaming", "Apache Airflow"],
@@ -46,7 +46,16 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["Trigger (Structured Streaming)", "Trigger"],
       ["TransformWithState", "transformWithState"],
       ["MapGroupsWithState and flatMapGroupsWithState", "mapGroupsWithState"],
+      "Stream table duality",
+      "Message queue vs event log",
+      "Kafka consumer group",
+      "Schema registry",
+      ["Flink checkpoint and savepoint", "Flink checkpoints and savepoints"],
     ],
+  },
+  {
+    group: "Streaming platforms",
+    links: ["Apache Kafka", "Kafka Connect", "Apache Pulsar", "Redpanda", "Apache Fluss"],
   },
   {
     group: "Spark APIs and legacy",
