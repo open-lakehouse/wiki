@@ -1,0 +1,54 @@
+---
+title: Push-based vs pull-based execution
+description: In a query engine, pull-based execution means each operator asks its input for the next batch of rows, while push-based execution means each operator sends its output to the next operator as soon as it has rows.
+categories: [Concepts, Glossary terms, Query engines]
+verified:
+  date: "2026-12-08"
+  against: the Apache Spark v4.3.0 source of WholeStageCodegenExec.scala (produce and consume), the DuckDB main-branch src/README.md, the Trino 484 Driver.java at tag 484, the Apache DataFusion main-branch execution_plan.rs, and the Velox main-branch operators documentation; the DuckDB version in which the change happened was not confirmed
+infobox:
+  type: concept
+  also_known_as: Pull model, push model, demand-driven and data-driven execution
+  field: Query execution
+  key_parts: Operator interface, control flow between operators, batch or row granularity, pipeline breakers
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (whole-stage code generation), [DuckDB](/wiki/DuckDB), [Trino](/wiki/Trino), [Velox](/wiki/Velox), Apache DataFusion"
+  related: "[Volcano model](/wiki/Volcano_model), [Whole-stage code generation](/wiki/Whole-stage_code_generation), [Narrow and wide transformations](</wiki/Narrow_and_wide_transformations>)"
+navbox: true
+---
+
+In a query engine, **push-based execution** means each operator sends its output to the next operator as soon as it has rows, and **pull-based execution** means each operator asks its input for the next batch of rows when it needs them. Both models run the same operators; they differ in which side starts each step, and that decides where the loops and function calls sit. The [Volcano model](/wiki/Volcano_model) is the classic pull design.
+
+## Comparison of engines
+
+The table lists how each engine's source or documentation describes the flow of rows. The engines are not all the same kind: a generated loop, an operator driver and a stream each give a different answer to the question.
+
+| Engine | How rows move | Where it is documented |
+|---|---|---|
+| Volcano model (research design) | Pull: a parent calls `next` on its child, which returns one record at a time | Graefe, 1994 |
+| [Apache Spark](/wiki/Apache_Spark) whole-stage code generation | Generated code: a child's `produce` calls its parent's `consume`, so the rows of one pipeline run in one generated loop | `WholeStageCodegenExec.scala`, v4.3.0 |
+| [DuckDB](/wiki/DuckDB) | Push: the README states that physical operators are executed using a push-based model | `src/README.md`, main branch |
+| [Trino](/wiki/Trino) | Driver: for each adjacent pair of operators, the driver calls `getOutput` on the upstream operator and `addInput` on the downstream one | `Driver.java`, tag 484 |
+| [Velox](/wiki/Velox) | Operators implement `addInput` and `getOutput` (through the template methods `doAddInput` and `doGetOutput`); the documentation does not name a single direction | Velox operator documentation, main branch |
+| Apache DataFusion | `execute` returns an async stream of record batches, and the consumer polls the stream | `execution_plan.rs`, main branch |
+
+## What the labels hide
+
+Trino's driver is neither a pure pull nor a pure push design. It pulls a page from an upstream operator, and pushes it into the next operator if that operator can accept input.<Ref name="trino-driver" url="https://github.com/trinodb/trino/blob/484/core/trino-main/src/main/java/io/trino/operator/Driver.java" title="Driver.java (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> Velox's documentation describes an operator interface with `addInput` and `getOutput`, and does not name a single direction for the whole pipeline.<Ref name="velox-ops" url="https://github.com/facebookincubator/velox/blob/main/velox/docs/develop/operators.rst" title="Operators (Velox documentation)" publisher="Velox project" accessDate="2026-12-08" />
+
+The DuckDB statement comes from its source tree, not from a release note. It describes the current main branch; this page does not give the release in which DuckDB changed its execution model.<Ref name="duckdb-readme" url="https://github.com/duckdb/duckdb/blob/main/src/README.md" title="DuckDB source README: execution layer (main branch)" publisher="DuckDB project" accessDate="2026-12-08" />
+
+## Why the direction matters
+
+In a pull design, each operator returns rows one call at a time, so control returns to a parent after every step. In a push design, a producer loops over its input and hands each row to the consumer. Spark's whole-stage code generation applies the push idea to one pipeline: the generated code for a child calls the parent's `consume` code for each row, so the operators of a pipeline are combined into generated code.<Ref name="wscg" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala" title="WholeStageCodegenExec.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Pipeline breakers, such as a sort or a hash join build, need all their input before they can emit output. Both models handle them, but they split the plan into pipelines at those points.
+
+## See also
+
+- [Volcano model](/wiki/Volcano_model)
+- [Whole-stage code generation](/wiki/Whole-stage_code_generation)
+- [Velox](/wiki/Velox)
+- [Trino](/wiki/Trino)
+
+## References
+
+<References />
