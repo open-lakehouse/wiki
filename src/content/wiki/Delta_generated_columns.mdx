@@ -1,0 +1,119 @@
+---
+title: Delta generated columns
+description: In Delta Lake, a generated column is a table column whose value is computed from a SQL expression over other columns when the writer does not supply one; identity columns are a related kind that assigns unique numbers.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: PROTOCOL.md at the v4.4.1 tag of delta-io/delta (sections Generated Columns, Identity Columns, Writer Version Requirements, Valid Feature Names); the Delta Lake batch documentation (Use generated columns, Use identity columns); the Delta feature compatibility page; the Delta 1.0.0 and 3.3.0 release notes; the GeneratedColumn.scala, IdentityColumnSuite.scala and delta-error-classes.json files at the v4.4.1 tag; the Apache Iceberg table spec at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: "Identity column (for the identity kind)"
+  field: Table formats
+  introduced: "Generated columns in Delta Lake 1.0.0 (experimental); identity columns in Delta Lake 3.3.0"
+  key_parts: "Generation expression stored as the `delta.generationExpression` column metadata; identity metadata under `delta.identity.*`"
+  implementations: "[Delta Lake](/wiki/Delta_Lake)"
+  related: "[Delta constraints](/wiki/Delta_constraints), [Partition pruning](/wiki/Partition_pruning), [Apache Iceberg](/wiki/Apache_Iceberg)"
+navbox: true
+---
+
+In [Delta Lake](/wiki/Delta_Lake), a **generated column** is a table column whose value is computed from a SQL expression over other columns when the writer does not supply one.<Ref name="protocol" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> If a writer does supply a value, that value must match the expression, or the write fails. Delta Lake also has **identity columns**, a related kind of generated column that assigns unique integers to inserted rows.<Ref name="batch" url="https://docs.delta.io/delta-batch/" title="Table batch reads and writes" publisher="Delta Lake project" accessDate="2026-12-08" /> The protocol defines both kinds, and this page covers both.
+
+## Generation expressions
+
+The schema of a table records a generated column in the metadata of that column, under the key `delta.generationExpression`, which holds a SQL expression string.<Ref name="protocol" /> The expression may refer only to columns that exist in the table and are not themselves generated columns.<Ref name="genfile" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/GeneratedColumn.scala" title="GeneratedColumn.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> Delta stores a generated column as an ordinary column, so it occupies storage like any other column.<Ref name="batch" />
+
+## Creating a table with generated columns
+
+The following statement creates a table whose `eventDate` column is computed from `eventTime`, and partitions the table by it:
+
+```sql
+CREATE TABLE events (
+  eventId BIGINT,
+  eventType STRING,
+  eventTime TIMESTAMP,
+  eventDate DATE GENERATED ALWAYS AS (CAST(eventTime AS DATE))
+) USING DELTA
+PARTITIONED BY (eventType, eventDate);
+
+-- eventDate is computed from eventTime and is not supplied by the writer
+INSERT INTO events (eventId, eventType, eventTime)
+VALUES (1, 'click', TIMESTAMP '2020-10-01 08:30:00');
+```
+
+The SQL form follows the one used in Delta's own test suite for the v4.4.1 release.<Ref name="idsuite" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/test/scala/org/apache/spark/sql/delta/IdentityColumnSuite.scala" title="IdentityColumnSuite.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> The Delta batch documentation shows the equivalent table builder API in Python and Scala.<Ref name="batch" />
+
+## Writes and enforcement
+
+A writer must enforce that every row written to the table satisfies `(<value> <=> <generation expression>) IS TRUE`, where `<=>` is the NULL-safe equality operator.<Ref name="protocol" /> In practice, a row that omits the column receives the computed value. A row that supplies the column must supply a value equal to the expression result, where two NULL values count as equal. Otherwise the write fails with an error.<Ref name="batch" />
+
+From Delta Lake 1.1.0, `MERGE` supports generated columns when the Spark setting `spark.databricks.delta.schema.autoMerge.enabled` is true.<Ref name="batch" />
+
+## Partition filters from generated partition columns
+
+When a partition column is a generated column defined by one of a fixed set of expressions, Delta Lake can add a partition filter to a query that filters on the base column alone. The documentation lists these expressions:<Ref name="batch" />
+
+- `CAST(col AS DATE)` where `col` is `TIMESTAMP`
+- `YEAR(col)`, with two, three or four partition columns built from `YEAR`, `MONTH`, `DAY` and `HOUR` of a `TIMESTAMP` column
+- `SUBSTRING(col, pos, len)` where `col` is `STRING`
+- `DATE_FORMAT(col, format)` where `col` is `TIMESTAMP`
+- `DATE_TRUNC(format, col)` where `col` is `TIMESTAMP` or `DATE`
+- `TRUNC(col, format)` where `col` is `TIMESTAMP` or `DATE`
+
+For example, if `eventDate` is a partition column defined as `CAST(eventTime AS DATE)`, a query that filters on `eventTime` within 2020-10-01 gets a generated filter on `eventDate`, so the documentation's example reads only the partition for 2020-10-01 even though the query has no predicate on `eventDate`. The documentation suggests checking the plan from `EXPLAIN` to confirm that the filter was added.<Ref name="batch" /> This is a form of [partition pruning](/wiki/Partition_pruning) that the engine derives from the table definition.
+
+## Restrictions on generation expressions
+
+The documentation allows any SQL function that always returns the same result for the same arguments, and excludes user-defined functions, aggregate functions, window functions and functions that return multiple rows.<Ref name="batch" /> The Delta source at v4.4.1 also rejects non-deterministic expressions, references to columns that do not exist, and expressions whose result type differs from the column type.<Ref name="genfile" /> The error classes for these cases include `DELTA_UDF_IN_GENERATED_COLUMN`, `DELTA_NON_DETERMINISTIC_EXPRESSION_IN_GENERATED_COLUMN` and `DELTA_GENERATED_COLUMNS_EXPR_TYPE_MISMATCH`.<Ref name="errors" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/resources/error/delta-error-classes.json" title="delta-error-classes.json (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+The protocol also forbids the `variant` type as the result of a generated column expression, although a variant column may be an input.<Ref name="protocol" />
+
+## Identity columns
+
+An **identity column** is a generated column of type `BIGINT` that the table fills with a new value for each inserted row when the writer does not give one. The optional start value and step size each default to 1, and a step of 0 is not allowed.<Ref name="batch" /> Values are unique and move in the direction of the step, but they are not guaranteed to be contiguous.<Ref name="batch" />
+
+Identity columns appeared in the open source project in Delta Lake 3.3.0, released on 6 January 2025.<Ref name="r330" url="https://github.com/delta-io/delta/releases/tag/v3.3.0" title="Delta Lake 3.3.0" publisher="GitHub" date="2025-01-06" accessDate="2026-12-08" /> The documentation describes the feature as supported in Delta Lake 3.3 and later.<Ref name="batch" />
+
+A column declared `GENERATED ALWAYS AS IDENTITY` rejects explicit values, and a column declared `GENERATED BY DEFAULT AS IDENTITY` accepts them. The table builder API uses `generatedAlwaysAs` and `generatedByDefaultAs` with an identity generator.<Ref name="batch" /> The documentation states that SQL APIs for identity columns are not yet supported, while Delta's test suite at v4.4.1 creates identity columns with SQL DDL such as `id BIGINT GENERATED ALWAYS AS IDENTITY (START WITH 10 INCREMENT BY 2)`.<Ref name="idsuite" /> Readers should check the documentation for the release they run.
+
+The documented limitations are:<Ref name="batch" />
+
+- Declaring an identity column disables concurrent transactions on the table.
+- A table cannot be partitioned by an identity column.
+- An identity column cannot be added, replaced or changed with `ALTER TABLE`, and the value of an existing row cannot be updated.
+- `CREATE TABLE ... AS SELECT` cannot define an identity column.
+- Values past the range of `LongType` cause the write to fail.
+
+`ALTER TABLE ... ALTER COLUMN ... SYNC IDENTITY` updates the stored identity metadata to match the values already in the column, after rows were written with explicit values.<Ref name="batch" /><Ref name="grammar" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/antlr4/io/delta/sql/parser/DeltaSqlBase.g4" title="DeltaSqlBase.g4 (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## Protocol requirements
+
+Generated columns need writer version 4, or writer version 7 with the `generatedColumns` table feature. Identity columns need writer version 6, or writer version 7 with the `identityColumns` table feature.<Ref name="protocol" /> The table below lists the first open source release that supports each kind.<Ref name="versioning" url="https://docs.delta.io/versioning/" title="How does Delta Lake manage feature compatibility?" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+| Feature | Minimum writer version | Table feature name | First open source release |
+|---|---|---|---|
+| Generated columns | 4 | `generatedColumns` | Delta Lake 1.0.0, as experimental support<Ref name="r100" url="https://github.com/delta-io/delta/releases/tag/v1.0.0" title="Delta Lake 1.0.0" publisher="GitHub" date="2021-05-24" accessDate="2026-12-08" /> |
+| Identity columns | 6 | `identityColumns` | Delta Lake 3.3.0<Ref name="r330" /> |
+
+The batch documentation carries a preview note on generated columns, which the feature compatibility page does not repeat.<Ref name="batch" /><Ref name="versioning" />
+
+## Comparison with Apache Iceberg
+
+The [Apache Iceberg](/wiki/Apache_Iceberg) table specification defines no generated column. It defines default values for fields, which fill in a value when a writer omits the field; the specification does not define them as expressions over other columns.<Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> For partitioning, Iceberg uses partition transforms such as `day` and `hour` in the partition spec, which derive partition values from a source column; the derived value is held in the partition tuple, not as a schema column.<Ref name="icespec" />
+
+| Question | Delta Lake | Apache Iceberg |
+|---|---|---|
+| Value computed from other columns | Generated column with a SQL expression | Not defined in the table spec |
+| Derived partition value | Generated partition column, with partition filters derived by the engine for a fixed set of expressions | Partition transforms such as `day` and `hour` in the partition spec |
+| Unique number per row | Identity column (`BIGINT`) | Not defined; the row lineage `_row_id` is assigned by the table when a row is first added<Ref name="icespec" /> |
+
+## See also
+
+- [Delta Lake](/wiki/Delta_Lake)
+- [Delta constraints](/wiki/Delta_constraints)
+- [Partition pruning](/wiki/Partition_pruning)
+- [Partition](/wiki/Partition)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+
+## References
+
+<References />
