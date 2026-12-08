@@ -1,0 +1,68 @@
+---
+title: File format vs table format
+description: A file format defines how data is laid out inside one file; a table format defines which files make up a table, at which version, with which schema and partitioning.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the parquet-format README at apache-parquet-format-2.14.0, the Apache ORC docs at v2.3.1 (acid.md), the Avro specification at release-1.12.2, the Apache Iceberg spec at apache-iceberg-1.12.0, the Delta Lake protocol at v4.4.1, HoodieFileFormat.java at Apache Hudi release-1.2.1, and the Lance format specification at v15.0.0
+infobox:
+  type: concept
+  field: Data storage formats
+  key_parts: Data files (file format); metadata that lists files, schema, partitions and snapshots (table format)
+  implementations: "File formats: [Apache Parquet](/wiki/Apache_Parquet), [Apache ORC](/wiki/Apache_ORC), [Apache Avro](/wiki/Apache_Avro), [Lance](/wiki/Lance_file_format), [Vortex](/wiki/Vortex_file_format). Table formats: [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Open table format](/wiki/Open_table_format), [Row-oriented vs column-oriented storage](/wiki/Row-oriented_vs_column-oriented_storage)"
+navbox: true
+---
+
+A **file format** defines how data is laid out inside one file; a **table format** defines which files make up a table, at which version, with which schema and partitioning. [Apache Parquet](/wiki/Apache_Parquet), [Apache ORC](/wiki/Apache_ORC) and [Apache Avro](/wiki/Apache_Avro) are file formats. [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) and [Apache Hudi](/wiki/Apache_Hudi) are table formats, and they store their data in files of one of those file formats. The two words are often confused because both are called "formats" and because some projects, such as [Lance](/wiki/Lance_file_format), define both layers.
+
+## What each layer defines
+
+A file format answers questions about one file: how values are encoded and compressed, where each column or record starts, and what schema and statistics the file carries. A Parquet file, for example, holds row groups, column chunks and pages, and its footer records where every column chunk starts.<Ref name="pqreadme" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/README.md" title="parquet-format README (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> An Avro container file holds a header with the writer's schema, followed by blocks of records.<Ref name="avro" url="https://github.com/apache/avro/blob/release-1.12.2/doc/content/en/docs/%2B%2Bversion%2B%2B/Specification/_index.md" title="Apache Avro Specification (release-1.12.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+A table format answers questions about many files over time: which files belong to the current version of the table, how a change is committed atomically, how the schema and partitioning evolve, and how readers see a consistent snapshot. The Iceberg specification states its goals as serializable isolation, scan planning with a constant number of remote calls, and full schema and partition evolution.<Ref name="iceberg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In Delta Lake, readers see one consistent snapshot of a table by using the transaction log to choose which data files to process.<Ref name="delta" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## Comparison
+
+|  | File format | Table format |
+|---|---|---|
+| **Unit** | One file | A table: a set of files plus metadata |
+| **Defines** | Encodings, compression, layout of columns or records, per-file schema and statistics | Membership of files, snapshots and versions, commits, schema evolution, partitioning, row-level deletes |
+| **Statistics** | Per file, row group or page (for example Parquet column statistics)<Ref name="pqreadme" /> | Per file, kept in table metadata so that planners can skip files (for example Iceberg manifests)<Ref name="iceberg" /> |
+| **Concurrency** | None; a file is written once | Atomic commits, optimistic concurrency |
+| **Examples** | Parquet, ORC, Avro, Lance file, Vortex | Iceberg, Delta Lake, Hudi, Lance table |
+
+## Which file formats each table format uses
+
+| Table format | Data file formats | Metadata files |
+|---|---|---|
+| Apache Iceberg | Parquet, Avro or ORC<Ref name="iceberg" /> | JSON table metadata; manifests stored as Avro in format versions 1 to 3<Ref name="iceberg" /> |
+| Delta Lake | Parquet<Ref name="delta" /> | JSON commit files in `_delta_log`, with Parquet or JSON checkpoints<Ref name="delta" /> |
+| Apache Hudi (1.2.1) | Parquet, ORC, or Lance (Lance with the Spark engine only)<Ref name="hudi" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/model/HoodieFileFormat.java" title="HoodieFileFormat.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Log files for merge-on-read changes and the archived timeline; HFile for the metadata table<Ref name="hudi" /> |
+| Lance table | Lance files<Ref name="lance" url="https://github.com/lance-format/lance/blob/v15.0.0/docs/src/format/index.md" title="Lance Lakehouse Format Specifications (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" /> | One manifest per table version<Ref name="lancetable" url="https://github.com/lance-format/lance/blob/v15.0.0/docs/src/format/table/index.md" title="Lance Table Format (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" /> |
+
+## Before table formats
+
+Before table formats, a "table" in the Hadoop ecosystem was usually a directory of files whose layout followed Apache Hive conventions. The ORC documentation notes that in Hive the only way to add data to a table atomically was to add a new partition, and that updating or deleting data required removing a partition and adding it back, which was not atomic.<Ref name="orcacid" url="https://github.com/apache/orc/blob/v2.3.1/site/_docs/acid.md" title="ACID support (Apache ORC v2.3.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Hive ACID tables solved this for ORC files with base and delta directories; table formats solve it for any engine by keeping an explicit list of files in metadata.
+
+## Projects that define both layers
+
+The Lance project defines a file format, a table format, index formats and catalog specifications as separate layers. Its specification says that only table readers and writers, and index readers and writers, need to understand the on-disk file layout.<Ref name="lance" /> Iceberg also uses its own file formats for some metadata, such as Puffin files for statistics; the spec lists `puffin` alongside `avro`, `orc` and `parquet` as file format names.<Ref name="iceberg" />
+
+## Why the distinction matters
+
+The same Parquet file can be part of tables in more than one table format, which is what metadata translation and dual-format features build on. A feature of the file format, such as a new [Parquet encoding](/wiki/Parquet_encodings) or [logical type](/wiki/Logical_type), still has to be allowed by the table format and supported by every reader of the table. Conversely, table format features such as [time travel](</wiki/Time_travel_(SQL)>) or [deletion vectors](/wiki/Deletion_vector) do not depend on which file format holds the rows.
+
+## See also
+
+- [Open table format](/wiki/Open_table_format)
+- [Row-oriented vs column-oriented storage](/wiki/Row-oriented_vs_column-oriented_storage)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Apache ORC](/wiki/Apache_ORC)
+- [Apache Avro](/wiki/Apache_Avro)
+- [Lance file format](/wiki/Lance_file_format)
+- [Vortex file format](/wiki/Vortex_file_format)
+
+## References
+
+<References />
