@@ -1,0 +1,86 @@
+---
+title: Cluster autoscaling
+description: "Cluster autoscaling, in Kubernetes, is the automatic adding of nodes when pods cannot be scheduled and removing of nodes that are no longer needed; the two node autoscalers sponsored by Kubernetes SIG Autoscaling are Cluster Autoscaler and Karpenter."
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-08"
+  against: the Kubernetes node autoscaling and pod termination docs, the kubernetes/autoscaler Cluster Autoscaler FAQ and AWS provider README (master branch), the karpenter.sh disruption and NodePools docs, the kubernetes-sigs/karpenter README and v1.0.0 release, kubernetes/org issue 4258, and the Spark 4.3.0 Running on Kubernetes, configuration and job scheduling pages
+infobox:
+  type: concept
+  also_known_as: Node autoscaling
+  field: Cluster management
+  key_parts: Provisioning (scale up), consolidation (scale down), node groups or NodePools, disruption controls
+  implementations: "Kubernetes Cluster Autoscaler, Karpenter"
+  related: "[Dynamic allocation](/wiki/Dynamic_allocation), [Spark on Kubernetes](/wiki/Spark_on_Kubernetes), [Spot instances (data processing)](</wiki/Spot_instances_(data_processing)>), [Executor decommissioning](/wiki/Executor_decommissioning)"
+navbox: true
+---
+
+**Cluster autoscaling**, in Kubernetes, is the automatic adding of nodes when pods cannot be scheduled and removing of nodes that are no longer needed; the two node autoscalers sponsored by Kubernetes SIG Autoscaling are **Cluster Autoscaler** and **Karpenter**.<Ref name="k8s-na" url="https://kubernetes.io/docs/concepts/cluster-administration/node-autoscaling/" title="Node Autoscaling" publisher="The Kubernetes Authors" accessDate="2026-12-08" /> Kubernetes calls the two directions *provisioning* and *consolidation*. For data engines such as [Apache Spark](/wiki/Apache_Spark) on Kubernetes, cluster autoscaling is the layer under the engine's own scaling: Spark's [dynamic allocation](/wiki/Dynamic_allocation) asks for executor pods, and the node autoscaler decides whether there are nodes to run them.
+
+## How does node autoscaling decide?
+
+Both autoscalers react to pods, not to CPU load. Provisioning starts when pods cannot be scheduled on existing nodes, and the new nodes are sized to the pods' resource requests. Consolidation also looks only at requests, not at real usage.<Ref name="k8s-na" /> A metric-based autoscaler that watches CPU usage is a different tool, and the Cluster Autoscaler FAQ notes that such autoscalers do not consider pods when scaling.<Ref name="ca-faq" url="https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md" title="Cluster Autoscaler FAQ" publisher="Kubernetes SIG Autoscaling (GitHub)" accessDate="2026-12-08" />
+
+## How does Cluster Autoscaler work?
+
+Cluster Autoscaler adds or removes nodes in pre-configured **node groups**, which usually map to a cloud provider resource such as a group of virtual machines; on AWS these are EC2 Auto Scaling groups.<Ref name="k8s-na" /><Ref name="ca-aws" url="https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/cloudprovider/aws/README.md" title="Cluster Autoscaler on AWS" publisher="Kubernetes SIG Autoscaling (GitHub)" accessDate="2026-12-08" /> It scales up when pods failed to schedule because of insufficient resources and a node like the existing ones would help, and it re-evaluates the cluster every `--scan-interval` (default 10 seconds). When more than one node group could fit the pods, an **expander** chooses; the default, `least-waste`, picks the group that would have the least idle CPU after scale-up.<Ref name="ca-faq" />
+
+Scale-down removes a node that has been unneeded for `--scale-down-unneeded-time` (default 10 minutes). A node is unneeded when the sum of its pods' CPU or memory requests is below `--scale-down-utilization-threshold` (default 0.5) of its allocatable resources and all of its important pods can be moved elsewhere.<Ref name="ca-faq" /> Several kinds of pod block scale-down, including pods with a restrictive PodDisruptionBudget, pods not created by a controller such as a Deployment or Job, pods with local storage, and pods annotated `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. The annotation with value `"true"` lets Cluster Autoscaler evict a pod that would otherwise block.<Ref name="ca-faq" />
+
+## How does Karpenter work?
+
+Karpenter watches for pods that the scheduler has marked unschedulable, evaluates their constraints (resource requests, node selectors, affinities, tolerations and topology spread constraints), provisions nodes that meet them, and removes nodes that are no longer needed.<Ref name="kp-readme" url="https://github.com/kubernetes-sigs/karpenter" title="kubernetes-sigs/karpenter" publisher="GitHub" accessDate="2026-12-08" /> Instead of node groups, it reads **NodePool** constraints from the operator and creates individual virtual machines directly.<Ref name="k8s-na" /> Cloud providers integrate with it as a library; there are AWS and Azure providers among others.<Ref name="k8s-na" /><Ref name="kp-readme" />
+
+Karpenter has several ways to remove nodes, called disruption methods. **Consolidation** removes empty nodes or replaces nodes with cheaper ones, under the policy `WhenEmpty` (only empty nodes) or `WhenEmptyOrUnderutilized`. **Drift** replaces nodes that no longer match their NodePool. **Expiration** removes nodes older than `expireAfter`, and **interruption** reacts to spot interruption warnings and maintenance events. Consolidation and drift are rate-limited by disruption budgets, which default to 10% of nodes.<Ref name="kp-dis" url="https://karpenter.sh/docs/concepts/disruption/" title="Disruption" publisher="Karpenter (Kubernetes SIG Autoscaling)" accessDate="2026-12-08" /> `consolidateAfter`, the time Karpenter waits for new work before it considers a node for consolidation, defaults to `0s`.<Ref name="kp-np" url="https://karpenter.sh/docs/concepts/nodepools/" title="NodePools" publisher="Karpenter (Kubernetes SIG Autoscaling)" accessDate="2026-12-08" />
+
+## Cluster Autoscaler compared with Karpenter
+
+|  | Cluster Autoscaler | Karpenter |
+|---|---|---|
+| **Unit it scales** | Pre-configured node groups<Ref name="k8s-na" /> | Individual nodes from NodePool constraints<Ref name="k8s-na" /> |
+| **Node shapes** | Fixed per node group; no auto-provisioning<Ref name="k8s-na" /> | Auto-provisioned within the NodePool's constraints<Ref name="k8s-na" /> |
+| **Cloud integrations** | Built into the project, for many providers<Ref name="k8s-na" /> | A library that each provider builds on; fewer providers<Ref name="k8s-na" /> |
+| **Scale-down** | Removes specific unneeded nodes after `scale-down-unneeded-time`<Ref name="ca-faq" /> | Consolidation, drift, expiration and interruption, limited by disruption budgets<Ref name="kp-dis" /> |
+| **Pod opt-out** | `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`<Ref name="ca-faq" /> | `karpenter.sh/do-not-disrupt: "true"` (voluntary disruption only)<Ref name="kp-dis" /> |
+| **Spot interruption handling** | Not described in the FAQ | Built in; on AWS it needs an SQS interruption queue<Ref name="kp-dis" /> |
+
+## How does cluster autoscaling interact with Spark?
+
+**Scale-up from pending executors.** With dynamic allocation, Spark requests more executors when tasks have been pending for `spark.dynamicAllocation.schedulerBacklogTimeout` (default 1 second).<Ref name="config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> On Kubernetes, the new executor pods stay pending until a node fits them, and those pending pods are what both autoscalers act on. Spark creates executor pods in rounds of `spark.kubernetes.allocation.batch.size` (default 20).<Ref name="k8s" url="https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html" title="Running Spark on Kubernetes (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The executor's pod requests, not its JVM settings alone, set the node size: the pod's memory request is `spark.executor.memory` plus `spark.executor.memoryOverhead`.<Ref name="k8s" />
+
+**Scale-down and shuffle data.** Spark executors on Kubernetes write shuffle and spill files to `emptyDir` volumes by default.<Ref name="k8s" /> Cluster Autoscaler treats an `emptyDir` that does not use the `Memory` medium as local storage, and by default (`--skip-nodes-with-local-storage=true`) it does not delete nodes with such pods unless they are annotated safe to evict, or the volumes are listed in `cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes`.<Ref name="ca-faq" /> With Karpenter, annotating executor pods with `karpenter.sh/do-not-disrupt` excludes their nodes from consolidation; the annotation can also take a duration, such as `"30m"`, measured from when the pod starts running.<Ref name="kp-dis" />
+
+**Releasing nodes cleanly.** When an autoscaler drains a node, its executor pods are evicted. With `spark.decommission.enabled`, Spark's `preStop` hook starts [executor decommissioning](/wiki/Executor_decommissioning), which can migrate shuffle and cached blocks before the executor exits.<Ref name="k8s" /><Ref name="config" /> That work has to finish within the pod's termination grace period, 30 seconds by default.<Ref name="podterm" url="https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/" title="Pod termination" publisher="The Kubernetes Authors" accessDate="2026-12-08" /> Spark can also label pods that are being decommissioned (`spark.kubernetes.executor.decommissionLabel`, since 3.3.0) for use with pod disruption budgets and deletion costs.<Ref name="k8s" />
+
+**Drivers.** Spark assumes driver and executor pods never restart, and deleting the driver pod ends the application.<Ref name="k8s" /> A driver pod annotated `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` or `karpenter.sh/do-not-disrupt: "true"` is protected from voluntary scale-down, but not from Karpenter's forceful methods such as expiration and interruption.<Ref name="ca-faq" /><Ref name="kp-dis" />
+
+### Example
+
+Spark adds annotations to its pods with `spark.kubernetes.driver.annotation.[AnnotationName]` and `spark.kubernetes.executor.annotation.[AnnotationName]`.<Ref name="k8s" /> This configuration protects the driver from voluntary disruption by either autoscaler, and the executors from Karpenter consolidation for their first two hours:
+
+```text
+spark.kubernetes.driver.annotation.karpenter.sh/do-not-disrupt                       true
+spark.kubernetes.driver.annotation.cluster-autoscaler.kubernetes.io/safe-to-evict    false
+spark.kubernetes.executor.annotation.karpenter.sh/do-not-disrupt                     2h
+spark.decommission.enabled                                                           true
+spark.storage.decommission.enabled                                                   true
+```
+
+A [pod template](/wiki/Spark_Kubernetes_pod_template) can set the same annotations.
+
+## History of Karpenter
+
+AWS created Karpenter after SIG Autoscaling suggested exploring its proposed changes to node autoscaling in a separate project instead of in Cluster Autoscaler. In May 2023 AWS asked to make Karpenter a SIG Autoscaling subproject and to move its core library from `aws/karpenter-core` to `kubernetes-sigs/karpenter`, with cloud provider implementations maintained separately; the request was approved and closed in December 2023.<Ref name="org4258" url="https://github.com/kubernetes/org/issues/4258" title="REQUEST: Migrate github.com/aws/karpenter-core (kubernetes/org#4258)" publisher="GitHub" accessDate="2026-12-08" /> Karpenter v1.0.0 was released on 14 August 2024.<Ref url="https://github.com/kubernetes-sigs/karpenter/releases/tag/v1.0.0" title="Release v1.0.0 (kubernetes-sigs/karpenter)" publisher="GitHub" date="2024-08-14" accessDate="2026-12-08" /> The latest release of `kubernetes-sigs/karpenter` on 8 December 2026 was v1.15.2, published on 4 December 2026.<Ref url="https://github.com/kubernetes-sigs/karpenter/releases" title="Releases (kubernetes-sigs/karpenter)" publisher="GitHub" accessDate="2026-12-08" />
+
+## See also
+
+- [Dynamic allocation](/wiki/Dynamic_allocation)
+- [Spot instances (data processing)](</wiki/Spot_instances_(data_processing)>)
+- [Kubernetes for data workloads](/wiki/Kubernetes_for_data_workloads)
+- [Spark on Kubernetes](/wiki/Spark_on_Kubernetes)
+- [Executor decommissioning](/wiki/Executor_decommissioning)
+- [Spark Kubernetes shuffle storage](/wiki/Spark_Kubernetes_shuffle_storage)
+
+## References
+
+<References />
