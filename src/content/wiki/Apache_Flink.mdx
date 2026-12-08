@@ -1,0 +1,97 @@
+---
+title: Apache Flink
+description: Apache Flink is an open source framework and distributed processing engine for stateful computations over unbounded and bounded data streams, with DataStream, Table and SQL APIs.
+categories: [Query engines, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the flink.apache.org downloads page and the 2.0.0, 2.3.0 and 2.3.1 release announcements, the Flink 2.3.1 documentation (Flink Architecture, Stateful Stream Processing, Dynamic Tables, State Backends, Checkpointing, Concepts overview, SQL overview, Kafka connector), the Apache Incubator status page for Flink, the ASF announcement of 12 January 2015, the apache/flink GitHub repository, and arXiv 1506.08603
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation)"
+  initial_release: Entered the Apache Incubator in April 2014 (from the Stratosphere research project)
+  latest_release: 2.3.1
+  latest_release_date: "2026-12-05"
+  written_in: Java
+  type_of: Stream and batch processing engine
+  license: Apache License 2.0
+  website: "[flink.apache.org](https://flink.apache.org)"
+  repo: "[github.com/apache/flink](https://github.com/apache/flink)"
+  related: "[Apache Spark](/wiki/Apache_Spark), [Apache Kafka](/wiki/Apache_Kafka), [Apache Paimon](/wiki/Apache_Paimon), [Apache Fluss](/wiki/Apache_Fluss), [Flink checkpoint and savepoint](/wiki/Flink_checkpoint_and_savepoint)"
+navbox: true
+---
+
+**Apache Flink** is an open source framework and distributed processing engine for stateful computations over unbounded and bounded data streams.<Ref name="what" url="https://flink.apache.org/what-is-flink/flink-architecture/" title="What is Apache Flink? Architecture" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A Flink program is a dataflow of operators that keep state, react to [event time](/wiki/Event_time_and_processing_time) and recover from failures through periodic snapshots of that state. In an [open lakehouse](/wiki/Open_lakehouse), Flink is commonly used to read event streams from systems such as [Apache Kafka](/wiki/Apache_Kafka) and write them continuously into tables in formats such as [Apache Iceberg](/wiki/Apache_Iceberg) and [Apache Paimon](/wiki/Apache_Paimon).
+
+## History
+
+Flink has its roots in the Stratosphere research project, which started in 2009 at TU Berlin together with other universities in Berlin and later in Europe.<Ref name="tlp" url="https://news.apache.org/foundation/entry/the_apache_software_foundation_announces69" title="The Apache Software Foundation Announces Apache Flink as a Top-Level Project" publisher="Apache Software Foundation" date="2015-01-12" accessDate="2026-12-08" /> The project entered the Apache Incubator on 14 April 2014, where Stratosphere voted to change its name to Flink, and it graduated on 17 December 2014.<Ref name="incubator" url="https://incubator.apache.org/projects/flink.html" title="Flink Incubation Status" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The ASF announced Flink as a top-level project on 12 January 2015.<Ref name="tlp" />
+
+Flink 2.0.0, released on 24 March 2025, was the first major release since Flink 1.0. It removed the DataSet API, the Scala DataStream and DataSet APIs, the legacy `SourceFunction`, `SinkFunction` and SinkV1 interfaces, and the per-job deployment mode, and it ended support for Java 8. The release notes state that state compatibility is not guaranteed between 1.x and 2.x.<Ref name="f20" url="https://flink.apache.org/2025/03/24/apache-flink-2.0.0-a-new-era-of-real-time-data-processing/" title="Apache Flink 2.0.0: A new Era of Real-Time Data Processing" publisher="Apache Software Foundation" date="2025-03-24" accessDate="2026-12-08" />
+
+Flink 2.3.0 was released on 25 June 2026 and 2.3.1, its first bug-fix release, on 5 December 2026.<Ref name="f230" url="https://flink.apache.org/2026/06/25/apache-flink-2.3.0-release-announcement/" title="Apache Flink 2.3.0 Release Announcement" publisher="Apache Software Foundation" date="2026-06-25" accessDate="2026-12-08" /><Ref name="f231" url="https://flink.apache.org/2026/12/05/apache-flink-2.3.1-release-announcement/" title="Apache Flink 2.3.1 Release Announcement" publisher="Apache Software Foundation" date="2026-12-05" accessDate="2026-12-08" /> The 1.x line continues as Flink 1.20, which the downloads page marks as long-term support (LTS); 1.20.6 was released on the same day as 2.3.1.<Ref name="dl" url="https://flink.apache.org/downloads/" title="Downloads" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://flink.apache.org/2026/12/05/apache-flink-1.20.6-release-announcement/" title="Apache Flink 1.20.6 Release Announcement" publisher="Apache Software Foundation" date="2026-12-05" accessDate="2026-12-08" />
+
+## Architecture
+
+The Flink runtime has two kinds of processes: a **JobManager** and one or more **TaskManagers**. A client prepares the dataflow and sends it to the JobManager.<Ref name="arch" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/flink-architecture/" title="Flink Architecture (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Component | Role |
+|---|---|
+| ResourceManager (in the JobManager) | Allocates and provisions resources and manages task slots, the unit of resource scheduling<Ref name="arch" /> |
+| Dispatcher (in the JobManager) | Provides a REST interface to submit applications and starts a JobMaster for each job<Ref name="arch" /> |
+| JobMaster (in the JobManager) | Manages the execution of one job<Ref name="arch" /> |
+| TaskManager | A JVM process (a worker) that runs the tasks of a dataflow and buffers and exchanges data streams. Its task slots each take a fixed share of its managed memory<Ref name="arch" /> |
+
+Jobs run either on a long-running **session cluster** shared by several jobs or on an **application cluster** dedicated to one application. The two differ mainly in cluster lifecycle and resource isolation.<Ref name="arch" /> The [Executor](/wiki/Executor) page compares a Flink TaskManager with a Spark executor and a Trino worker.
+
+## APIs
+
+Flink offers several levels of abstraction. The lowest is stateful, timely stream processing through the `ProcessFunction`, embedded in the **DataStream API**. Above it are the **Table API**, a declarative API centred on tables, and **SQL**, which has the same semantics and expressiveness as the Table API but is written as SQL queries.<Ref name="concepts" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/overview/" title="Concepts (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Table API is available for Java, Scala and Python and shares its engine with Flink SQL.<Ref url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/table/overview/" title="Table API & SQL (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Flink's SQL support is based on Apache Calcite.<Ref url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/sql/reference/overview/" title="SQL (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Flink SQL runs streaming queries over **dynamic tables**: a stream is interpreted as a table that changes over time, a continuous query over it produces another dynamic table, and that result is turned back into a stream of changes. The documentation states that the output of a continuous query is always semantically equivalent to running the same query in batch mode on a snapshot of the input tables.<Ref name="dyn" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/sql-table-concepts/dynamic_tables/" title="Dynamic Tables (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> This is one implementation of [stream table duality](/wiki/Stream_table_duality).
+
+## State and fault tolerance
+
+Flink operators can keep **keyed state**, an embedded key/value store partitioned by the stream's key. Keyed state is organized into key groups, the unit by which Flink redistributes state when parallelism changes; there are as many key groups as the configured maximum parallelism.<Ref name="ssp" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/" title="Stateful Stream Processing (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See [Stateful stream processing](/wiki/Stateful_stream_processing) for how this compares with Spark's state APIs.
+
+A **state backend** decides where working state lives. The Flink 2.3 documentation describes three; the first two are bundled with Flink:<Ref name="sb" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/state_backends/" title="State Backends (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| State backend | Where state lives | Notes |
+|---|---|---|
+| `HashMapStateBackend` | Objects on the Java heap | The default if nothing else is configured |
+| `EmbeddedRocksDBStateBackend` | A RocksDB database on the TaskManager's local disk, as serialized bytes | Keeps much larger state than the heap backend; supports incremental checkpoints |
+| `ForStStateBackend` | A remote file system, with a local cache | Introduced with Flink 2.0's disaggregated state management; documented as experimental and not fully available for production |
+
+ForSt ("For Streaming") was added in Flink 2.0 together with an asynchronous execution model, so that operators can access state kept on a distributed file system without blocking.<Ref name="f20" /><Ref name="sb" />
+
+Fault tolerance rests on **checkpoints**: consistent snapshots of all operator state and the matching positions in the input streams. The algorithm, Asynchronous Barrier Snapshotting, is described in the paper "Lightweight Asynchronous Snapshots for Distributed Dataflows" (Carbone and others, 2015) and is inspired by the Chandy-Lamport algorithm for distributed snapshots.<Ref name="ssp" /><Ref url="https://arxiv.org/abs/1506.08603" title="Lightweight Asynchronous Snapshots for Distributed Dataflows" author="Paris Carbone, Gyula Fóra, Stephan Ewen, Seif Haridi, Kostas Tzoumas" publisher="arXiv" date="2015-06-29" accessDate="2026-12-08" /> **Savepoints** use the same mechanism but are triggered and owned by the user, for upgrades and migrations. Both are described in [Flink checkpoint and savepoint](/wiki/Flink_checkpoint_and_savepoint).
+
+Checkpointing is disabled by default and is enabled by setting a checkpoint interval.<Ref name="ckdev" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/fault-tolerance/checkpointing/" title="Checkpointing (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Programs in batch execution mode do not use checkpoints; because their inputs are bounded, they recover by replaying the input.<Ref name="ssp" />
+
+## Use in an open lakehouse
+
+- **Ingestion from event logs.** Flink's Kafka sink can write with `DeliveryGuarantee.EXACTLY_ONCE`, in which records are written in a Kafka transaction that is committed on a checkpoint.<Ref url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/kafka/" title="Apache Kafka Connector (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See [Exactly-once semantics](/wiki/Exactly-once_semantics).
+- **Table format sinks.** Apache Iceberg supports both Flink's DataStream API and Table API, in streaming and batch mode.<Ref url="https://iceberg.apache.org/docs/latest/flink/" title="Flink Getting Started" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Apache Paimon.** Paimon was formerly named Flink Table Store and was developed in the Flink community.<Ref url="https://github.com/apache/paimon/blob/master/README.md" title="apache/paimon README" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In Flink 2.0, Paimon was the first and only catalog supported for Flink's Materialized Tables, a table type that unifies streaming and batch pipelines.<Ref name="f20" />
+
+## Flink compared with Spark Structured Streaming
+
+|  | Apache Flink | [Structured Streaming](/wiki/Structured_Streaming) in Apache Spark |
+|---|---|---|
+| **Execution model** | A dataflow of parallel tasks that run on TaskManagers for the life of the job<Ref name="arch" /> | A micro-batch engine by default, which runs the stream as a series of small batch jobs<Ref name="ssidx" url="https://spark.apache.org/docs/4.3.0/streaming/index.html" title="Structured Streaming Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />; see [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>) and [Real-time mode](</wiki/Real-time_mode_(Structured_Streaming)>) |
+| **Snapshot of progress and state** | Checkpoint barriers flow through the dataflow, and each operator snapshots its state<Ref name="ssp" /> | The query's [streaming checkpoint](/wiki/Streaming_checkpoint) records the offsets processed in each trigger and the running state<Ref name="ssapi" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#recovering-from-failures-with-checkpointing" title="Structured Streaming: Recovering from Failures with Checkpointing (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Restart after a code change** | From a savepoint, which the user triggers and owns<Ref name="cvs" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpoints_vs_savepoints/" title="Checkpoints vs. Savepoints (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | From the same checkpoint, within the changes the Spark guide lists as allowed<Ref name="ssapi" /> |
+| **Relational streaming API** | Table API and SQL over dynamic tables<Ref name="dyn" /> | DataFrames and SQL over a live stream treated as a table that is continuously appended<Ref url="https://spark.apache.org/docs/4.3.0/streaming/getting-started.html" title="Structured Streaming: Getting Started (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+
+## See also
+
+- [Flink checkpoint and savepoint](/wiki/Flink_checkpoint_and_savepoint)
+- [Stateful stream processing](/wiki/Stateful_stream_processing)
+- [Watermark](/wiki/Watermark)
+- [Stream processing](/wiki/Stream_processing)
+- [Apache Paimon](/wiki/Apache_Paimon)
+- [Apache Fluss](/wiki/Apache_Fluss)
+- [Streaming lakehouse](/wiki/Streaming_lakehouse)
+
+## References
+
+<References />
