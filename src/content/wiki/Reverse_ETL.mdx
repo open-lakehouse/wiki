@@ -1,0 +1,78 @@
+---
+title: Reverse ETL
+description: Reverse ETL is the process of copying data that has been modeled in a data warehouse or lakehouse back out into operational systems, such as CRM, marketing, support and messaging tools, so that teams can act on it where they work.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Airbyte "Data activation (reverse ETL)" docs page, the dlt custom destination docs, the Spark 4.3.0 Declarative Pipelines programming guide (sinks), and the grouparoo/grouparoo GitHub repository (archive notice and license)
+infobox:
+  type: concept
+  also_known_as: Data activation
+  field: Data engineering, data integration
+  key_parts: Modeled source tables, field mapping, sync to a destination API or database
+  implementations: "[Airbyte](/wiki/Airbyte), [dlt](</wiki/Dlt_(data_load_tool)>), [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) sinks"
+  related: "[ELT vs ETL](/wiki/ELT_vs_ETL), [Data ingestion](/wiki/Data_ingestion)"
+navbox: true
+---
+
+**Reverse ETL** is the process of copying data that has been modeled in a data warehouse or lakehouse back out into operational systems, such as CRM, marketing, support and messaging tools, so that teams can act on it where they work.<Ref name="airbyte" url="https://docs.airbyte.com/platform/move-data/elt-data-activation" title="Data activation (reverse ETL)" publisher="Airbyte" accessDate="2026-12-08" /> The name reverses the direction of [ETL and ELT](/wiki/ELT_vs_ETL): those pipelines move data from operational sources into the analytical store, while reverse ETL moves curated results from the analytical store into the tools. Some tools, Airbyte among them, use the broader term **data activation**.<Ref name="airbyte" />
+
+## Where it fits
+
+Reverse ETL is usually the last stage of a pipeline with three parts:<Ref name="airbyte" />
+
+1. [Data ingestion](/wiki/Data_ingestion) loads raw data from sources into the warehouse or lakehouse.
+2. Transformation, for example with [dbt](/wiki/dbt) or SQL, models the raw data into tables such as customer profiles, scores or segments.
+3. Reverse ETL syncs those modeled tables to operational tools, using connectors and a mapping from table columns to the fields of the destination.
+
+The point of the pattern is that business definitions (what counts as an active customer, for example) can be computed once in the analytical store, and every downstream tool receives the same result instead of computing its own.
+
+## How it differs from ingestion
+
+|  | Ingestion (ETL or ELT) | Reverse ETL |
+|---|---|---|
+| **Source** | Operational databases, files, event streams, SaaS APIs | Tables in a warehouse or lakehouse<Ref name="airbyte" /> |
+| **Destination** | The warehouse or lakehouse | Operational tools and APIs, such as CRM, marketing and support systems<Ref name="airbyte" /> |
+| **Shape of the data** | Raw source records | Modeled results, mapped field by field to the destination's objects<Ref name="airbyte" /> |
+| **Typical constraints** | Source load, change capture, schema drift | The destination's API, its object model and its limits on writes |
+
+## Tooling
+
+Reverse ETL is offered as a feature of general data integration tools, as a pipeline sink, and by dedicated products.
+
+- **[Airbyte](/wiki/Airbyte)** offers data activation, which runs like any other Airbyte sync but with a warehouse as the source and an operational tool as the destination, with declared field mappings. Its documentation names HubSpot, Customer.io, Marketo and Zendesk among the destinations.<Ref name="airbyte" />
+- **[dlt](</wiki/Dlt_(data_load_tool)>)**, a Python library, has a `@dlt.destination` decorator that turns a Python function into a custom destination receiving batches of the pipeline's data; its documentation names reverse ETL, pushing data back to an API, as one use.<Ref name="dlt" url="https://dlthub.com/docs/dlt-ecosystem/destinations/destination" title="Custom destination: Reverse ETL" publisher="dltHub" accessDate="2026-12-08" />
+- **[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)** has sinks, which write a pipeline's output to any destination a [Structured Streaming](/wiki/Structured_Streaming) query can write to, such as [Apache Kafka](/wiki/Apache_Kafka). The SDP guide lists reverse ETL among their uses. In Spark 4.3.0, sinks are available only in the Python API, only for streaming append flows.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Grouparoo** was an open source framework, under the MIT License, for moving data from a data warehouse to cloud-based tools. Its repository was archived on 12 April 2022 and is read-only.<Ref name="grouparoo" url="https://github.com/grouparoo/grouparoo" title="grouparoo/grouparoo" publisher="GitHub" accessDate="2026-12-08" />
+
+Commercial reverse ETL services also exist; this page does not compare them.
+
+## Example
+
+A custom dlt destination that receives rows in batches of 10 and could forward them to an API:<Ref name="dlt" />
+
+```python
+import dlt
+from dlt.common.typing import TDataItems
+from dlt.common.schema import TTableSchema
+
+@dlt.destination(batch_size=10)
+def crm_sync(items: TDataItems, table: TTableSchema) -> None:
+    # Replace the print with calls to the destination's API.
+    print(table["name"], len(items))
+
+pipeline = dlt.pipeline("reverse_etl_example", destination=crm_sync)
+pipeline.run([{"id": 1, "segment": "active"}], table_name="customers")
+```
+
+## See also
+
+- [ELT vs ETL](/wiki/ELT_vs_ETL)
+- [Data ingestion](/wiki/Data_ingestion)
+- [Airbyte](/wiki/Airbyte)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />
