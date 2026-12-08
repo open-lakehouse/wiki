@@ -1,0 +1,119 @@
+---
+title: Argo Workflows
+description: Argo Workflows is an open source, container-native workflow engine for Kubernetes, in which each workflow is a Kubernetes custom resource and each step runs as a container in a pod.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: "the Argo Workflows documentation at argo-workflows.readthedocs.io (home, core concepts, DAG, steps, CronWorkflow, WorkflowTemplate, ClusterWorkflowTemplate, architecture and artifact repository pages); the v4.1.7 GitHub release (25 November 2026) and its LICENSE; the v2.0.0 release page (6 February 2018); the GitHub repository metadata (language Go); the CNCF project page for Argo; argoproj.github.io; the Apache Airflow 3.4.0 documentation index for the comparison"
+infobox:
+  type: software
+  developer: "Argo Project community, with corporate maintainers"
+  initial_release: "2.0.0 (6 February 2018)"
+  latest_release: "4.1.7"
+  latest_release_date: "2026-11-25"
+  written_in: Go
+  type_of: Workflow engine for Kubernetes
+  license: Apache License 2.0
+  website: "[argo-workflows.readthedocs.io](https://argo-workflows.readthedocs.io)"
+  repo: "[github.com/argoproj/argo-workflows](https://github.com/argoproj/argo-workflows)"
+  related: "[Kubernetes Operator for Apache Spark](/wiki/Kubernetes_Operator_for_Apache_Spark), [Apache Airflow](/wiki/Apache_Airflow), [Kestra](/wiki/Kestra)"
+navbox: true
+---
+
+**Argo Workflows** is an open source, container-native workflow engine for orchestrating parallel jobs on Kubernetes.<Ref name="home" url="https://argo-workflows.readthedocs.io/en/latest/" title="Argo Workflows documentation" publisher="Argo Project" accessDate="2026-12-08" /> It is implemented as a Kubernetes custom resource definition (CRD), so a workflow is an object stored in the cluster and reconciled by a controller. The project lists machine learning pipelines, data and batch processing, infrastructure automation, and continuous integration and delivery among its use cases.<Ref name="home" />
+
+## Custom resources
+
+Argo Workflows adds several custom resource kinds to a cluster, all in the API group `argoproj.io/v1alpha1`.<Ref name="concepts" url="https://argo-workflows.readthedocs.io/en/latest/workflow-concepts/" title="Core Concepts (Argo Workflows documentation)" publisher="Argo Project" accessDate="2026-12-08" />
+
+- **Workflow** is the central resource. It defines the workflow in `spec`, which holds an `entrypoint` (the template that runs first) and a list of `templates`, and it also stores the state of the workflow while it runs.<Ref name="concepts" />
+- **WorkflowTemplate** is a reusable definition of a workflow that lives in the cluster. It can be submitted directly or referenced from other workflows.<Ref name="wft" url="https://argo-workflows.readthedocs.io/en/latest/workflow-templates/" title="Workflow Templates (Argo Workflows documentation)" publisher="Argo Project" accessDate="2026-12-08" />
+- **ClusterWorkflowTemplate** is a cluster-scoped WorkflowTemplate, which can be accessed across all namespaces in the cluster.<Ref name="cwft" url="https://argo-workflows.readthedocs.io/en/latest/cluster-workflow-templates/" title="Cluster Workflow Templates (Argo Workflows documentation)" publisher="Argo Project" accessDate="2026-12-08" />
+- **CronWorkflow** runs a workflow on a schedule. The project describes it as a Workflow plus cron options: `spec.schedules` holds cron expressions, `concurrencyPolicy` controls overlapping runs, and `spec.workflowSpec` holds the workflow to run.<Ref name="cron" url="https://argo-workflows.readthedocs.io/en/latest/cron-workflows/" title="Cron Workflows (Argo Workflows documentation)" publisher="Argo Project" accessDate="2026-12-08" />
+
+## Steps and DAG templates
+
+A workflow is built from templates. Some templates do work, such as container, script, resource, suspend, HTTP and plugin templates. Others call other templates in order to control execution. These invocator templates are `steps` and `dag`.<Ref name="concepts" />
+
+A `steps` template is a list of lists: the outer list runs in sequence, and each inner list runs its items in parallel.<Ref name="steps" url="https://argo-workflows.readthedocs.io/en/latest/walk-through/steps/" title="Steps (Argo Workflows documentation)" publisher="Argo Project" accessDate="2026-12-08" /> A `dag` template lists every task with the tasks it depends on through `dependencies`. Tasks with no dependencies start immediately, and a task starts once all of its dependencies have completed.<Ref name="dag" url="https://argo-workflows.readthedocs.io/en/latest/walk-through/dag/" title="DAG (Argo Workflows documentation)" publisher="Argo Project" accessDate="2026-12-08" /> By default a DAG fails fast: when one task fails, no new tasks are scheduled.<Ref name="dag" />
+
+The following Workflow runs a diamond-shaped graph in which task `A` runs first, `B` and `C` run in parallel after it, and `D` runs last. It follows the DAG example in the project documentation.<Ref name="dag" />
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  generateName: diamond-
+spec:
+  entrypoint: diamond
+  templates:
+    - name: echo
+      inputs:
+        parameters:
+          - name: message
+      container:
+        image: alpine:3.23
+        command: [echo, "{{inputs.parameters.message}}"]
+    - name: diamond
+      dag:
+        tasks:
+          - name: A
+            template: echo
+            arguments:
+              parameters: [{name: message, value: A}]
+          - name: B
+            dependencies: [A]
+            template: echo
+            arguments:
+              parameters: [{name: message, value: B}]
+          - name: C
+            dependencies: [A]
+            template: echo
+            arguments:
+              parameters: [{name: message, value: C}]
+          - name: D
+            dependencies: [B, C]
+            template: echo
+            arguments:
+              parameters: [{name: message, value: D}]
+```
+
+## Execution model
+
+Argo Workflows runs two Deployments. The Workflow Controller does the reconciliation, and the Argo Server serves the API. The controller can run without the server.<Ref name="arch" url="https://argo-workflows.readthedocs.io/en/latest/architecture/" title="Architecture (Argo Workflows documentation)" publisher="Argo Project" accessDate="2026-12-08" />
+
+Each step and each DAG task produces a pod with three containers. The main container runs the image that the user specified, the init container fetches artifacts and parameters before it starts, and the wait container saves parameters and artifacts and performs clean-up once it finishes.<Ref name="arch" />
+
+## Artifacts and artifact repositories
+
+Steps pass files to each other as artifacts. The artifacts are stored in an artifact repository. Argo Workflows supports any S3-compatible repository, such as AWS, GCS and MinIO. The project documentation also lists Azure Blob, Artifactory, Git, HDFS, HTTP, OSS and a plugin interface, and S3 supports inputs, outputs and garbage collection.<Ref name="artrepo" url="https://argo-workflows.readthedocs.io/en/latest/configure-artifact-repository/" title="Configuring Your Artifact Repository (Argo Workflows documentation)" publisher="Argo Project" accessDate="2026-12-08" />
+
+A workflow picks its repository by three rules, in order: an explicit `artifactRepositoryRef` in the workflow spec, a ConfigMap annotated as the default in the workflow's namespace, or a setting in the workflow controller's config map.<Ref name="artrepo" /> The `artifactRepositoryRef` option lets a template reference a named repository, so that credentials do not have to be repeated in each template.<Ref name="artref" url="https://argo-workflows.readthedocs.io/en/latest/artifact-repository-ref/" title="Artifact Repository Ref (Argo Workflows documentation)" publisher="Argo Project" accessDate="2026-12-08" />
+
+## History and governance
+
+The Argo project was accepted by the Cloud Native Computing Foundation (CNCF) on 26 March 2020 at the Incubating maturity level, and it moved to the Graduated level on 6 December 2022.<Ref name="cncf" url="https://www.cncf.io/projects/argo/" title="Argo (CNCF project page)" publisher="Cloud Native Computing Foundation" accessDate="2026-12-08" /> The Argo Workflows documentation describes the project as a CNCF graduated project.<Ref name="home" /> The CNCF project page is for the Argo umbrella, which the project site describes as also hosting Argo CD, Argo Rollouts and Argo Events.<Ref name="argoproj" url="https://argoproj.github.io/" title="Argo Project" publisher="Argo Project" accessDate="2026-12-08" /> The CNCF lists the first commit of the project as 27 July 2017.<Ref name="cncf" />
+
+GitHub releases of Argo Workflows began with pre-releases in November 2017. The first non-prerelease release, 2.0.0, was published on 6 February 2018.<Ref name="v2" url="https://github.com/argoproj/argo-workflows/releases/tag/v2.0.0" title="Release v2.0.0 (argoproj/argo-workflows)" publisher="GitHub" accessDate="2026-12-08" /> The most recent release on GitHub at the time of checking is v4.1.7, published on 25 November 2026.<Ref name="v417" url="https://github.com/argoproj/argo-workflows/releases/tag/v4.1.7" title="Release v4.1.7 (argoproj/argo-workflows)" publisher="GitHub" accessDate="2026-12-08" />
+
+The project site lists corporate maintainers, including Akuity, BlackRock, Intuit and Red Hat.<Ref name="argoproj" />
+
+## Comparison with Apache Airflow
+
+The main difference between [Apache Airflow](/wiki/Apache_Airflow) and Argo Workflows is how a workflow is written. Airflow Dags are Python code, which the Airflow documentation describes as allowing dynamic Dag generation and parameterization.<Ref name="airflow" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/index.html" title="Apache Airflow 3.4.0 documentation" publisher="Apache Software Foundation" accessDate="2026-12-08" /> An Argo workflow is a Kubernetes resource written in YAML, and each of its steps runs as a container in a pod.
+
+## License
+
+Argo Workflows is licensed under the Apache License 2.0.<Ref name="license" url="https://github.com/argoproj/argo-workflows/blob/v4.1.7/LICENSE" title="LICENSE (tag v4.1.7)" publisher="Argo Project" accessDate="2026-12-08" />
+
+## See also
+
+- [Kubernetes Operator for Apache Spark](/wiki/Kubernetes_Operator_for_Apache_Spark)
+- [Apache Airflow](/wiki/Apache_Airflow)
+- [Kestra](/wiki/Kestra)
+- [DAG (orchestration)](</wiki/DAG_(orchestration)>)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />
