@@ -1,0 +1,91 @@
+---
+title: Delta constraints
+description: In Delta Lake, a constraint is a rule that every row of a table must satisfy, enforced by writers on each write; the two kinds are NOT NULL, which forbids nulls in a column, and CHECK, which requires a Boolean SQL expression to hold for each row.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: PROTOCOL.md at the v4.4.1 tag of delta-io/delta (sections CHECK Constraints, Column Invariants, Writer Version Requirements, Valid Feature Names, Column Metadata); the Delta Lake Constraints, feature compatibility, drop-feature and batch documentation; the Delta 0.8.0 and 3.3.0 release notes; Constraints.scala, Invariants.scala, alterDeltaTableCommands.scala, DeltaSqlBase.g4 and delta-error-classes.json at the v4.4.1 tag; the Apache Iceberg table spec at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  field: Table formats
+  introduced: "Delta Lake 0.8.0 (CHECK constraints)"
+  key_parts: "NOT NULL flag on a schema field; CHECK expressions stored under `delta.constraints.<name>` in the table configuration"
+  implementations: "[Delta Lake](/wiki/Delta_Lake)"
+  related: "[Delta generated columns](/wiki/Delta_generated_columns), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake)"
+navbox: true
+---
+
+In [Delta Lake](/wiki/Delta_Lake), a **constraint** is a rule that every row of a table must satisfy, and writers enforce it on each write.<Ref name="constraints" url="https://docs.delta.io/delta-constraints/" title="Constraints" publisher="Delta Lake project" accessDate="2026-12-08" /> There are two kinds: `NOT NULL`, which forbids null values in a column, and `CHECK`, which requires a Boolean SQL expression to be true for each row.<Ref name="protocol" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> A write that violates a constraint fails, and the table stays unchanged.<Ref name="protocol" />
+
+## NOT NULL constraints
+
+A `NOT NULL` constraint is declared in the table schema, on the column itself, when the table is created. It is removed with `ALTER TABLE ... CHANGE COLUMN ... DROP NOT NULL`.<Ref name="constraints" /> In the schema stored in the transaction log, the field has `nullable` set to false.<Ref name="protocol" /> The Delta Spark implementation derives its null check from that flag on each write.<Ref name="invariants" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/constraints/Invariants.scala" title="Invariants.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+A `NOT NULL` constraint on a field inside a struct also makes the parent struct non-null. Fields nested inside arrays or maps cannot carry the constraint, and Delta rejects it with an error unless a configuration key suppresses the check.<Ref name="constraints" /><Ref name="errors" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/resources/error/delta-error-classes.json" title="delta-error-classes.json (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## CHECK constraints
+
+A `CHECK` constraint has a name and a Boolean SQL expression. It is added and dropped with `ALTER TABLE`:<Ref name="constraints" />
+
+```sql
+CREATE TABLE people10m (
+  id INT,
+  birthDate TIMESTAMP
+) USING DELTA;
+
+ALTER TABLE people10m ADD CONSTRAINT dateWithinRange CHECK (birthDate > '1900-01-01');
+ALTER TABLE people10m DROP CONSTRAINT IF EXISTS dateWithinRange;
+```
+
+`ALTER TABLE ... ADD CONSTRAINT` checks the existing rows before it commits the constraint. If any row fails, the command fails and the constraint is not added.<Ref name="constraints" /><Ref name="protocol" /> The grammar accepts only a `CHECK` expression after `ADD CONSTRAINT`.<Ref name="grammar" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/antlr4/io/delta/sql/parser/DeltaSqlBase.g4" title="DeltaSqlBase.g4 (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> The documentation also states that the constraint shows up as a table property in `DESCRIBE DETAIL` and `SHOW TBLPROPERTIES`.<Ref name="constraints" />
+
+## How constraints are stored
+
+The protocol stores each `CHECK` constraint in the table's `configuration` map under the key `delta.constraints.{name}`, with the SQL expression as the value.<Ref name="protocol" /> The Spark implementation lowercases the name when it builds the key, so `dateWithinRange` is stored as `delta.constraints.datewithinrange`, and names that differ only in case map to the same key.<Ref name="constraintsrc" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/constraints/Constraints.scala" title="Constraints.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> Setting a `delta.constraints.` key with `ALTER TABLE ... SET TBLPROPERTIES` is rejected, so the constraint must be added with `ADD CONSTRAINT`.<Ref name="altersrc" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/commands/alterDeltaTableCommands.scala" title="alterDeltaTableCommands.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## Protocol requirements
+
+From writer version 3, `CHECK` constraints are supported. A table on writer version 7 must list the `checkConstraints` table feature in its `writerFeatures`.<Ref name="protocol" /> The documentation states that adding a constraint automatically upgrades the writer protocol version, which means writers that do not support the feature cannot write to the table.<Ref name="constraints" /> Dropping the `checkConstraints` feature is available from Delta Lake 3.3.0.<Ref name="dropfeature" url="https://docs.delta.io/delta-drop-feature/" title="Drop Delta table features" publisher="Delta Lake project" accessDate="2026-12-08" /><Ref name="r330" url="https://github.com/delta-io/delta/releases/tag/v3.3.0" title="Delta Lake 3.3.0" publisher="GitHub" date="2025-01-06" accessDate="2026-12-08" />
+
+`NOT NULL` has no entry in the protocol's table of table features. It is part of the schema rather than a feature a table must list.<Ref name="protocol" />
+
+Delta Lake 0.8.0 added `CHECK` constraints.<Ref name="r080" url="https://github.com/delta-io/delta/releases/tag/v0.8.0" title="Delta Lake 0.8.0" publisher="GitHub" date="2021-02-05" accessDate="2026-12-08" />
+
+## What happens on a violation
+
+A write that adds a row breaking a `NOT NULL` or `CHECK` constraint fails. The documentation describes the failure as an `InvariantViolationException`.<Ref name="constraints" /> The Spark implementation reports a `CHECK` violation with the error class `DELTA_VIOLATE_CONSTRAINT_WITH_VALUES`, whose message names the constraint, its expression and the offending row values. A null in a `NOT NULL` column is reported with `DELTA_NOT_NULL_CONSTRAINT_VIOLATED`, and a write that omits such a column entirely is reported with `DELTA_MISSING_NOT_NULL_COLUMN_VALUE`.<Ref name="errors" />
+
+Adding a constraint that existing rows break fails with `DELTA_NEW_CHECK_CONSTRAINT_VIOLATION`, which reports how many rows violate it, and the table keeps its previous state.<Ref name="errors" /><Ref name="protocol" />
+
+## Restrictions on CHECK expressions
+
+The Delta source at v4.4.1 rejects a `CHECK` expression that is non-deterministic, calls a user-defined function, contains an aggregate, refers to a column that does not exist, or is not Boolean.<Ref name="errors" /> Changing a column type or altering a column that a constraint refers to is also rejected, with `DELTA_CONSTRAINT_DEPENDENT_COLUMN_CHANGE` or `DELTA_CONSTRAINT_DATA_TYPE_MISMATCH`.<Ref name="errors" />
+
+## Column invariants
+
+The protocol also defines column invariants, a separate mechanism stored in the `delta.invariants` key of a column's metadata. They are part of writer version 2, and the protocol requires writers to reject any row for which the invariant is false or null.<Ref name="protocol" /> `CHECK` constraints are the form that the documentation and the SQL commands expose.
+
+## Comparison with Apache Iceberg
+
+[Apache Iceberg](/wiki/Apache_Iceberg) has no `CHECK` constraint in its table specification. Its schema marks each field as required or optional, which says whether the field's values can be null.<Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Question | Delta Lake | Apache Iceberg |
+|---|---|---|
+| Not-null rule | `NOT NULL` on the schema field | A required field, which cannot be null<Ref name="icespec" /> |
+| Expression rule | `CHECK` constraint in the table configuration | Not defined in the table specification |
+| Key-like identity of rows | Not part of the protocol | `identifier-field-ids` names fields that identify rows; the specification says uniqueness is not guaranteed or required and must be enforced by engines or providers<Ref name="icespec" /> |
+
+## Primary and foreign keys
+
+The open source SQL grammar accepts only `CHECK` after `ADD CONSTRAINT`, and the Delta protocol defines no primary key or foreign key constraint.<Ref name="grammar" /><Ref name="protocol" />
+
+## See also
+
+- [Delta generated columns](/wiki/Delta_generated_columns)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Open table format](/wiki/Open_table_format)
+
+## References
+
+<References />
