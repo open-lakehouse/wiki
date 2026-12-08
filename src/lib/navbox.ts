@@ -18,7 +18,19 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
   },
   {
     group: "Engines",
-    links: ["Apache Spark", "Spark Connect", "DuckDB", "Polars", "Apache DataFusion", "Trino", "Trino connectors", "Presto", "Apache Druid", "Apache Hive"],
+    links: [
+      "Apache Spark",
+      "Spark Connect",
+      "DuckDB",
+      "Polars",
+      "Apache DataFusion",
+      "Trino",
+      "Trino connectors",
+      "Presto",
+      "StarRocks",
+      "Apache Druid",
+      "Apache Hive",
+    ],
   },
   {
     group: "Arrow and interchange",
