@@ -1,0 +1,54 @@
+---
+title: Data ingestion
+description: Data ingestion is the step of a data pipeline that moves data from where it is produced, such as databases, files, event streams and APIs, into the store where it will be processed and analyzed, such as lakehouse tables.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Spark 4.3.0 Structured Streaming programming guide (input sources), the Apache Kafka 4.4 Kafka Connect overview, the Debezium 3.7 architecture page, the Apache Iceberg Kafka Connect docs, and the GitHub repositories of Apache NiFi, Airbyte, dlt and Apache SeaTunnel
+navbox: true
+---
+
+**Data ingestion** is the step of a data pipeline that moves data from where it is produced, such as databases, files, event streams and APIs, into the store where it will be processed and analyzed, such as lakehouse tables. It is the "extract" and "load" of [ETL and ELT](/wiki/ELT_vs_ETL). In an [open lakehouse](/wiki/Open_lakehouse), ingested data usually lands first in raw tables, for example the bronze layer of a [medallion architecture](/wiki/Medallion_architecture). This page is a hub: it sorts ingestion into three patterns and links to the articles on each.
+
+## Batch ingestion
+
+Batch ingestion copies a bounded set of data on a schedule: a full export of a table, the files that arrived since the last run, or the rows changed since a stored high-water mark. An orchestrator such as [Apache Airflow](/wiki/Apache_Airflow) usually starts the job. Engines such as [Apache Spark](/wiki/Apache_Spark) read files in formats such as CSV, JSON and [Parquet](/wiki/Apache_Parquet) and write them into tables. Reruns of a batch job must not duplicate data; see [Idempotency (data pipelines)](</wiki/Idempotency_(data_pipelines)>) and [Backfill](/wiki/Backfill).
+
+## Streaming ingestion
+
+Streaming ingestion reads records continuously as they are produced. [Apache Kafka](/wiki/Apache_Kafka) is a common transport, and [Kafka Connect](/wiki/Kafka_Connect) is its tool for streaming data between Kafka and other systems through connectors.<Ref name="connect" url="https://kafka.apache.org/44/kafka-connect/overview/" title="Kafka Connect overview (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> To land the stream in tables:
+
+- [Structured Streaming](/wiki/Structured_Streaming) has a fault-tolerant Kafka source and a file source that picks up new files in a directory (text, CSV, JSON, ORC and Parquet).<Ref name="ss" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html" title="Structured Streaming Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) builds streaming tables on it.
+- The Apache Iceberg sink connector for Kafka Connect writes Kafka topics into [Iceberg](/wiki/Apache_Iceberg) tables, with centralized commit coordination and exactly-once delivery.<Ref name="iceberg" url="https://iceberg.apache.org/docs/latest/kafka-connect/" title="Kafka Connect (Apache Iceberg documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- [Apache Flink](/wiki/Apache_Flink) jobs can also read streams and write them to table formats.
+
+See [Stream processing](/wiki/Stream_processing), [Streaming lakehouse](/wiki/Streaming_lakehouse) and [Exactly-once semantics](/wiki/Exactly-once_semantics).
+
+## Change data capture
+
+[Change data capture](/wiki/Change_data_capture) (CDC) ingests the inserts, updates and deletes made in an operational database, instead of copying whole tables. Log-based CDC reads the database's own change log; the [Debezium](/wiki/Debezium) MySQL connector, for example, reads the binlog, and its PostgreSQL connector reads a logical replication stream. Debezium is most often deployed on Kafka Connect, and can also run as Debezium Server or be embedded in a Java application.<Ref name="debezium" url="https://debezium.io/documentation/reference/stable/architecture.html" title="Debezium Architecture (Debezium 3.7)" publisher="Debezium" accessDate="2026-12-08" /> The changes are then applied to lakehouse tables with a merge, or with features such as [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) in Spark Declarative Pipelines. See also [Slowly changing dimension](/wiki/Slowly_changing_dimension) and [Change data feed](/wiki/Change_data_feed).
+
+## Ingestion tools
+
+| Tool | What it is | Patterns |
+|---|---|---|
+| [Apache NiFi](/wiki/Apache_NiFi) | Dataflow system, with a browser user interface, that automates pipelines for event streams and other data<Ref name="nifi" url="https://github.com/apache/nifi" title="apache/nifi" publisher="GitHub" accessDate="2026-12-08" /> | Batch, streaming |
+| [Airbyte](/wiki/Airbyte) | Data movement platform with connectors from APIs, databases and files to warehouses and lakes<Ref name="airbyte" url="https://github.com/airbytehq/airbyte" title="airbytehq/airbyte" publisher="GitHub" accessDate="2026-12-08" /> | Batch, CDC<Ref url="https://docs.airbyte.com/platform/understanding-airbyte/cdc" title="Change Data Capture (CDC)" publisher="Airbyte" accessDate="2026-12-08" /> |
+| [dlt (data load tool)](</wiki/Dlt_(data_load_tool)>) | Open source Python library for loading data, with incremental loading<Ref name="dlt" url="https://github.com/dlt-hub/dlt" title="dlt-hub/dlt" publisher="GitHub" accessDate="2026-12-08" /> | Batch |
+| [Apache SeaTunnel](/wiki/Apache_SeaTunnel) | Distributed data integration tool with batch and real-time synchronization, CDC and full-database sync<Ref name="seatunnel" url="https://github.com/apache/seatunnel" title="apache/seatunnel" publisher="GitHub" accessDate="2026-12-08" /> | Batch, streaming, CDC |
+| [Kafka Connect](/wiki/Kafka_Connect) | Kafka's framework for source and sink connectors<Ref name="connect" /> | Streaming |
+| [Debezium](/wiki/Debezium) | Log-based CDC connectors<Ref name="debezium" /> | CDC |
+
+Moving data the other way, from the lakehouse into operational tools, is [Reverse ETL](/wiki/Reverse_ETL).
+
+## See also
+
+- [ELT vs ETL](/wiki/ELT_vs_ETL)
+- [Reverse ETL](/wiki/Reverse_ETL)
+- [Change data capture](/wiki/Change_data_capture)
+- [Medallion architecture](/wiki/Medallion_architecture)
+- [Structured Streaming](/wiki/Structured_Streaming)
+
+## References
+
+<References />
