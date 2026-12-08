@@ -1,0 +1,81 @@
+---
+title: Data skipping
+description: Data skipping is the technique by which a query engine uses small summaries of stored data, such as minimum and maximum values, null counts and bloom filters, to avoid reading files, row groups or pages that cannot contain rows matching a query's filter.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: format/spec.md and docs/docs/configuration.md at tag apache-iceberg-1.12.0, PROTOCOL.md, DeltaConfig.scala and DataSkippingReader.scala at tag v4.4.1 of delta-io/delta, the Delta Lake optimizations docs, the Apache Hudi 1.2.1 metadata table and configuration docs, parquet.thrift and PageIndex.md at tag apache-parquet-format-2.14.0, the Apache ORC v1 specification, and the DuckDB 2.0 indexing guide
+infobox:
+  type: concept
+  also_known_as: File skipping, file pruning, min/max pruning, statistics-based pruning
+  field: Query optimization; data layout
+  key_parts: Per-file, per-row-group and per-page statistics, bloom filters, [zone maps](/wiki/Zone_map), predicate evaluation against the statistics
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) manifests, [Delta Lake](/wiki/Delta_Lake) file statistics, [Apache Hudi](/wiki/Apache_Hudi) metadata table, [Apache Parquet](/wiki/Apache_Parquet) and ORC file statistics"
+  related: "[Predicate pushdown](/wiki/Predicate_pushdown), [Partition pruning](/wiki/Partition_pruning), [Bloom filter (data files)](</wiki/Bloom_filter_(data_files)>), [Zone map](/wiki/Zone_map), [Z-ordering](/wiki/Z-ordering)"
+navbox: true
+---
+
+**Data skipping** is the technique by which a query engine uses small summaries of stored data, such as minimum and maximum values, null counts and [bloom filters](</wiki/Bloom_filter_(data_files)>), to avoid reading files, row groups or pages that cannot contain rows matching a query's filter. If a file's statistics say that column `amount` lies between 10 and 50, a query for `amount > 100` can skip that file without opening it. In an [open lakehouse](/wiki/Open_lakehouse) the summaries live at several levels: in the [open table format](/wiki/Open_table_format)'s metadata for each data file, and inside each [Apache Parquet](/wiki/Apache_Parquet) or ORC file for its row groups and pages. [Predicate pushdown](/wiki/Predicate_pushdown) is how the filter reaches these levels; data skipping is what each level does with it.
+
+## Levels of skipping
+
+| Level | Unit skipped | Where the statistics live | Read before |
+|---|---|---|---|
+| Partition | A whole partition | Partition values in the table metadata | Listing any file; see [Partition pruning](/wiki/Partition_pruning) |
+| Manifest (Iceberg) | A group of files | Partition summaries in the manifest list<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Reading the manifest |
+| File | One data file | Table-format metadata: Iceberg manifests, the Delta log, the Hudi metadata table | Opening the file |
+| Row group or stripe | Part of a file | The Parquet footer; ORC stripe statistics<Ref name="pq-thrift" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/src/main/thrift/parquet.thrift" title="parquet.thrift (apache-parquet-format-2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="orc" url="https://orc.apache.org/specification/ORCv1/" title="ORC Specification v1" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Reading its column chunks |
+| Page or row-group index | Some pages or rows of a column | The Parquet page index; the ORC row index<Ref name="pq-pageindex" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/PageIndex.md" title="Parquet Page Index (apache-parquet-format-2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="orc" /> | Decompressing the pages |
+
+The higher levels are cheaper to evaluate and skip more at once, so engines check them first. Skipping a file in the table metadata avoids even the request for its footer.
+
+## What the statistics are
+
+| Statistic | Answers | Typical use |
+|---|---|---|
+| Minimum and maximum (lower and upper bound) | Can any value fall in the filter's range? | Range and equality filters (`<`, `>`, `=`, `BETWEEN`) |
+| Null count | Are there any nulls, or only nulls? | `IS NULL` and `IS NOT NULL` |
+| Row and value counts | How many rows and values? | Planning, and skipping empty or all-null units |
+| NaN count | Are there NaN values in a floating-point column? | Correct comparisons on `FLOAT` and `DOUBLE` |
+| Bloom filter | Is this exact value possibly present? | Equality and `IN` filters on high-cardinality, unsorted columns<Ref name="pq-bloom" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/BloomFilter.md" title="Parquet Bloom Filter (apache-parquet-format-2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+
+Bounds do not have to be the real minimum and maximum. Parquet allows a writer to store a shorter value, for example `"B"` and `"C"` instead of a long string, and records with `is_min_value_exact` and `is_max_value_exact` whether a bound is exact.<Ref name="pq-thrift" /> Iceberg only requires a lower bound to be less than or equal to every non-null, non-NaN value, and an upper bound greater than or equal to them.<Ref name="ice-spec" /> Delta Lake can mark a file's bounds as wide (`tightBounds` false) when rows deleted with [deletion vectors](/wiki/Deletion_vector) have made its statistics outdated.<Ref name="delta-protocol" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" /> Wide bounds are still safe for skipping; they only skip less.
+
+## Data skipping by format
+
+|  | Apache Iceberg | Delta Lake | Apache Hudi | Parquet | ORC |
+|---|---|---|---|---|---|
+| **Unit** | Data or delete file | Data file | Data file; partition | Row group; page | File; stripe; row group (10,000 rows by default) |
+| **Stored in** | Manifest entry, keyed by field ID<Ref name="ice-spec" /> | `stats` of the `add` action in the log<Ref name="delta-protocol" /> | `column_stats` and `partition_stats` partitions of the metadata table<Ref name="hudi-mdt" url="https://hudi.apache.org/docs/metadata" title="Metadata Table (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-08" /> | Footer `Statistics`; `ColumnIndex` and `OffsetIndex`<Ref name="pq-thrift" /><Ref name="pq-pageindex" /> | File footer, stripe statistics and `ROW_INDEX` streams<Ref name="orc" /> |
+| **Statistics** | Value, null and NaN counts; lower and upper bounds<Ref name="ice-spec" /> | `numRecords`; per-column `minValues`, `maxValues`, `nullCount`<Ref name="delta-protocol" /> | Min and max values, value and null counts, size<Ref name="hudi-mdt" /> | `min_value`, `max_value`, `null_count`, `nan_count`; optional bloom filter<Ref name="pq-thrift" /> | Column statistics per level; optional bloom filters<Ref name="orc" /> |
+| **Columns covered by default** | First 100 columns, with string and binary bounds truncated to length 16 (`truncate(16)`)<Ref name="ice-conf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (Apache Iceberg 1.12.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | First 32 columns (`delta.dataSkippingNumIndexedCols`), or the list in `delta.dataSkippingStatsColumns`<Ref name="delta-conf" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/DeltaConfig.scala" title="DeltaConfig.scala (Delta Lake v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" /><Ref name="delta-skipdefault" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/stats/DataSkippingReader.scala" title="DataSkippingReader.scala (Delta Lake v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" /> | Column stats index enabled by default for Spark writers, not for Flink and Java<Ref name="hudi-conf" url="https://hudi.apache.org/docs/configurations" title="All Configurations (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-08" /> | Set by the writer | Row index every 10,000 rows by default<Ref name="orc" /> |
+| **Turned off or tuned with** | `write.metadata.metrics.default` and per-column `write.metadata.metrics.column.*` (`none`, `counts`, `truncate(n)`, `full`)<Ref name="ice-conf" /> | The two table properties above; `-1` collects all columns<Ref name="delta-conf" /> | `hoodie.metadata.index.column.stats.enable`, and `hoodie.enable.data.skipping` on read (default true)<Ref name="hudi-conf" /> | Writer and reader options | `orc.bloom.filter.columns` for bloom filters<Ref name="orc" /> |
+
+Iceberg counts columns for its default in a pre-order traversal of the schema, and Delta Lake counts each field of a nested column as one column, so in wide or nested tables a column near the end of the schema may have no statistics at all.<Ref name="ice-conf" /><Ref name="delta-opt" url="https://docs.delta.io/optimizations-oss/" title="Optimizations" publisher="Delta Lake" accessDate="2026-12-08" /> Delta's documentation recommends moving long string columns past the indexed position, because collecting statistics on them is expensive.<Ref name="delta-opt" />
+
+## Why layout decides the result
+
+Statistics skip data only when each unit holds a narrow range of the filtered column. If values are spread randomly across files, every file's range covers the filter and nothing is skipped. The DuckDB documentation makes the same point for its own row groups: the more ordered the data in a column, the more useful its min-max index, and with out-of-order values such as random UUIDs it has to scan many row groups.<Ref name="duckdb" url="https://duckdb.org/docs/2.0/guides/performance/indexing.html" title="Indexing (DuckDB 2.0 documentation)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> Delta Lake's documentation says data skipping needs no configuration but that its effectiveness depends on the layout, and recommends [Z-ordering](/wiki/Z-ordering).<Ref name="delta-opt" />
+
+This is why sorted [compaction](/wiki/Compaction), [Iceberg sort orders](/wiki/Iceberg_sort_order), z-ordering and [liquid clustering](/wiki/Liquid_clustering) are usually discussed together with data skipping: they arrange the data so that the statistics become selective.
+
+## Relationship to other techniques
+
+- **[Partition pruning](/wiki/Partition_pruning)** skips by partition value, which is exact and coarse; data skipping uses statistics, which are approximate and finer.
+- **[Zone maps](/wiki/Zone_map)** are the database-engine name for the same min/max idea applied to blocks of storage.
+- **[Bloom filters](</wiki/Bloom_filter_(data_files)>)** cover the case min/max cannot: an equality filter on a value inside a file's range.
+- **Runtime filters** derive a filter from one side of a join while the query runs; see [Runtime filter](/wiki/Runtime_filter) and [Dynamic partition pruning](/wiki/Dynamic_partition_pruning).
+
+## See also
+
+- [Predicate pushdown](/wiki/Predicate_pushdown)
+- [Partition pruning](/wiki/Partition_pruning)
+- [Zone map](/wiki/Zone_map)
+- [Bloom filter (data files)](</wiki/Bloom_filter_(data_files)>)
+- [Parquet row group](/wiki/Parquet_row_group)
+- [Parquet page and page index](/wiki/Parquet_page_and_page_index)
+- [Compaction](/wiki/Compaction)
+
+## References
+
+<References />
