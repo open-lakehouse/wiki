@@ -1,0 +1,127 @@
+---
+title: OpenLineage
+description: OpenLineage is an open standard for collecting lineage metadata from jobs as they run. It defines events about runs, jobs and datasets, extensible with facets, and integrations for engines and schedulers such as Apache Spark and Apache Airflow.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the OpenLineage GitHub repository (README, LICENSE, `spec/OpenLineage.md`, `spec/OpenLineage.json` 2-0-2, `spec/facets/`), the 1.55.0 release, the OpenLineage/docs repository (Spark main concepts, installation, configuration, column-level lineage, Java client transports), and the apache-airflow-providers-openlineage 2.21.2 docs
+infobox:
+  type: software
+  developer: OpenLineage project, [LF AI & Data Foundation](https://lfaidata.foundation/projects/openlineage)
+  initial_release: 2020 (repository created 2020-10-24)
+  latest_release: "1.55.0"
+  latest_release_date: "2026-10-30"
+  written_in: Java, Python, Rust
+  type_of: Lineage metadata specification and client libraries
+  license: Apache License 2.0
+  website: "[openlineage.io](https://openlineage.io)"
+  repo: "[github.com/OpenLineage/OpenLineage](https://github.com/OpenLineage/OpenLineage)"
+  related: "[Data lineage](/wiki/Data_lineage), [Marquez](/wiki/Marquez), [Apache Airflow](/wiki/Apache_Airflow), [Apache Spark](/wiki/Apache_Spark)"
+navbox: true
+---
+
+**OpenLineage** is an open standard for collecting [lineage](/wiki/Data_lineage) metadata from jobs as they run. It defines a generic model of runs, jobs and datasets, a JSON event format for reporting them, and extension points called facets; the project also publishes client libraries and integrations that emit those events from tools such as [Apache Spark](/wiki/Apache_Spark), [Apache Airflow](/wiki/Apache_Airflow), dbt and Apache Flink.<Ref name="readme" url="https://github.com/OpenLineage/OpenLineage/blob/main/README.md" title="OpenLineage README" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" /> The aim is that each tool is instrumented once, against the standard, instead of each lineage backend writing its own integration for each tool. OpenLineage is a Graduate project of the LF AI & Data Foundation and is licensed under the Apache License 2.0.<Ref name="readme" />
+
+## Status
+
+OpenLineage is under active development. Version 1.55.0 of the libraries and integrations was released on 2026-10-30.<Ref name="r155" url="https://github.com/OpenLineage/OpenLineage/releases/tag/1.55.0" title="OpenLineage 1.55.0" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" /> The specification has its own version, separate from the library version: the core schema in the repository is `2-0-2`.<Ref name="schema" url="https://github.com/OpenLineage/OpenLineage/blob/main/spec/OpenLineage.json" title="spec/OpenLineage.json" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" />
+
+## The specification
+
+The specification is a JSON Schema document, `OpenLineage.json`, with an OpenAPI definition for HTTP-based implementations.<Ref name="spec" url="https://github.com/OpenLineage/OpenLineage/blob/main/spec/OpenLineage.md" title="OpenLineage Spec (spec/OpenLineage.md)" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" /> Its core model has four entities:<Ref name="spec" />
+
+- A **job** is a process definition that consumes and produces datasets. It is identified by a name that is unique within a namespace.
+- A **run** is one execution of a job. Its run ID must be a UUID, unique at least within one namespace.
+- A **dataset** is an abstract representation of data, with a name derived from its physical location, unique within its data source's namespace.
+- A **facet** is a piece of metadata attached to a run, a job or a dataset.
+
+### Event types
+
+The schema defines three event types, all sharing `eventTime`, `producer` (a URI identifying the code that emitted the event) and `schemaURL`:<Ref name="schema" />
+
+| Event | Describes | Required content |
+|---|---|---|
+| `RunEvent` | A state transition of a run of a job, with its input and output datasets | `run` and `job` |
+| `JobEvent` | A job and its inputs and outputs, outside any run | `job`, and no `run` |
+| `DatasetEvent` | A dataset on its own, outside any job | `dataset`, and no `job` or `run` |
+
+A `RunEvent` carries an `eventType` of `START`, `RUNNING`, `COMPLETE`, `ABORT`, `FAIL` or `OTHER`. A producer must send one `START` event and one `COMPLETE`, `ABORT` or `FAIL` event per run; `RUNNING` and `OTHER` events can add metadata in between or afterwards.<Ref name="schema" /> Metadata is additive across the events of a run: an event can report inputs or outputs discovered later without repeating the earlier ones.<Ref name="spec" />
+
+A minimal start event, from the specification's own example:
+
+```json
+{
+  "eventType": "START",
+  "eventTime": "2020-12-09T23:37:31.081Z",
+  "run": { "runId": "3b452093-782c-4ef2-9c0c-aafe2aa6f34d" },
+  "job": { "namespace": "my-scheduler-namespace", "name": "myjob.mytask" },
+  "inputs": [{ "namespace": "my-datasource-namespace", "name": "instance.schema.table" }],
+  "outputs": [{ "namespace": "my-datasource-namespace", "name": "instance.schema.output_table" }],
+  "producer": "https://github.com/OpenLineage/OpenLineage/blob/v1-0-0/client",
+  "schemaURL": "https://openlineage.io/spec/1-0-0/OpenLineage.json#/definitions/RunEvent"
+}
+```
+
+## Facets
+
+A facet is an atomic piece of metadata identified by its name; sending a facet with the same name for the same entity replaces the earlier one. Facets attach to five places: runs, jobs, datasets, and, for metadata that changes with each run, input datasets and output datasets.<Ref name="spec" /> Standard facets are defined in the specification; each has its own versioned JSON Schema in `spec/facets/`.<Ref name="facets" url="https://github.com/OpenLineage/OpenLineage/tree/main/spec/facets" title="spec/facets" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" /> Examples:<Ref name="spec" />
+
+| Attached to | Standard facets (examples) |
+|---|---|
+| Run | `nominalTime` (the scheduled time), `parent` (the parent job and run, such as the Airflow DAG run that started a task), `errorMessage` |
+| Job | `sourceCodeLocation`, `sourceCode`, `sql`, `ownership` |
+| Dataset | `schema`, `dataSource`, `lifecycleStateChange`, `version` (for example an Iceberg snapshot ID), `columnLineage`, `ownership` |
+| Input dataset | `dataQualityMetrics`, `dataQualityAssertions`, `inputStatistics` |
+| Output dataset | `outputStatistics` (rows and bytes written) |
+
+The `columnLineage` facet maps each output column to the input columns it was computed from, and lists input columns, such as join keys and filter columns, that affect the whole dataset. Each dependency can carry a transformation type, `DIRECT` or `INDIRECT`, with an optional subtype and a flag for masking transformations.<Ref name="cll" url="https://github.com/OpenLineage/OpenLineage/blob/main/spec/facets/ColumnLineageDatasetFacet.json" title="ColumnLineageDatasetFacet.json (1-2-0)" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" />
+
+**Custom facets** extend the model without changing the specification. Their names must start with a prefix named after the project that defines them, following the pattern `{prefix}{name}{entity}Facet` (for example `BigQueryStatisticsJobFacet`, attached under the key `bigQuery_statistics`), and each carries a `_schemaURL` that points to an immutable version of its schema. A custom facet can later be promoted into the standard.<Ref name="spec" />
+
+## Integrations
+
+### Apache Spark
+
+The Spark integration is a [Spark listener](/wiki/Spark_listener), `io.openlineage.spark.agent.OpenLineageSparkListener`. It hooks into the listener bus in the driver, analyzes the RDD and DataFrame dependency graphs and the optimized query plan of each job, and reports the datasets read and written, with storage locations, table names and schemas.<Ref name="sparkmain" url="https://github.com/OpenLineage/docs/blob/main/docs/integrations/spark/main_concept.md" title="Main Concepts (OpenLineage Spark integration)" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" /> It maps each Spark job to an OpenLineage job, with the run of the whole Spark application as its parent.<Ref name="sparkmain" /> Column-level lineage is on by default and works with Spark 3 and later.<Ref name="sparkcll" url="https://github.com/OpenLineage/docs/blob/main/docs/integrations/spark/spark_column_lineage.md" title="Column-Level Lineage (OpenLineage Spark integration)" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" />
+
+The listener is added with `spark.extraListeners` and configured with `spark.openlineage.*` properties:<Ref name="sparkconf" url="https://github.com/OpenLineage/docs/blob/main/docs/integrations/spark/configuration/usage.md" title="Usage (OpenLineage Spark configuration)" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" />
+
+```python
+from pyspark.sql import SparkSession
+
+spark = (SparkSession.builder
+    .appName("orders_daily")
+    .config("spark.extraListeners", "io.openlineage.spark.agent.OpenLineageSparkListener")
+    .config("spark.openlineage.transport.type", "http")
+    .config("spark.openlineage.transport.url", "http://localhost:5000")
+    .config("spark.openlineage.namespace", "spark_namespace")
+    .getOrCreate())
+```
+
+Since version 1.9.1 the package is published per Scala version, as `io.openlineage:openlineage-spark_<scala-binary-version>`; version 1.8.0 and earlier supported only Scala 2.12 builds of Spark.<Ref name="sparkinst" url="https://github.com/OpenLineage/docs/blob/main/docs/integrations/spark/installation.md" title="Installation (OpenLineage Spark integration)" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" />
+
+### Apache Airflow
+
+Airflow's OpenLineage support is an official Airflow provider, `apache-airflow-providers-openlineage`, released by the Apache Airflow project; version 2.21.2 requires Airflow 2.11.0 or later.<Ref name="afindex" url="https://airflow.apache.org/docs/apache-airflow-providers-openlineage/stable/index.html" title="apache-airflow-providers-openlineage 2.21.2" publisher="Apache Software Foundation" accessDate="2026-12-08" /> DAG files need no changes; the provider only needs a transport, set in the `[openlineage]` section of `airflow.cfg` or the `AIRFLOW__OPENLINEAGE__TRANSPORT` environment variable, for example `{"type": "http", "url": "http://example.com:5000", "endpoint": "api/v1/lineage"}`. It then reports each task's inputs and outputs, run metadata such as state and timing, and job metadata such as owners.<Ref name="afstruct" url="https://airflow.apache.org/docs/apache-airflow-providers-openlineage/stable/guides/structure.html" title="OpenLineage Airflow integration" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+For each operator, the provider looks for lineage in a fixed order: a custom extractor registered for the operator class, then OpenLineage methods on the operator (`get_openlineage_facets_on_start`, `_on_complete` and `_on_failure`), then lineage reported by hooks, and finally the task's inlets and outlets.<Ref name="afdev" url="https://airflow.apache.org/docs/apache-airflow-providers-openlineage/stable/guides/developer.html" title="Implementing OpenLineage in Operators" publisher="Apache Software Foundation" accessDate="2026-12-08" /> When a task submits a Spark job through supported operators, such as `SparkSubmitOperator`, `LivyOperator` or the Dataproc, EMR, Glue and Databricks operators, the provider can inject the parent job information and transport settings into the Spark application, so that the Spark run is linked to the Airflow task run that started it.<Ref name="afspark" url="https://airflow.apache.org/docs/apache-airflow-providers-openlineage/stable/spark.html" title="Spark Integration (apache-airflow-providers-openlineage)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### Other integrations and clients
+
+The OpenLineage repository contains integrations for dbt, Apache Flink and Apache Hive, alongside Spark, and a SQL parser with Rust, Python and Java APIs.<Ref name="repo" url="https://github.com/OpenLineage/OpenLineage/tree/main/integration" title="integration/ directory" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" /><Ref name="r155" /> The Java client, which the Spark integration uses, can send events over HTTP, Apache Kafka, Amazon Kinesis, to the console or to a file.<Ref name="transport" url="https://github.com/OpenLineage/docs/blob/main/docs/client/java/partials/java_transport.md" title="Java client transports" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" />
+
+## Backends
+
+OpenLineage defines events, not storage. Any service that accepts the events can act as the backend. [Marquez](/wiki/Marquez) is the reference implementation of the OpenLineage API; the Airflow provider's documentation suggests it as a development backend.<Ref name="readme" /><Ref name="afstruct" />
+
+## See also
+
+- [Data lineage](/wiki/Data_lineage)
+- [Marquez](/wiki/Marquez)
+- [Spark listener](/wiki/Spark_listener)
+- [Apache Airflow](/wiki/Apache_Airflow)
+- [Data catalog](/wiki/Data_catalog)
+
+## References
+
+<References />
