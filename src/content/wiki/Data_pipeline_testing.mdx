@@ -1,0 +1,99 @@
+---
+title: Data pipeline testing
+description: Data pipeline testing is the practice of checking a data pipeline with automated tests at three levels; unit tests check transformation logic on small fixed inputs, integration tests check that the parts of the pipeline work together, and data tests check the data a run produced.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the dbt unit tests and data tests docs and the dbt-core v1.8.0 changelog; the SQLMesh tests and audits pages at tag v0.236.4; pyspark/testing/utils.py at Spark tag v4.3.0 and the Spark 4.3.0 Declarative Pipelines guide; the Airflow 3.4.0 best practices and debugging pages; the Dagster unit testing and asset checks guides at tag 1.13.32; the Great Expectations README at tag 1.25.0
+infobox:
+  type: concept
+  also_known_as: Data testing, pipeline tests
+  field: Data engineering, software testing
+  key_parts: Unit tests, integration tests, data tests (data quality checks)
+  implementations: "[dbt](/wiki/dbt), [SQLMesh](/wiki/SQLMesh), PySpark `pyspark.testing`, [Apache Airflow](/wiki/Apache_Airflow), [Dagster](/wiki/Dagster), Great Expectations"
+  related: "[Dry run (pipelines)](/wiki/Dry_run_(pipelines)), [Idempotency (data pipelines)](/wiki/Idempotency_(data_pipelines)), [Backfill](/wiki/Backfill)"
+navbox: true
+---
+
+**Data pipeline testing** is the practice of checking a data pipeline with automated tests at three levels; unit tests check transformation logic on small fixed inputs, integration tests check that the parts of the pipeline work together, and data tests check the data a run produced. The first two come from software testing and run before code is deployed. Data tests run against real tables, often after every run, because a pipeline whose code is correct can still produce wrong data from bad input.
+
+## Three kinds of test
+
+| | Unit test | Integration test | Data test |
+|---|---|---|---|
+| **Question it answers** | Does this transformation compute the right rows from given rows? | Do the steps, connections and dependencies work together? | Does the data that was produced meet its assertions? |
+| **Input** | Small, fixed mock data | A test environment, sample data or the pipeline definition itself | The real output table or the slice a run just wrote |
+| **When it runs** | In development and CI | In CI or a staging environment | After a run, in production as well |
+| **What a failure means** | The logic is wrong | The pipeline is wired wrongly or an environment differs | The data is wrong, whatever the cause |
+| **Examples** | dbt unit tests, SQLMesh tests, `assertDataFrameEqual`, calling a Dagster asset directly | Airflow Dag loader tests and `dag.test()`, SDP dry runs | dbt data tests, SQLMesh audits, Dagster asset checks, Great Expectations Expectations |
+
+The terms are not used the same way by every tool. dbt and SQLMesh both say "test" for a check on fixed inputs and use a separate word for checks on produced data (data tests in dbt, audits in SQLMesh). Great Expectations, by contrast, describes its Expectations, which run on real data, as unit tests for data.<Ref name="gx" url="https://github.com/great-expectations/great_expectations/blob/1.25.0/README.md" title="Great Expectations README (tag 1.25.0)" publisher="Great Expectations on GitHub" accessDate="2026-12-08" />
+
+## Unit tests
+
+A unit test feeds fixed rows to one transformation and compares its output with expected rows. In [dbt](/wiki/dbt), unit tests were added in dbt 1.8;<Ref name="dbt18" url="https://github.com/dbt-labs/dbt-core/blob/v1.8.0/CHANGELOG.md" title="dbt-core CHANGELOG (tag v1.8.0)" publisher="dbt Labs on GitHub" accessDate="2026-12-08" /> they validate a model's SQL on a small set of static inputs before the model is materialized, and dbt Labs recommends running them only in development and CI, because their inputs do not change.<Ref name="dbtunit" url="https://docs.getdbt.com/docs/build/unit-tests" title="Unit tests" publisher="dbt Labs" accessDate="2026-12-08" /> `dbt test --select "dim_customers,test_type:unit"` runs only the unit tests of one model.<Ref name="dbtunit" />
+
+In [SQLMesh](/wiki/SQLMesh), tests are YAML files in the project's `tests/` folder that give a model's upstream inputs and its expected output. They run on demand with `sqlmesh test`, and `sqlmesh plan` runs all of them by default.<Ref name="smtests" url="https://github.com/SQLMesh/sqlmesh/blob/v0.236.4/docs/concepts/tests.md" title="SQLMesh testing (tag v0.236.4)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" />
+
+For code written with the DataFrame API, PySpark provides `pyspark.testing.assertDataFrameEqual` and `assertSchemaEqual`, both added in Spark 3.5.0. `assertDataFrameEqual` ignores row order unless `checkRowOrder=True` is passed, and compares floating-point values with a relative tolerance `rtol` (default `1e-5`) and an absolute tolerance `atol` (default `1e-8`).<Ref name="pysparktest" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/testing/utils.py" title="pyspark/testing/utils.py (tag v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```python
+from pyspark.sql import SparkSession
+from pyspark.testing import assertDataFrameEqual
+
+from my_pipeline.transforms import dedupe_orders  # the function under test
+
+def test_dedupe_orders():
+    spark = SparkSession.builder.master("local[1]").getOrCreate()
+    source = spark.createDataFrame(
+        [(1, "2026-12-01", 10.0), (1, "2026-12-01", 10.0), (2, "2026-12-02", 5.5)],
+        "order_id INT, order_date STRING, amount DOUBLE",
+    )
+    expected = spark.createDataFrame(
+        [(1, "2026-12-01", 10.0), (2, "2026-12-02", 5.5)],
+        "order_id INT, order_date STRING, amount DOUBLE",
+    )
+    assertDataFrameEqual(dedupe_orders(source), expected)
+```
+
+[Dagster](/wiki/Dagster) supports unit tests by calling an asset's function directly with given inputs and mocked resources. Its documentation notes that such tests cannot fully replace integration tests, and that they are of little use when most of an asset's logic runs in an external system.<Ref name="dgunit" url="https://github.com/dagster-io/dagster/blob/1.13.32/docs/docs/guides/test/unit-testing-assets-and-ops.md" title="Unit testing assets and ops (Dagster docs source, tag 1.13.32)" publisher="Dagster on GitHub" accessDate="2026-12-08" />
+
+## Integration tests
+
+Integration tests check what unit tests cannot see: that the pipeline loads, that its steps connect, and that it runs in an environment like production. [Apache Airflow](/wiki/Apache_Airflow)'s best practices describe a Dag loader test (running the Dag file with Python to catch import errors and missing dependencies) and a pytest check that a `DagBag` loads with no import errors.<Ref name="afbp" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/best-practices.html" title="Best Practices (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> `dag.test()` goes further and executes a real Dag run in a single process, which needs an initialized metadata database.<Ref name="afdebug" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/debug.html" title="Debugging Airflow Dags (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+A declarative pipeline can be checked as a whole without moving data. `spark-pipelines dry-run` in [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) reads and writes no data but catches syntax errors, analysis errors such as a missing table or column, and graph errors such as cyclic dependencies.<Ref name="sdpguide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See [Dry run (pipelines)](/wiki/Dry_run_(pipelines)) for how other tools compare.
+
+## Data tests
+
+A data test runs a query against produced data and fails when the data breaks an assertion. dbt data tests are `select` statements that return failing rows; a test passes when it returns none. A **singular** test is one SQL file; a **generic** test is a parameterized query applied to many columns, and dbt ships four: `unique`, `not_null`, `accepted_values` and `relationships`. Since dbt 1.8 the YAML key is `data_tests:`, with `tests:` kept as an alias.<Ref name="dbtdata" url="https://docs.getdbt.com/docs/build/data-tests" title="Add data tests to your DAG" publisher="dbt Labs" accessDate="2026-12-08" />
+
+```yaml
+models:
+  - name: orders
+    columns:
+      - name: order_id
+        data_tests:
+          - unique
+          - not_null
+```
+
+SQLMesh calls data tests **audits**. They run automatically after a model is evaluated in every plan and run; for incremental by time range models they check only the intervals just processed. A failed blocking audit, the default, halts the plan or run. During a `plan`, the invalid data stays in an isolated table and never reaches production; during a `run`, it is already in the production table, and the halt only stops downstream models from using it.<Ref name="smaudits" url="https://github.com/SQLMesh/sqlmesh/blob/v0.236.4/docs/concepts/audits.md" title="SQLMesh auditing (tag v0.236.4)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" />
+
+Dagster **asset checks** verify one property of an asset each, such as no nulls in a column or a schema match.<Ref name="dgchecks" url="https://github.com/dagster-io/dagster/blob/1.13.32/docs/docs/guides/test/asset-checks.md" title="Testing assets with asset checks (Dagster docs source, tag 1.13.32)" publisher="Dagster on GitHub" accessDate="2026-12-08" /> The Python library Great Expectations expresses data tests as **Expectations**.<Ref name="gx" />
+
+## Testing and reruns
+
+Tests interact with reruns. A data test that fails after a run usually leads to a fix and a rerun of the affected intervals, so the pipeline step must be [idempotent](/wiki/Idempotency_(data_pipelines)) and the rerun is a [backfill](/wiki/Backfill). SQLMesh's audit documentation, for example, describes fixing a source and then restating the first model that reads it, which also reprocesses all downstream models.<Ref name="smaudits" />
+
+## See also
+
+- [Dry run (pipelines)](/wiki/Dry_run_(pipelines))
+- [Idempotency (data pipelines)](/wiki/Idempotency_(data_pipelines))
+- [Backfill](/wiki/Backfill)
+- [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)
+- [Medallion architecture](/wiki/Medallion_architecture)
+
+## References
+
+<References />
