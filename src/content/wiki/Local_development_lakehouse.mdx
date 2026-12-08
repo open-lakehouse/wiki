@@ -1,0 +1,98 @@
+---
+title: Local development lakehouse
+description: A local development lakehouse is a small open lakehouse that runs on one machine, usually a laptop, so that pipelines, table layouts and engine settings can be tried without a cloud account or a shared cluster.
+categories: [Concepts, Glossary terms, Object storage]
+verified:
+  date: "2026-12-08"
+  against: the Apache Iceberg Spark quickstart (site/docs/spark-quickstart.md on main, last changed 2026-10-13) and the iceberg-rest-fixture Dockerfile and README at tag apache-iceberg-1.12.0, gradle/libs.versions.toml and site/docs/releases.md of apache/iceberg, the Spark 4.1.4 overview, submitting-applications and PySpark installation pages, the Apache Polaris quickstart guide at tag apache-polaris-1.9.1, the Unity Catalog v0.7.0 quickstart, the Project Nessie README, the DuckDB 2.0 iceberg and delta extension pages, the Delta Lake quick start, the rustfs/rustfs repository and the databricks/docker-spark-iceberg repository
+infobox:
+  type: concept
+  also_known_as: Laptop lakehouse, local lakehouse
+  field: Data engineering
+  key_parts: An engine in local mode, an open table format, a catalog, local disk or an S3-compatible object store
+  implementations: "[Apache Spark](/wiki/Apache_Spark) local mode, [DuckDB](/wiki/DuckDB), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) fixture, [Apache Polaris](/wiki/Apache_Polaris), [Unity Catalog](/wiki/Unity_Catalog), [Project Nessie](/wiki/Project_Nessie), RustFS"
+  related: "[Docker Compose lakehouse](/wiki/Docker_Compose_lakehouse), [Open lakehouse](/wiki/Open_lakehouse), [MinIO](/wiki/MinIO)"
+navbox: true
+---
+
+A **local development lakehouse** is a small [open lakehouse](/wiki/Open_lakehouse) that runs on one machine, usually a laptop, so that pipelines, table layouts and engine settings can be tried without a cloud account or a shared cluster. It has the same layers as a production lakehouse (an engine, an [open table format](/wiki/Open_table_format), a [data catalog](/wiki/Data_catalog) and storage), but each layer is a single process, a container or a directory on local disk. Many projects ship their quickstarts as such a setup, often packaged as a [Docker Compose lakehouse](/wiki/Docker_Compose_lakehouse).
+
+## What does a local lakehouse need?
+
+A local setup picks one option per layer. The table below lists options documented by the projects themselves; any one of them can be swapped without changing the others, because the layers talk through open specifications.
+
+| Layer | Lightest option | Closer to production |
+|---|---|---|
+| Engine | PySpark from pip in local mode; [DuckDB](/wiki/DuckDB) in process | A Spark or [Trino](/wiki/Trino) container |
+| Table format | [Apache Iceberg](/wiki/Apache_Iceberg) or [Delta Lake](/wiki/Delta_Lake) libraries loaded into the engine | Same |
+| Catalog | A path-based catalog on the local file system | An [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) server such as [Apache Polaris](/wiki/Apache_Polaris), [Unity Catalog](/wiki/Unity_Catalog) or [Project Nessie](/wiki/Project_Nessie) |
+| Storage | A directory on local disk | An S3-compatible object store in a container |
+
+## Which engines run on a laptop?
+
+**Apache Spark.** PySpark can be installed from PyPI with `pip install pyspark`; the PySpark documentation describes the pip package as meant for local use or as a client to a cluster, not for setting up a cluster.<Ref name="pyinstall" url="https://spark.apache.org/docs/4.1.4/api/python/getting_started/install.html" title="Installation (PySpark 4.1.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Spark 4.1 runs on Java 17 or 21 and Python 3.10 or newer, and needs only a Java installation on the `PATH` or in `JAVA_HOME` to run locally.<Ref name="overview" url="https://spark.apache.org/docs/4.1.4/index.html" title="Spark Overview (Spark 4.1.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The master URL `local[*]` runs Spark in one JVM with as many worker threads as the machine has logical cores.<Ref name="submit" url="https://spark.apache.org/docs/4.1.4/submitting-applications.html" title="Submitting Applications (Spark 4.1.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Table formats are added as packages. Iceberg 1.12.0 is built for Spark 3.5, 4.0, 4.1 and 4.2, and its release page lists Spark runtime JARs up to `iceberg-spark-runtime-4.1_2.13`, plus an `iceberg-aws-bundle` JAR for S3 access.<Ref name="icelibs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/gradle/libs.versions.toml" title="gradle/libs.versions.toml (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="icereleases" url="https://github.com/apache/iceberg/blob/main/site/docs/releases.md" title="Apache Iceberg releases (site/docs/releases.md)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> For Delta Lake, the Delta quick start installs `delta-spark` with pip and wraps the session builder in `configure_spark_with_delta_pip()`, with `spark.sql.extensions` set to `io.delta.sql.DeltaSparkSessionExtension` and `spark.sql.catalog.spark_catalog` set to `org.apache.spark.sql.delta.catalog.DeltaCatalog`.<Ref name="deltaqs" url="https://docs.delta.io/quick-start/" title="Quick start" publisher="Delta Lake" accessDate="2026-12-08" />
+
+**DuckDB.** DuckDB runs inside the calling process, so it needs no server at all. Its `delta` extension reads and writes Delta tables on local disk or S3, and its `iceberg` extension can attach an Iceberg REST catalog with `ATTACH ... (TYPE iceberg, ...)`; attaching a catalog is required for writing Iceberg tables. For a local catalog without authentication, the `AUTHORIZATION_TYPE` option accepts `NONE`.<Ref name="duckdelta" url="https://duckdb.org/docs/2.0/core_extensions/delta.html" title="Delta Extension (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" /><Ref name="duckcat" url="https://duckdb.org/docs/2.0/core_extensions/iceberg/catalogs.html" title="Iceberg REST Catalogs (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" /><Ref name="duckopt" url="https://duckdb.org/docs/2.0/core_extensions/iceberg/iceberg_options.html" title="Iceberg Options (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+
+## Which catalogs run locally?
+
+- **Path-based catalog.** Iceberg's `hadoop` catalog type keeps table metadata under a warehouse directory, so a local directory such as `$PWD/warehouse` is enough. The Iceberg Spark quickstart uses it in its "Adding a catalog" section.<Ref name="iceqs" url="https://github.com/apache/iceberg/blob/main/site/docs/spark-quickstart.md" title="Spark and Iceberg Quickstart (site/docs/spark-quickstart.md)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Only engines configured with the same warehouse path find the tables; there is no catalog service for other tools to call, which is the usual reason to move to a REST catalog.
+- **Iceberg REST fixture.** The `apache/iceberg-rest-fixture` image wraps an existing Iceberg catalog behind the REST API. By default it serves on port 8181 and stores the catalog in a SQLite database at `/tmp/iceberg_catalog.db`; catalog properties are passed as `CATALOG_*` environment variables, in which a single underscore becomes a dot and a double underscore becomes a dash.<Ref name="fixture" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docker/iceberg-rest-fixture/Dockerfile" title="docker/iceberg-rest-fixture/Dockerfile (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="fixturereadme" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docker/iceberg-rest-fixture/README.md" title="Iceberg REST Catalog Adapter Test Fixture (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> As its name says, it is a test fixture.
+- **Apache Polaris.** The Polaris quickstart starts Polaris with an in-memory metastore and RustFS storage, creates a catalog and a user, and states that the setup is not intended for production use.<Ref name="polarisqs" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/guides/quickstart/index.md" title="Quickstart (Apache Polaris, apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Unity Catalog.** The Unity Catalog quickstart runs the server from a source checkout with `bin/start-uc-server` and needs Java 17; the Docker Compose variant serves the API on port 8080 and a UI on port 3000.<Ref name="ucqs" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/quickstart.md" title="Quickstart (Unity Catalog v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" /><Ref name="uccompose" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/docker_compose.md" title="Docker Compose (Unity Catalog v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+- **Project Nessie.** The Nessie README starts a server with `docker run -p 19120:19120 ghcr.io/projectnessie/nessie`; Nessie images are published on ghcr.io and quay.io, no longer on Docker Hub.<Ref name="nessie" url="https://github.com/projectnessie/nessie/blob/main/README.md" title="Project Nessie README" publisher="GitHub" accessDate="2026-12-08" />
+
+## What replaces MinIO for local object storage?
+
+For years [MinIO](/wiki/MinIO) was the usual S3 endpoint in local lakehouse setups. Its community repository was archived in April 2026, and the Apache Iceberg project replaced MinIO with RustFS in its integration tests and quickstart in September 2026.<Ref name="iceberg18247" url="https://github.com/apache/iceberg/pull/18247" title="Build: Replace MinIO with RustFS in integration tests (#18247)" publisher="GitHub (apache/iceberg)" date="2026-09-25" accessDate="2026-12-08" /> RustFS is an S3-compatible object store under the Apache License 2.0.<Ref name="rustfs" url="https://github.com/rustfs/rustfs" title="rustfs/rustfs" publisher="GitHub" accessDate="2026-12-08" /> The Polaris quickstart also uses RustFS, and the DuckDB documentation describes using SeaweedFS as an S3 gateway with a path-style secret.<Ref name="polarisqs" /><Ref name="duckcat" />
+
+Object storage is optional for local work. Spark, DuckDB and the path-based Iceberg catalog all write to local disk directly. An S3-compatible store is worth running when the code under test uses S3 paths, S3-specific settings such as path-style access, or catalog features such as credential vending.
+
+## Example
+
+A local Spark session with an Iceberg catalog on local disk, following the catalog settings in the Iceberg Spark quickstart. It assumes Java 17 or 21 and `pip install pyspark==4.1.4`.
+
+```python
+import os
+from pyspark.sql import SparkSession
+
+ICEBERG = "org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0"
+
+spark = (SparkSession.builder
+    .master("local[*]")
+    .config("spark.jars.packages", ICEBERG)
+    .config("spark.sql.extensions",
+            "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
+    .config("spark.sql.catalog.local", "org.apache.iceberg.spark.SparkCatalog")
+    .config("spark.sql.catalog.local.type", "hadoop")
+    .config("spark.sql.catalog.local.warehouse", os.path.abspath("warehouse"))
+    .config("spark.sql.defaultCatalog", "local")
+    .getOrCreate())
+
+spark.sql("CREATE NAMESPACE IF NOT EXISTS demo")
+spark.sql("CREATE TABLE IF NOT EXISTS demo.events (id BIGINT, ts TIMESTAMP) USING iceberg")
+spark.sql("INSERT INTO demo.events VALUES (1, current_timestamp())")
+spark.table("demo.events").show()
+```
+
+The table's data and metadata files are written under `./warehouse/demo/events/`. To move the same code to a REST catalog, only the `spark.sql.catalog.local.*` settings change; see [Docker Compose lakehouse](/wiki/Docker_Compose_lakehouse) for stacks that provide one.
+
+## Limitations
+
+A local lakehouse checks logic, not scale or cloud behaviour. Local disk and an emulated S3 store differ from a cloud object store in latency, consistency details, request limits and pricing, and a single-node engine does not exercise [shuffles](/wiki/Shuffle) across machines. The REST fixture and the Polaris quickstart keep catalog state in SQLite or memory and use fixed example credentials, so they are for development only.<Ref name="fixture" /><Ref name="polarisqs" />
+
+Prebuilt images age. The `tabulario/spark-iceberg` image used by the Iceberg Spark quickstart is built from the `databricks/docker-spark-iceberg` repository, which is archived on GitHub; the Dockerfile in its last commit builds Spark 3.5.6 with Iceberg 1.9.0.<Ref name="iceqs" /><Ref name="sparkiceberg" url="https://github.com/databricks/docker-spark-iceberg" title="databricks/docker-spark-iceberg" publisher="GitHub" accessDate="2026-12-08" />
+
+## See also
+
+- [Docker Compose lakehouse](/wiki/Docker_Compose_lakehouse)
+- [Open lakehouse](/wiki/Open_lakehouse)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [MinIO](/wiki/MinIO)
+- [DuckDB](/wiki/DuckDB)
+
+## References
+
+<References />
