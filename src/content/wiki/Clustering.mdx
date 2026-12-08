@@ -1,0 +1,86 @@
+---
+title: Clustering
+description: In lakehouse tables, clustering is a data layout technique that stores rows with similar values in one or more columns in the same files, so that file-level statistics let queries skip the files that cannot match a filter.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Delta Lake liquid clustering and optimizations documentation, the Apache Iceberg docs at the apache-iceberg-1.12.0 tag (spark-ddl.md, spark-procedures.md, spark-writes.md, partitioning.md) and the 1.11.0 tag (spark-procedures.md), the Apache Hudi clustering and configuration documentation (release 1.2.1), and the Apache Spark 4.3.0 documentation
+infobox:
+  type: concept
+  also_known_as: Data clustering, layout optimization, sort order
+  field: Data layout
+  key_parts: Clustering columns, linear sort, Z-order and Hilbert curves, file statistics, compaction
+  implementations: "[Delta Lake](/wiki/Delta_Lake) (liquid clustering, Z-order), [Apache Iceberg](/wiki/Apache_Iceberg) (sort orders, rewrite_data_files), [Apache Hudi](/wiki/Apache_Hudi) (clustering service)"
+  related: "[Partitioning strategy](/wiki/Partitioning_strategy), [Bucketing](/wiki/Bucketing), [Statistics collection](/wiki/Statistics_collection), [File sizing](/wiki/File_sizing)"
+navbox: true
+---
+
+In lakehouse tables, **clustering** is a data layout technique that stores rows with similar values in one or more columns in the same files, so that file-level statistics let queries skip the files that cannot match a filter. Unlike [partitioning](/wiki/Partitioning_strategy), clustering does not create a directory or a partition per value, so it works for high-cardinality columns and can be changed without restructuring the table. Each [open table format](/wiki/Open_table_format) implements it differently: [Delta Lake](/wiki/Delta_Lake) has liquid clustering and Z-ordering, [Apache Iceberg](/wiki/Apache_Iceberg) has sort orders and sort-based compaction, and [Apache Hudi](/wiki/Apache_Hudi) has a clustering table service. The word is unrelated to compute clusters and to clustering in machine learning.
+
+## Clustering, partitioning and sorting
+
+The three techniques all group related rows, but at different levels and with different costs.
+
+| | Partitioning | Sorting (linear) | Multi-dimensional clustering (Z-order, Hilbert, liquid) |
+|---|---|---|---|
+| Unit of grouping | Partition: files sharing exact partition values | Rows ordered within and across files | Rows ordered along a space-filling curve over several columns |
+| How queries skip data | Partition values in metadata or paths ([partition pruning](/wiki/Partition_pruning)) | Per-file min/max statistics on the sort columns | Per-file min/max statistics on the clustering columns |
+| Best for | Low-cardinality columns that nearly every query filters on, such as date | Filters on a leading column, or on columns in sort order | Filters on any of a few columns, including high-cardinality ones |
+| Cost of a poor choice | Too many small files or too few partitions | Little benefit for filters on later sort columns | Some loss of locality per column as more columns are added |
+| Changing it | Format-dependent; Iceberg partition evolution is metadata-only | Takes effect for new writes and rewrites | Delta liquid clustering columns can be changed without rewriting existing data |
+
+The techniques combine: an Iceberg table can, for example, be partitioned by day and also carry a write order on other columns.<Ref name="ice-ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Delta Lake's liquid clustering is the exception: it cannot be combined with partitioning or `ZORDER` on the same table.<Ref name="delta-cluster" url="https://docs.delta.io/delta-clustering/" title="Use liquid clustering for Delta tables" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## Why it works
+
+Clustering only helps an engine that skips files using statistics. Delta Lake collects per-file statistics, by default on the first 32 columns, and uses them for data skipping; its documentation describes Z-ordering as colocating related information in the same set of files so that data skipping can use it.<Ref name="delta-cluster" /><Ref name="delta-opt" url="https://docs.delta.io/optimizations-oss/" title="Optimizations" publisher="Delta Lake" accessDate="2026-12-08" /> If rows are written in random order, each file's minimum and maximum span nearly the whole range of a column and no file can be skipped; after clustering, each file covers a narrow range. See [statistics collection](/wiki/Statistics_collection).
+
+A linear sort on columns `(a, b)` gives narrow ranges for `a` but wide ranges for `b` within each value of `a`. Space-filling curves such as the Z-order (Morton) curve and the Hilbert curve interleave the columns, so that each file covers a moderate range of every clustering column. The trade-off is that each column clusters less tightly than it would as the only sort key.
+
+## Delta Lake
+
+**Liquid clustering** (available from Delta Lake 3.1.0) is declared with `CLUSTER BY` and applied incrementally by `OPTIMIZE`, which rewrites only data that needs clustering. In 3.1 it needed a preview flag; from 3.2 the flag is removed and `ALTER TABLE ... CLUSTER BY` can change the columns, after which new writes and `OPTIMIZE` use the new columns while existing data is not rewritten. From 3.3, `OPTIMIZE ... FULL` reclusters all records. A table can have up to four clustering columns, and they must be columns that have statistics collected.<Ref name="delta-cluster" /> The documentation lists high-cardinality filter columns, skewed data, fast-growing tables, changing access patterns and tables where a partition column would give too many or too few partitions as cases that benefit.<Ref name="delta-cluster" />
+
+**Z-ordering** (from Delta Lake 2.0.0) is a one-off rewrite: `OPTIMIZE events ZORDER BY (eventType)`, optionally limited by a partition predicate with `WHERE`.<Ref name="delta-opt" />
+
+```sql
+-- Delta Lake: liquid clustering
+CREATE TABLE events (event_id BIGINT, user_id BIGINT, event_ts TIMESTAMP)
+USING DELTA CLUSTER BY (user_id, event_ts);
+OPTIMIZE events;
+```
+
+## Apache Iceberg
+
+An Iceberg table can carry a **sort order**. `ALTER TABLE ... WRITE ORDERED BY` sets a global ordering across tasks that some engines apply on write (Spark's `MERGE INTO` uses it), and `WRITE LOCALLY ORDERED BY` sorts only within each task.<Ref name="ice-ddl" />
+
+For existing data, the `rewrite_data_files` procedure with `strategy => 'sort'` rewrites files in a linear sort order, along a Z-order curve with `sort_order => 'zorder(c1,c2)'`, or, from Iceberg 1.12.0, along a Hilbert curve with `hilbert(c1,c2)`. Z-order and Hilbert cannot be combined with each other or with plain sort columns.<Ref name="ice-proc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="ice-proc-111" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.11.0/docs/docs/spark-procedures.md" title="Spark Procedures (Apache Iceberg 1.11.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```sql
+-- Apache Iceberg (Spark SQL): cluster existing files on two columns
+CALL catalog.system.rewrite_data_files(
+  table      => 'db.events',
+  strategy   => 'sort',
+  sort_order => 'zorder(user_id, event_ts)');
+```
+
+## Apache Hudi
+
+Hudi's **clustering** table service rewrites file groups to stitch small files together and to sort data for locality, so that query performance improves without slowing ingestion.<Ref name="hudi-cluster" url="https://hudi.apache.org/docs/clustering" title="Clustering" publisher="Apache Hudi" accessDate="2026-12-08" /> The sort columns are set with `hoodie.clustering.plan.strategy.sort.columns`, and `hoodie.layout.optimize.strategy` chooses the ordering: `LINEAR` (the default, lexicographic), `ZORDER` or `HILBERT`.<Ref name="hudi-cluster" /><Ref name="hudi-conf" url="https://hudi.apache.org/docs/configurations" title="All Configurations" publisher="Apache Hudi" accessDate="2026-12-08" /> Hudi distinguishes clustering from compaction, which on merge-on-read tables merges log files into base files.<Ref name="hudi-cluster" />
+
+## Bucketing
+
+[Bucketing](/wiki/Bucketing) also groups rows by key, but by hashing into a fixed number of buckets, mainly to avoid shuffles in joins and aggregations rather than to skip files. Iceberg's `bucket(N, col)` partition transform is a form of partitioning, not clustering.<Ref name="ice-ddl" />
+
+## See also
+
+- [Partitioning strategy](/wiki/Partitioning_strategy)
+- [Partition](/wiki/Partition)
+- [Bucketing](/wiki/Bucketing)
+- [Statistics collection](/wiki/Statistics_collection)
+- [File sizing](/wiki/File_sizing)
+- [Predicate pushdown](/wiki/Predicate_pushdown)
+
+## References
+
+<References />
