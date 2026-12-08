@@ -1,0 +1,102 @@
+---
+title: Kestra
+description: Kestra is an open source, event-driven orchestration platform in which workflows, called flows, are declared in YAML and run on schedules, events or webhooks.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: "the kestra-io/kestra repository at tag v2.1.0 (README, LICENSE, core plugin sources Schedule, Webhook, Flow and Log), the GitHub release pages for v0.4.0, v1.0.0, v2.0.0 and v2.1.0, the kestra.io documentation pages for flows, namespaces, inputs, outputs and triggers, and the Apache Airflow 3.4.0 documentation index for the comparison"
+infobox:
+  type: software
+  developer: "[Kestra Technologies](https://kestra.io)"
+  latest_release: "2.1.0"
+  latest_release_date: "2026-12-01"
+  written_in: Java
+  type_of: Declarative orchestration platform
+  license: Apache License 2.0
+  website: "[kestra.io](https://kestra.io)"
+  repo: "[github.com/kestra-io/kestra](https://github.com/kestra-io/kestra)"
+  related: "[Argo Workflows](/wiki/Argo_Workflows), [Apache Airflow](/wiki/Apache_Airflow), [Kubernetes Operator for Apache Spark](/wiki/Kubernetes_Operator_for_Apache_Spark)"
+navbox: true
+---
+
+**Kestra** is an open source, event-driven orchestration platform for data, AI and infrastructure workflows. Its workflows, called flows, are declared in YAML and can start on a schedule, when another flow finishes, on a webhook call, or when a message arrives on a streaming system.<Ref name="readme" url="https://github.com/kestra-io/kestra/blob/v2.1.0/README.md" title="README (tag v2.1.0)" publisher="Kestra Technologies" accessDate="2026-12-08" /> The project is written in Java and distributed under the Apache License 2.0.<Ref name="license" url="https://github.com/kestra-io/kestra/blob/v2.1.0/LICENSE" title="LICENSE (tag v2.1.0)" publisher="Kestra Technologies" accessDate="2026-12-08" />
+
+## Flows
+
+A flow is a container for tasks and their orchestration logic. A flow must have an `id`, a `namespace` and a list of `tasks`. It can also declare inputs, outputs, variables, triggers, labels, error handling, retries, concurrency limits and a `disabled` flag.<Ref name="flow" url="https://kestra.io/docs/workflow-components/flow" title="Flow (Kestra documentation)" publisher="Kestra Technologies" accessDate="2026-12-08" />
+
+Every change to a flow creates a new revision. A saved draft is not executed: triggers and manual runs use the last published revision until the draft is published.<Ref name="flow" />
+
+## Namespaces
+
+A namespace is a logical grouping of flows. It controls access to secrets, key-value pairs and variables. Namespaces form a dot-separated hierarchy, such as `company.team`, with no enforced depth limit.<Ref name="namespace" url="https://kestra.io/docs/workflow-components/namespace" title="Namespace (Kestra documentation)" publisher="Kestra Technologies" accessDate="2026-12-08" /> Full isolation of environments with their own resources is a feature of the Enterprise Edition, under the name tenants.<Ref name="namespace" />
+
+## Tasks and plugins
+
+Each task has an `id` and a `type`. The type is the fully qualified name of a plugin class, such as `io.kestra.plugin.core.log.Log`, which writes a message to the execution log.<Ref name="log" url="https://github.com/kestra-io/kestra/blob/v2.1.0/core/src/main/java/io/kestra/plugin/core/log/Log.java" title="Log.java (tag v2.1.0)" publisher="Kestra Technologies" accessDate="2026-12-08" /> The core plugins are shipped with the platform, and other plugins extend it with tasks and triggers for external systems, such as Kafka, Amazon SQS or Google Pub/Sub.<Ref name="readme" /> Tasks can also run in different task runners, including Docker and Kubernetes.<Ref name="readme" />
+
+## Inputs and outputs
+
+Inputs are typed parameters that are passed when a flow runs. The types include `STRING`, `INT`, `FLOAT`, `BOOL`, `DATE`, `DATETIME`, `JSON`, `FILE` and `SECRET`. Some types, such as `TABLE`, `REUSABLE_INPUTS` and `ASSET`, are available only in the Enterprise Edition.<Ref name="inputs" url="https://kestra.io/docs/workflow-components/inputs" title="Inputs (Kestra documentation)" publisher="Kestra Technologies" accessDate="2026-12-08" />
+
+Outputs let a task pass data to later tasks and flows. Each task defines its own output attributes, and they are referenced with the expression `{{ outputs.<task_id>.<attribute> }}`.<Ref name="outputs" url="https://kestra.io/docs/workflow-components/outputs" title="Outputs (Kestra documentation)" publisher="Kestra Technologies" accessDate="2026-12-08" /> The documentation warns that outputs are stored in clear text, so secrets belong in the secret store instead.<Ref name="outputs" />
+
+## Triggers
+
+A trigger starts a flow automatically. The built-in trigger types include the schedule trigger, the flow trigger, the webhook trigger, the polling trigger and the realtime trigger.<Ref name="triggers" url="https://kestra.io/docs/workflow-components/triggers" title="Triggers (Kestra documentation)" publisher="Kestra Technologies" accessDate="2026-12-08" />
+
+- **Schedule** (`io.kestra.plugin.core.trigger.Schedule`) runs a flow on a cron expression, such as `0 6 * * *`.<Ref name="schedule" url="https://github.com/kestra-io/kestra/blob/v2.1.0/core/src/main/java/io/kestra/plugin/core/trigger/Schedule.java" title="Schedule.java (tag v2.1.0)" publisher="Kestra Technologies" accessDate="2026-12-08" />
+- **Flow** (`io.kestra.plugin.core.trigger.Flow`) runs a flow after executions of an upstream flow, and its conditions can match the upstream flow's state, labels and outputs.<Ref name="flowtrigger" url="https://github.com/kestra-io/kestra/blob/v2.1.0/core/src/main/java/io/kestra/plugin/core/trigger/Flow.java" title="Flow.java (tag v2.1.0)" publisher="Kestra Technologies" accessDate="2026-12-08" />
+- **Webhook** (`io.kestra.plugin.core.trigger.Webhook`) exposes an HTTP endpoint that starts the flow. The endpoint is protected by a `key`, which the documentation recommends storing as a secret.<Ref name="webhook" url="https://github.com/kestra-io/kestra/blob/v2.1.0/core/src/main/java/io/kestra/plugin/core/trigger/Webhook.java" title="Webhook.java (tag v2.1.0)" publisher="Kestra Technologies" accessDate="2026-12-08" />
+- **Realtime** triggers are plugin-specific, for example for AWS SQS. Each one runs as a listener thread on a worker and starts an execution as soon as an event arrives.<Ref name="realtime" url="https://kestra.io/docs/workflow-components/triggers/realtime-trigger" title="Realtime Trigger (Kestra documentation)" publisher="Kestra Technologies" accessDate="2026-12-08" />
+
+The following flow logs a message on each run, with a scheduled trigger that runs it every day at 06:00. It uses the type names above and the `defaults` key of an input, as shown in the flow documentation.<Ref name="flow" />
+
+```yaml
+id: daily_load
+namespace: company.team
+
+inputs:
+  - id: region
+    type: STRING
+    defaults: "eu-north-1"
+
+tasks:
+  - id: log_start
+    type: io.kestra.plugin.core.log.Log
+    message: "Starting daily load for {{ inputs.region }}"
+
+  - id: report
+    type: io.kestra.plugin.core.output.OutputValues
+    values:
+      run_date: "{{ taskrun.startDate }}"
+
+triggers:
+  - id: every_morning
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "0 6 * * *"
+```
+
+## Comparison with Apache Airflow
+
+[Apache Airflow](/wiki/Apache_Airflow) defines workflows, called Dags, as Python code, which the Airflow documentation describes as allowing dynamic Dag generation.<Ref name="airflow" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/index.html" title="Apache Airflow 3.4.0 documentation" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Kestra flows are declarative YAML documents, and the README describes the interface as language-agnostic, so that tasks can run code in several languages.<Ref name="readme" />
+
+## Editions
+
+Kestra is available as the open source edition under the Apache License 2.0 and as the Enterprise Edition, which the README says adds features such as role-based access control, policies, cases for incident management, promotion between instances, reusable inputs and worker groups.<Ref name="readme" /> A hosted service, Kestra Cloud, is also offered.<Ref name="cloud" url="https://kestra.io/docs" title="Kestra documentation" publisher="Kestra Technologies" accessDate="2026-12-08" />
+
+## Releases
+
+Version 1.0.0 was published on 8 September 2025.<Ref name="v1" url="https://github.com/kestra-io/kestra/releases/tag/v1.0.0" title="Release v1.0.0 (kestra-io/kestra)" publisher="GitHub" accessDate="2026-12-08" /> Version 2.0.0 was published on 7 September 2026.<Ref name="v2" url="https://github.com/kestra-io/kestra/releases/tag/v2.0.0" title="Release v2.0.0 (kestra-io/kestra)" publisher="GitHub" accessDate="2026-12-08" /> The most recent release at the time of checking is v2.1.0, published on 1 December 2026.<Ref name="v21" url="https://github.com/kestra-io/kestra/releases/tag/v2.1.0" title="Release v2.1.0 (kestra-io/kestra)" publisher="GitHub" accessDate="2026-12-08" /> The earliest entry on the GitHub releases page is v0.4.0, published on 22 February 2022, and earlier tags exist without releases.<Ref name="v04" url="https://github.com/kestra-io/kestra/releases/tag/v0.4.0" title="Release v0.4.0 (kestra-io/kestra)" publisher="GitHub" accessDate="2026-12-08" />
+
+## See also
+
+- [Argo Workflows](/wiki/Argo_Workflows)
+- [Apache Airflow](/wiki/Apache_Airflow)
+- [DAG (orchestration)](</wiki/DAG_(orchestration)>)
+- [Kubernetes Operator for Apache Spark](/wiki/Kubernetes_Operator_for_Apache_Spark)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />
