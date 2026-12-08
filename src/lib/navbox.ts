@@ -14,7 +14,27 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
   { group: "Table formats", links: ["Apache Iceberg", "Delta Lake", "Apache Hudi", "Apache Parquet"] },
   {
     group: "Catalogs",
-    links: ["Unity Catalog", "Apache Polaris", "Iceberg REST catalog", "Hive Metastore", "Project Nessie"],
+    links: [
+      "Unity Catalog",
+      "Apache Polaris",
+      "Iceberg REST catalog",
+      "Hive Metastore",
+      "Project Nessie",
+      "Unity Catalog OSS API",
+      ["Volumes (Unity Catalog)", "Volumes"],
+    ],
+  },
+  {
+    group: "Governance and security",
+    links: [
+      "Open Policy Agent",
+      "Apache Ranger",
+      ["Audit log (data platforms)", "Audit log"],
+      "PII detection",
+      "Data retention and deletion",
+      "Data mesh",
+      "Data product",
+    ],
   },
   { group: "Engines", links: ["Apache Spark", "Spark Connect", "DuckDB", "Trino", "Apache Hive"] },
   {
