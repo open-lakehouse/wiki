@@ -1,0 +1,97 @@
+---
+title: Iceberg equality delete
+description: In Apache Iceberg, an equality delete marks rows as deleted by the values of one or more columns, such as id = 5, instead of by their file and position. Equality deletes let a writer delete or upsert rows without first finding where they are stored.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Row-level Deletes, Identifier Field IDs, Row Lineage, Scan Planning, Delete Formats, Equality Delete Files) and at main commit 7c62568c67c8 (v4), the Flink writes, Spark DDL, Spark procedures, maintenance and configuration docs at apache-iceberg-1.12.0, the Iceberg 1.12.0 release notes, SparkPositionDeltaWrite.java (Spark 4.1) at apache-iceberg-1.12.0, and Iceberg pull request 17783
+infobox:
+  type: concept
+  also_known_as: Equality delete file
+  field: Table formats
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg) format version 2"
+  key_parts: Equality delete file, equality_ids (delete columns), data sequence number, partition scope
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Flink sink (upsert mode)"
+  related: "[Iceberg position delete](/wiki/Iceberg_position_delete), [Deletion vector](/wiki/Deletion_vector), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read), [Iceberg row lineage](/wiki/Iceberg_row_lineage)"
+navbox: true
+---
+
+In [Apache Iceberg](/wiki/Apache_Iceberg), an **equality delete** marks rows as deleted by the values of one or more columns, such as `id = 5`, instead of by the data file and position that hold them.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Equality deletes are stored in **equality delete files**, added in format version 2. Because a writer only needs the key of the row to delete, it can delete or upsert rows without reading the table to find where they are, which suits streaming writers; the cost moves to readers, which must check every older data file in the partition against the deleted keys.<Ref name="spec" /> The other kind of row-level delete is the [position delete](/wiki/Iceberg_position_delete), which in format version 3 is stored as a [deletion vector](/wiki/Deletion_vector).
+
+## How an equality delete file works
+
+An equality delete file is an ordinary Iceberg data file (Parquet, Avro or ORC) that stores some of the table's columns, using the table's field IDs. The columns used for matching, the *delete columns*, are listed by field ID in the file's `equality_ids` metadata. They follow the same rules as the table's identifier fields: they cannot be float, double or optional columns, or fields inside maps or lists.<Ref name="spec" />
+
+A data row is deleted if, for some row in an applicable equality delete file, the data row's values equal the delete row's values in every delete column. Several delete columns act as an `AND`, and a null in a delete column matches a null in the data, like `col IS NULL`.<Ref name="spec" /> The spec's example deletes `id = 3` with a file whose `equality_ids` is `[1]` and which holds only the value 3, or the whole deleted row; a delete of `id = 4 AND category IS NULL` uses `equality_ids` `[1, 2]`.<Ref name="spec" />
+
+```text
+equality_ids=[1]
+ 1: id
+-------
+ 3
+```
+
+If a delete column is later dropped from the table, readers must still use it when applying the delete.<Ref name="spec" />
+
+## Which data files a delete applies to
+
+An equality delete file applies to a data file when both of these hold:<Ref name="spec" />
+
+- the data file's data sequence number is *strictly less than* the delete file's, so a delete never removes rows added in the same commit; and
+- the data file is in the same partition (same spec and values), or the delete file was written with an unpartitioned spec, in which case it is a **global delete** that applies to every partition.
+
+Because of the strict comparison, a writer can add a new version of a row and an equality delete for its key in the same commit: the delete removes older versions of the row but not the new one.<Ref name="spec" /> Position deletes, by contrast, also apply to data files from the same commit.<Ref name="spec" />
+
+## Compared with position deletes and deletion vectors
+
+| | Equality delete file | Position delete file | Deletion vector |
+|---|---|---|---|
+| **Identifies rows by** | Column values | Data file path and row position | Row positions, as a bitmap for one data file |
+| **Writer must know** | The key of the row | Where the row is stored | Where the row is stored |
+| **Applies to** | Older data files in the same partition, or all partitions if unpartitioned | Data files in the same partition with the same or an older sequence number | One data file |
+| **Reader cost** | Compare each row of every applicable data file against the deleted keys | Skip listed positions | Skip set bits |
+| **Format versions** | v2 and v3; new ones not allowed in v4 (in development) | v2; not allowed for new writes in v3 | v3 and later |
+| **Row lineage (v3)** | Not tracked: an update becomes a delete and a new row | Not written in v3 | Compatible |
+
+<Ref name="spec" /><Ref name="specmain" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Equality deletes are not tracked by [row lineage](/wiki/Iceberg_row_lineage). The spec explains that engines using equality deletes avoid reading existing data before writing changes, so they cannot carry the original row ID to the new row.<Ref name="spec" />
+
+## Who writes equality deletes
+
+The main writer of equality deletes is the Iceberg sink for [Apache Flink](/wiki/Apache_Flink) in **upsert mode**. Upsert mode needs a table with a primary key, or identifier fields, and is enabled with the table property `write.upsert.enabled` or the write option `upsert-enabled`. The Flink documentation describes it for v2 tables.<Ref name="flink" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/flink-writes.md" title="Flink Writes (docs/docs/flink-writes.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> For a partitioned table, the source columns of the partition fields must be part of the equality fields; for example, with partition field `days(ts)`, `ts` must be one of them. Upsert and overwrite modes cannot be combined.<Ref name="flink" />
+
+```sql
+-- Flink SQL
+CREATE TABLE `hive_catalog`.`default`.`sample` (
+  `id`   INT COMMENT 'unique id',
+  `data` STRING NOT NULL,
+  PRIMARY KEY (`id`) NOT ENFORCED
+) WITH ('format-version' = '2', 'write.upsert.enabled' = 'true');
+```
+
+<Ref name="flink" />
+
+Identifier fields can also be set from Spark with `ALTER TABLE ... SET IDENTIFIER FIELDS`, which the Spark DDL docs say lets a table support Flink SQL upserts.<Ref name="ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Iceberg's Spark `DELETE`, `UPDATE` and `MERGE` commands in merge-on-read mode write position deletes instead: in Iceberg 1.12.0 their delete writer, `SparkPositionDeltaWrite`, produces position deletes.<Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkPositionDeltaWrite.java" title="SparkPositionDeltaWrite.java, Spark 4.1 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Maintenance
+
+Every equality delete has to be applied to all older data files in its partition at read time, so a table written by a busy upsert stream gets slower to read until the deletes are compacted away. Iceberg's `rewrite_data_files` procedure applies deletes while rewriting data files. Its `delete-file-threshold` and `delete-ratio-threshold` options select data files with many deletes, its `remove-dangling-deletes` option removes delete files that no longer apply to any live data file, and its `cache-delete-files` option caches delete files on executors, which the docs say helps when one delete file applies to many data files, as is common with equality deletes.<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The `removeDanglingDeleteFiles` action drops equality delete files whose sequence number is less than or equal to that of every data file in the same partition.<Ref name="maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Iceberg 1.12.0 added a Flink maintenance task, `ConvertEqualityDeletes`, that converts equality deletes into deletion vectors, and integrated it with the `IcebergSink`; it requires equality fields and format version 3 or later.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="flink" />
+
+## Status in format version 4
+
+The spec for format version 4, which is still in development, prohibits writing new equality deletes: writers must not add equality delete files to v4 tables. Existing equality deletes in a table upgraded to v4 stay valid and must still be applied, and readers must keep applying equality deletes in v2 and v3 tables.<Ref name="specmain" /> The change was merged in September 2026.<Ref url="https://github.com/apache/iceberg/pull/17783" title="Spec: Forbid writing new equality deletes in v4 (#17783)" publisher="GitHub" accessDate="2026-12-08" /> Equality deletes are not deprecated in format versions 2 and 3, which are the adopted versions.<Ref name="spec" />
+
+## See also
+
+- [Iceberg position delete](/wiki/Iceberg_position_delete)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Iceberg row lineage](/wiki/Iceberg_row_lineage)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+
+## References
+
+<References />
