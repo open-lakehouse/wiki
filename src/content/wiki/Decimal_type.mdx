@@ -1,0 +1,84 @@
+---
+title: Decimal type
+description: A decimal type is an exact, fixed-point numeric type defined by a precision (the total number of digits) and a scale (the number of digits after the decimal point), used for money and other values that must not be rounded the way floating-point numbers are.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: LogicalTypes.md at tag apache-parquet-format-2.14.0, the Iceberg table spec at tag apache-iceberg-1.12.0, PROTOCOL.md at Delta Lake tag v4.4.1, Schema.fbs at tag apache-arrow-26.0.1, the Spark 4.3.0 ANSI compliance page and DecimalType.scala, DataTypeAstBuilder.scala and SQLConf.scala at tag v4.3.0, the Trino 484 data types and decimal functions pages, and the DuckDB 2.0 numeric types page; the example query was run in PySpark 4.0.1 and DuckDB 2.0.1
+infobox:
+  type: concept
+  also_known_as: DECIMAL(p, s), NUMERIC, fixed-point decimal
+  field: Data types
+  key_parts: Precision, scale, unscaled integer value
+  implementations: "[Apache Parquet](/wiki/Apache_Parquet) (`DECIMAL`), [Apache Iceberg](/wiki/Apache_Iceberg) (`decimal(P,S)`), [Delta Lake](/wiki/Delta_Lake), [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB), Apache Arrow"
+  related: "[Logical type](/wiki/Logical_type), [Type promotion](/wiki/Type_promotion), [Spark SQL ANSI mode](/wiki/Spark_SQL_ANSI_mode)"
+navbox: true
+---
+
+A **decimal type** is an exact, fixed-point numeric type defined by a **precision** (the total number of digits) and a **scale** (the number of digits after the decimal point), used for money and other values that must not be rounded the way floating-point numbers are. A value of type `DECIMAL(10, 2)` holds up to eight digits before the decimal point and two after it. File formats store a decimal as an integer, the unscaled value, and record the scale in the schema, so `123.45` in a `DECIMAL(10, 2)` column is stored as the integer `12345`.<Ref name="pqlt" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/LogicalTypes.md#decimal" title="Parquet Logical Type Definitions: DECIMAL (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The formats and engines of an [open lakehouse](/wiki/Open_lakehouse) agree on this representation, but they differ in the largest precision they allow and in what happens when a calculation does not fit.
+
+## How is a decimal stored?
+
+The [Apache Parquet](/wiki/Apache_Parquet) `DECIMAL` [logical type](/wiki/Logical_type) represents a number of the form `unscaledValue * 10^(-scale)`. The scale must be zero or positive and no larger than the precision. The annotation can be placed on four physical types:<Ref name="pqlt" />
+
+- `INT32` for a precision of 1 to 9;
+- `INT64` for a precision of 1 to 18;
+- `FIXED_LEN_BYTE_ARRAY`, where the array length limits the precision;
+- `BYTE_ARRAY`, where the precision is not limited but must still be declared.
+
+Byte arrays hold the unscaled value as a big-endian two's-complement integer. Parquet sorts decimals by signed comparison of the represented value, which is what lets min and max statistics be used to skip data.<Ref name="pqlt" />
+
+[Apache Iceberg](/wiki/Apache_Iceberg) defines `decimal(P,S)` with a fixed scale and a precision of 38 or less. When it writes Parquet, it uses `int32` for a precision up to 9, `int64` up to 18 and a fixed-length array of the minimum size otherwise.<Ref name="ice" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The [Delta Lake](/wiki/Delta_Lake) protocol allows precision and scale up to 38 and stores decimals in Parquet as `int32`, `int64` or a fixed-length binary.<Ref name="delta" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md, Delta Lake v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+In memory, Apache Arrow's `Decimal` type has a precision, a scale and a bit width of 32, 64, 128 or 256 bits, with 128 as the default.<Ref name="arrow" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/format/Schema.fbs" title="format/Schema.fbs (Apache Arrow 26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Comparison across formats and engines
+
+| System | Maximum precision | Declared without parameters | When a result does not fit |
+|---|---|---|---|
+| Parquet `DECIMAL` | Limited by the physical type; unlimited for `BYTE_ARRAY`<Ref name="pqlt" /> | Precision is required; scale defaults to 0<Ref name="pqlt" /> | Not applicable (storage only) |
+| Iceberg `decimal(P,S)` | 38<Ref name="ice" /> | Both parameters are part of the type<Ref name="ice" /> | Not applicable (storage only) |
+| Delta Lake `decimal` | 38<Ref name="delta" /> | Both parameters are part of the type<Ref name="delta" /> | Not applicable (storage only) |
+| Apache Spark `DecimalType` | 38<Ref name="sparkdec" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/types/DecimalType.scala" title="DecimalType.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `DECIMAL` means `DECIMAL(10, 0)`<Ref name="sparkdec" /><Ref name="sparkparser" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/catalyst/parser/DataTypeAstBuilder.scala" title="DataTypeAstBuilder.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Error with ANSI mode on (the default); `NULL` with `spark.sql.ansi.enabled=false`<Ref name="sparkansi" url="https://spark.apache.org/docs/4.3.0/sql-ref-ansi-compliance.html" title="ANSI Compliance (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [Trino](/wiki/Trino) `DECIMAL` | 38<Ref name="trinotypes" url="https://trino.io/docs/484/language/types.html" title="Data types (Trino 484 documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> | Scale defaults to 0, as in `DECIMAL(20)`<Ref name="trinotypes" /> | Error: `Value is out of range`<Ref name="trinodec" url="https://trino.io/docs/484/functions/decimal.html" title="Decimal functions and operators (Trino 484 documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> |
+| [DuckDB](/wiki/DuckDB) `DECIMAL` | 38<Ref name="duck" url="https://duckdb.org/docs/2.0/sql/data_types/numeric.html" title="Numeric Types (DuckDB 2.0 documentation)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> | `DECIMAL` means `DECIMAL(18, 3)`<Ref name="duck" /> | Error<Ref name="duck" /> |
+
+By Parquet's formula for fixed-length arrays, 16 bytes (128 bits) hold at most 38 decimal digits, the limit shared by Iceberg, Delta Lake, Spark, Trino and DuckDB. A decimal column written by one engine with precision above 38, which Parquet itself permits for `BYTE_ARRAY`, cannot be declared in Iceberg or Delta Lake tables.<Ref name="pqlt" /><Ref name="ice" /><Ref name="delta" />
+
+## What is the result type of decimal arithmetic?
+
+Adding, multiplying or dividing two decimals produces a decimal whose precision and scale the engine computes from the inputs. Engines use similar but not identical rules.
+
+In Spark SQL, for inputs `decimal(p1, s1)` and `decimal(p2, s2)`, addition yields precision `max(s1, s2) + max(p1 - s1, p2 - s2) + 1` and scale `max(s1, s2)`, and multiplication yields precision `p1 + p2 + 1` and scale `s1 + s2`. When the result would need more than 38 digits, Spark reduces the scale, keeping at least 6 fractional digits for arithmetic, and the documentation notes that overflow can still occur.<Ref name="sparkansi" /> The internal setting `spark.sql.decimalOperations.allowPrecisionLoss` (default `true`) selects this rounding behavior; when false, Spark returns `NULL` where an exact result cannot be represented.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Trino caps every result precision at 38. Multiplication yields `min(38, p1 + p2)` digits with scale `s1 + s2`, and if the exact result does not fit the result type, Trino raises `Value is out of range`. Trino's documentation warns that coercing operands of different types to a common supertype near precision 38 can fail: the common type of `decimal(38, 0)` and `decimal(38, 1)` is `decimal(38, 1)`, which cannot hold every `decimal(38, 0)` value.<Ref name="trinodec" />
+
+DuckDB returns an exact decimal for addition, subtraction and multiplication, or an error if the needed width exceeds 38. Division of decimals in DuckDB uses floating-point arithmetic and returns a floating-point type.<Ref name="duck" />
+
+### Example
+
+The same query can fail in one engine and succeed in another:
+
+```sql
+-- 38 nines times 10 needs 39 digits
+SELECT CAST('99999999999999999999999999999999999999' AS DECIMAL(38, 0))
+     * CAST(10 AS DECIMAL(38, 0));
+```
+
+Spark and DuckDB both type the result as `DECIMAL(38, 0)`. Spark with ANSI mode on raises `NUMERIC_VALUE_OUT_OF_RANGE`, DuckDB raises an `Out of Range Error`, and Spark with `spark.sql.ansi.enabled=false` returns `NULL`; Trino's documented rule for a result that does not fit is the error `Value is out of range`.<Ref name="sparkansi" /><Ref name="trinodec" /><Ref name="duck" /> A pipeline that relies on the `NULL` behavior changes when it moves to an engine or a Spark version with ANSI mode on; see [Spark SQL ANSI mode](/wiki/Spark_SQL_ANSI_mode).
+
+## Changing a decimal column
+
+Table formats allow a decimal column's type to change only in limited ways. Iceberg allows `decimal(P, S)` to become `decimal(P', S)` when `P'` is greater than `P`: the precision may widen, the scale may not change.<Ref name="ice" /> Delta Lake's type widening feature also allows the scale to increase, from `Decimal(p, s)` to `Decimal(p + k1, s + k2)` with `k1 >= k2 >= 0`, and allows integer columns to become decimals wide enough to hold them.<Ref name="delta" /> See [Type promotion](/wiki/Type_promotion) and [Schema evolution](/wiki/Schema_evolution).
+
+## See also
+
+- [Logical type](/wiki/Logical_type)
+- [Type promotion](/wiki/Type_promotion)
+- [Schema evolution](/wiki/Schema_evolution)
+- [Spark SQL ANSI mode](/wiki/Spark_SQL_ANSI_mode)
+- [Apache Parquet](/wiki/Apache_Parquet)
+
+## References
+
+<References />
