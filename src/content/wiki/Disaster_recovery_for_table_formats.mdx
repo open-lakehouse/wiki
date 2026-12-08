@@ -1,0 +1,110 @@
+---
+title: Disaster recovery for table formats
+description: Disaster recovery for table formats is the set of practices for restoring Apache Iceberg, Delta Lake or Apache Hudi tables after the loss of a storage location, an accidental deletion or a bad write, by keeping usable copies of a table's data files, its metadata and its catalog entry.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the apache-iceberg-1.12.0 tag of apache/iceberg (format/spec.md, docs/docs/spark-procedures.md, docs/docs/maintenance.md, docs/docs/configuration.md, open-api/rest-catalog-open-api.yaml) and the 1.9.0 tag for when rewrite_table_path was first documented, the v4.4.1 tag of delta-io/delta (PROTOCOL.md, docs delta-utility and delta-batch), the Apache Hudi 1.2.1 snapshot exporter docs, and the Amazon S3 user guide pages on versioning and replication
+infobox:
+  type: concept
+  also_known_as: Table backup and restore; lakehouse DR
+  field: Data storage, table maintenance
+  key_parts: Data files, table metadata or transaction log, catalog pointer, retention settings, storage replication
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Table replication](/wiki/Table_replication), [Time travel (SQL)](</wiki/Time_travel_(SQL)>), [Data catalog](/wiki/Data_catalog), [Open table format](/wiki/Open_table_format)"
+navbox: true
+---
+
+**Disaster recovery for table formats** is the set of practices for restoring [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) or [Apache Hudi](/wiki/Apache_Hudi) tables after the loss of a storage location, an accidental deletion or a bad write, by keeping usable copies of a table's data files, its metadata and its catalog entry. An [open table format](/wiki/Open_table_format) table is not one file but a tree of immutable data files tied together by metadata, so a backup is only usable if all three parts are copied consistently and the metadata still points at the right paths after the copy.
+
+## Two kinds of failure
+
+**Logical failures** are bad writes, wrong deletes or a dropped table while the storage is healthy. The table formats' own history covers many of these: Iceberg's `rollback_to_snapshot` and `rollback_to_timestamp` procedures roll a table back to an earlier snapshot,<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (Iceberg 1.12.0 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> and Delta Lake's `RESTORE` command returns a table to an earlier version or timestamp.<Ref name="dutil" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-utility/index.mdx" title="Table utility commands (Delta Lake 4.4.1 docs source)" publisher="Delta Lake project" accessDate="2026-12-08" /> This works only while the older files still exist (see [retention](#Retention_and_backups)). See [Time travel (SQL)](</wiki/Time_travel_(SQL)>).
+
+**Physical failures** are the loss of a bucket, a region or an account. History in the same storage does not help, so a copy of the table must exist elsewhere. The rest of this page is mostly about that case.
+
+## What has to be copied
+
+| Part | Apache Iceberg | Delta Lake |
+|---|---|---|
+| Data files | Parquet, ORC or Avro files | Parquet files |
+| Row-level delete data | Position and equality delete files; deletion vectors in format version 3<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | [Deletion vector](/wiki/Deletion_vector) files<Ref name="proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md, tag v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> |
+| Metadata | `metadata.json` files, manifest lists and manifests | The `_delta_log` directory: JSON commits and checkpoints |
+| Catalog entry | The catalog's pointer to the current `metadata.json`<Ref name="rest" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="Apache Iceberg REST Catalog API (rest-catalog-open-api.yaml, tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | The table's location in the metastore; the log at that location is the source of truth<Ref name="dbatch" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-batch.mdx" title="Table batch reads and writes (Delta Lake 4.4.1 docs source)" publisher="Delta Lake project" accessDate="2026-12-08" /> |
+
+Losing any part loses the table. Data files without metadata are a pile of Parquet with no record of which files are live; metadata without data files fails at read time. The [data catalog](/wiki/Data_catalog) entry is the smallest part but must also be restorable, or recreated, at the recovery site.
+
+## Absolute and relative paths
+
+Whether a copied table still works at its new location depends on how its metadata records file paths.
+
+- **Iceberg.** In format versions 1 to 3, every location field contains a fully qualified path, such as `s3://bucket/db/table/data/file.parquet`. Version 4 adds relative locations, resolved against the table's base location, so that tables can be moved without rewriting metadata; the spec states that version 4 is under active development and not formally adopted.<Ref name="spec" /> A byte-for-byte copy of a version 1 to 3 table to another bucket therefore still points at the old bucket.
+- **Delta Lake.** The `path` of an `add` or `remove` action is either a path relative to the table root or an absolute path, and on-disk deletion vectors can also be stored by relative path or absolute path.<Ref name="proto" /> A table whose actions use relative paths can be copied as a directory; files referenced by absolute path, such as the source files of a shallow clone, stay where they were.
+
+## Recovering an Iceberg table
+
+Iceberg provides a path rewrite for exactly this case. The `rewrite_table_path` Spark procedure, documented since Iceberg 1.9.0,<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.9.0/docs/docs/spark-procedures.md" title="Spark Procedures (Iceberg 1.9.0 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> stages a copy of the table's metadata in which every absolute path that starts with `source_prefix` is replaced by `target_prefix`:<Ref name="procs" />
+
+- A **full** rewrite covers every reachable `metadata.json`, manifest list, manifest and position delete file. An **incremental** rewrite, with `start_version` and `end_version`, covers only the metadata added in that range.
+- The rewritten files go to a staging location, and the procedure returns a CSV file list that maps each source path to its target path. It does not copy anything; a separate tool such as DistCp does the copy.
+- Tables with partition statistics files are not supported.
+
+The Iceberg maintenance guide names disaster recovery as a use of the equivalent `rewriteTablePath` action.<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (Iceberg 1.12.0 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Once the files are in place, the copy is attached to a catalog. The `register_table` procedure creates a catalog entry for an existing `metadata.json`, and the REST catalog API has a `register` route that takes a name and a `metadata-location`, with `overwrite` defaulting to false.<Ref name="procs" /><Ref name="rest" /> The Iceberg documentation warns that registering the same `metadata.json` in more than one catalog can lead to missing updates, data loss and table corruption, so a recovery copy should be registered only when the original is no longer in use.<Ref name="procs" />
+
+```sql
+CALL catalog.system.rewrite_table_path(
+  table => 'db.orders',
+  source_prefix => 's3a://prod-bucket/db/orders',
+  target_prefix => 's3a://dr-bucket/db/orders'
+);
+-- copy the files in the returned file list, then at the recovery site:
+CALL dr_catalog.system.register_table(
+  table => 'db.orders',
+  metadata_file => 's3a://dr-bucket/db/orders/metadata/<latest>.metadata.json'
+);
+```
+
+## Recovering a Delta table
+
+Because the metastore holds only the location, a copied Delta table is registered by creating a table at the copied path. When `CREATE TABLE ... USING DELTA LOCATION '...'` names a location that already holds a Delta table, the table inherits its schema, partitioning and properties from the log.<Ref name="dbatch" />
+
+A **shallow clone** (`CREATE TABLE ... SHALLOW CLONE ...`) is not a backup. It copies metadata but references the data files in the source directory, and if `VACUUM` later removes those files from the source, reads of the clone fail with `FileNotFoundException`.<Ref name="dutil" />
+
+## Recovering a Hudi table
+
+Apache Hudi ships `HoodieSnapshotExporter`, a utility that copies a table from a source base path to a target path "for backups or other purposes". It can write the copy as a Hudi table or export it as JSON, ORC or Parquet.<Ref name="hudi" url="https://hudi.apache.org/docs/snapshot_exporter" title="Exporter (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Retention and backups
+
+Maintenance jobs decide how far back a table can be recovered from its own history.
+
+| Setting | Format | Default |
+|---|---|---|
+| `history.expire.max-snapshot-age-ms` | Iceberg | 432000000 ms (5 days)<Ref name="conf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (Iceberg 1.12.0 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| `history.expire.min-snapshots-to-keep` | Iceberg | 1<Ref name="conf" /> |
+| `remove_orphan_files` `older_than` | Iceberg | 3 days ago<Ref name="procs" /> |
+| `VACUUM` retention threshold | Delta Lake | 7 days<Ref name="dutil" /> |
+| `delta.logRetentionDuration` | Delta Lake | 30 days<Ref name="dutil" /> |
+
+`expire_snapshots` never removes files that a non-expired snapshot still needs, and snapshots referenced by Iceberg branches or tags are kept; by default branches and tags never expire.<Ref name="procs" /> A tag can therefore hold a known-good state, but in the same storage. Delta's `VACUUM` is not run automatically, and after it runs, time travel and `RESTORE` to versions older than the retention period no longer work.<Ref name="dutil" />
+
+## Object storage as a building block
+
+Object stores provide primitives that table-level recovery builds on. On Amazon S3, **versioning** keeps every version of an object; a delete adds a delete marker instead of removing the object, so the earlier version can be restored.<Ref url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html" title="Retaining multiple versions of objects with S3 Versioning" publisher="Amazon Web Services" accessDate="2026-12-08" /> **Replication** copies objects asynchronously to another bucket in the same or another region, and requires versioning on both buckets. Live replication covers only objects written after it is set up; existing objects need Batch Replication.<Ref name="s3repl" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html" title="Replicating objects within and across Regions" publisher="Amazon Web Services" accessDate="2026-12-08" /><Ref url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-requirements.html" title="Requirements and considerations for replication" publisher="Amazon Web Services" accessDate="2026-12-08" /> Delete markers are not replicated by default, and delete markers created by lifecycle actions are never replicated.<Ref url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-what-is-isnot-replicated.html" title="What does Amazon S3 replicate?" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+Storage replication works object by object and knows nothing of table commits, so the replica at any moment may hold metadata whose data files have not yet arrived, and an Iceberg replica still carries the source bucket's absolute paths. Using a storage-level replica for recovery therefore still needs a consistent point to recover to and, for Iceberg, a path rewrite. See [Table replication](/wiki/Table_replication) for a comparison of the approaches.
+
+## See also
+
+- [Table replication](/wiki/Table_replication)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Small files problem](/wiki/Small_files_problem)
+- [Data catalog](/wiki/Data_catalog)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Deletion vector](/wiki/Deletion_vector)
+
+## References
+
+<References />
