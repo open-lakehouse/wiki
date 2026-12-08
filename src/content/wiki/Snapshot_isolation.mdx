@@ -1,0 +1,57 @@
+---
+title: Snapshot isolation
+description: Snapshot isolation is an isolation level in which a transaction reads only the data committed before it began; in table formats, readers always use a snapshot, and writers differ in how they detect conflicts.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the PostgreSQL current documentation (transaction isolation), the Delta Lake PROTOCOL.md, concurrency control documentation and source at v4.4.1 (isolationLevels.scala, DeltaConfig.scala, ConflictChecker.scala), the Apache Iceberg 1.12.0 table spec, IsolationLevel.java, TableProperties.java and SparkRowLevelOperationBuilder.java, and the Apache Hudi 1.2.1 concurrency control, timeline and configuration documentation
+infobox:
+  type: concept
+  also_known_as: Snapshot isolation level
+  field: "[ACID](/wiki/ACID) transactions"
+  key_parts: Reads from a fixed snapshot; a conflict check on writes; write skew is possible
+  implementations: "[Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg), [Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Serializable isolation](/wiki/Serializable_isolation), [ACID](/wiki/ACID), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)"
+navbox: true
+---
+
+**Snapshot isolation** is an isolation level in which a transaction reads only the data that was committed before the transaction began.<Ref name="pg-iso" url="https://www.postgresql.org/docs/current/transaction-iso.html" title="Transaction Isolation (PostgreSQL documentation)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" /> Because a snapshot isolated transaction does not see concurrent commits, it can still produce a combined result that no one-at-a-time ordering of the transactions would produce. One such anomaly is [write skew](#write-skew).
+
+## Snapshot reads in table formats
+
+Every open table format gives readers a snapshot. The reader fixes the table version at the start of a query, and later commits do not change what it sees.
+
+- Delta Lake lists "snapshot isolation for reads" among the goals of its protocol, so that readers see a consistent snapshot even while writers commit.<Ref name="delta-protocol" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+- In Apache Iceberg, readers use the snapshot that was current when they loaded the table metadata, and are not affected by changes until they refresh.<Ref name="iceberg-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/site/docs/spec.md" title="Apache Iceberg Table Spec (1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- Apache Hudi provides snapshot isolation between readers, writers and table services.<Ref name="hudi-cc" url="https://hudi.apache.org/docs/concurrency_control" title="Concurrency Control (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Write skew
+
+**Write skew** happens when two transactions read the same set of rows, each updates a different row in that set based on what it read, and the combined result breaks a rule that neither transaction broke alone. Snapshot isolation allows it because the two transactions do not write the same row, so no conflict is detected. The paper on serializable snapshot isolation in PostgreSQL uses a doctors-on-call example of this pattern.<Ref name="ports" url="https://www.vldb.org/pvldb/vol5/p1850_danrkports_vldb2012.pdf" title="Serializable Snapshot Isolation in PostgreSQL" publisher="Proceedings of the VLDB Endowment, volume 5, number 12" accessDate="2026-12-08" />
+
+## Isolation levels in Iceberg, Delta Lake and Hudi
+
+The three formats differ in their defaults and in whether a user can choose a level.
+
+| | Apache Iceberg | Delta Lake | Apache Hudi |
+|---|---|---|---|
+| **Default for writes** | Serializable for `DELETE`, `UPDATE` and `MERGE`<Ref name="iceberg-props" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableProperties.java" title="TableProperties.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Serializable, from the table property `delta.isolationLevel`; a commit that changes no data falls back to snapshot isolation<Ref name="delta-txn" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/util/TransactionHelper.scala" title="TransactionHelper.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> | One writer at a time (`hoodie.write.concurrency.mode` defaults to `SINGLE_WRITER`)<Ref name="hudi-configs" url="https://hudi.apache.org/docs/configurations" title="Configurations (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Snapshot level** | Set `write.delete.isolation-level`, `write.update.isolation-level` or `write.merge.isolation-level` to `snapshot`; the Spark writer option `isolation-level` also exists | Not selectable in v4.4.1: the validator for `delta.isolationLevel` accepts only `Serializable`<Ref name="delta-config" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/DeltaConfig.scala" title="DeltaConfig.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> | No isolation level setting in the documentation |
+| **What causes a conflict** | At serializable, an ongoing `UPDATE`, `DELETE` or `MERGE` fails if a concurrent commit adds a file that might contain matching rows. At snapshot, that check is skipped<Ref name="iceberg-isolation" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/IsolationLevel.java" title="IsolationLevel.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Concurrent commits that add files to a partition the transaction read (`ConcurrentAppendException`), delete files it read, or change its metadata<Ref name="delta-concurrency" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/concurrency-control.mdx" title="Concurrency control (Delta Lake 4.4.1 documentation source)" publisher="Delta Lake project" accessDate="2026-12-08" /> | Under optimistic concurrency control, writers whose writes touch the same set of files conflict, and only one succeeds |
+
+The Delta Lake snapshot level is described in its source as a check that only the values the transaction updates have not changed since it read them.<Ref name="delta-isolation" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/isolationLevels.scala" title="isolationLevels.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> The Hudi documentation describes conflicts only as overlapping file writes. It does not describe checking what a transaction read, so it does not say how write skew is handled.
+
+For the level that prevents write skew, see [Serializable isolation](/wiki/Serializable_isolation).
+
+## See also
+
+- [Serializable isolation](/wiki/Serializable_isolation)
+- [ACID](/wiki/ACID)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />
