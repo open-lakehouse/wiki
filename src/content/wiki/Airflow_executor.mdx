@@ -1,0 +1,124 @@
+---
+title: Airflow executor
+description: In Apache Airflow, an executor is the pluggable component that decides how and where each task instance runs, such as in local processes, on remote Celery workers or in a new Kubernetes pod per task; it is not the same as a Spark executor.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Airflow 3.4.0 documentation (executor, local executor and architecture overview pages), the Airflow 3.0.0 and 3.4.0 release notes, and the provider documentation at tags providers-celery/4.0.1, providers-cncf-kubernetes/9.0.1, providers-edge3/5.2.1 and providers-amazon/9.42.0 on the apache/airflow repository
+infobox:
+  type: concept
+  field: Workflow orchestration
+  key_parts: "[core] executor setting, parallelism, queues, executor-specific workers or containers"
+  implementations: "LocalExecutor, CeleryExecutor, KubernetesExecutor, EdgeExecutor, BatchExecutor, EcsExecutor, AWS Lambda executor (experimental)"
+  related: "[Apache Airflow](/wiki/Apache_Airflow), [Airflow Task SDK](/wiki/Airflow_Task_SDK), [Executor](/wiki/Executor) (Spark)"
+navbox: true
+---
+
+In [Apache Airflow](/wiki/Apache_Airflow), an **executor** is the pluggable component that decides how and where each task instance runs: in processes on the scheduler host, in long-running remote workers, or in a separate container for each task.<Ref name="executor" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/executor/index.html" title="Executor (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The executor is a configuration property of the scheduler and runs inside the scheduler process, so it is not a separate service.<Ref name="overview" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/overview.html" title="Architecture Overview (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Configuration
+
+The executor is set by the `executor` option in the `[core]` section of the Airflow configuration file. Built-in executors are named, and a custom executor is given by the module path of its Python class. Airflow uses the `LocalExecutor` when the option is not changed. The current value can be read with `airflow config get-value core executor`.<Ref name="executor" />
+
+```ini
+[core]
+executor = CeleryExecutor
+```
+
+## Comparison of executors
+
+The table lists the executors described in the Airflow 3.4.0 documentation and in the provider documentation, grouped as the core documentation groups them. The provider column shows the package that ships each remote or containerized executor; the other executors ship with `airflow-core`.<Ref name="executor" />
+
+| Executor | Group | Where a task runs | Isolation between tasks | Provider package |
+|---|---|---|---|---|
+| LocalExecutor | Local | Processes spawned on the scheduler host, limited by `[core] parallelism` (default 32) | Shares resources with the scheduler | Built into `airflow-core` |
+| CeleryExecutor | Queued (remote) | Long-running Celery workers that take tasks from a broker such as RabbitMQ or Redis | Workers run many tasks | `apache-airflow-providers-celery` |
+| EdgeExecutor | Queued (remote) | Edge workers at distributed sites, which take tasks from the queues they listen to | Depends on the worker deployment | `apache-airflow-providers-edge3` |
+| BatchExecutor | Queued (remote) | Each task runs in a separate container that AWS Batch schedules | One container per task | `apache-airflow-providers-amazon` |
+| EcsExecutor | Containerized | Each task runs in its own Amazon ECS container | One container per task | `apache-airflow-providers-amazon` |
+| KubernetesExecutor | Containerized | Each task instance runs in its own pod, which is requested from the Kubernetes API and terminated when the task ends | One pod per task | `apache-airflow-providers-cncf-kubernetes` |
+| AWS Lambda executor | Not grouped in the core documentation (experimental) | Each task is an asynchronous AWS Lambda invocation, with SQS as the message channel | One invocation per task | `apache-airflow-providers-amazon` |
+
+The documentation groups the executors into local, queued and containerized types. The local executor runs in the scheduler, queued executors send tasks to workers that persist across tasks, and containerized executors start a container for each task. Queued executors trade the cost of idle workers for lower start-up latency, and containerized executors trade start-up latency for stronger isolation.<Ref name="executor" />
+
+### LocalExecutor
+
+The LocalExecutor runs each task in a child process of the scheduler. It is the default and the simplest option for a single machine. The number of processes is set by the `parallelism` option in the `[core]` section, which defaults to 32. Airflow 3.0.0 removed the earlier option that allowed unlimited parallelism.<Ref name="localexec" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/executor/local.html" title="Local Executor (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### CeleryExecutor
+
+The CeleryExecutor needs a Celery backend, such as RabbitMQ or Redis, and workers that run `airflow celery worker`. Each worker must have the same Airflow configuration and access to the Dag files.<Ref name="celery" url="https://raw.githubusercontent.com/apache/airflow/providers-celery/4.0.1/providers/celery/docs/celery_executor.rst" title="Celery Executor (apache-airflow-providers-celery, tag providers-celery/4.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### KubernetesExecutor
+
+The KubernetesExecutor runs each task instance in its own pod. The scheduler does not have to run on Kubernetes, but it needs access to a cluster. The executor needs a metadata database other than SQLite.<Ref name="k8s" url="https://raw.githubusercontent.com/apache/airflow/providers-cncf-kubernetes/9.0.1/docs/apache-airflow-providers-cncf-kubernetes/kubernetes_executor.rst" title="Kubernetes Executor (apache-airflow-providers-cncf-kubernetes, tag providers-cncf-kubernetes/9.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### Other remote executors
+
+The EdgeExecutor sends tasks to edge workers that are set up separately and that listen to one or more queues. The Edge executor became generally available in Airflow 3.0.<Ref name="edge" url="https://raw.githubusercontent.com/apache/airflow/providers-edge3/5.2.1/providers/edge3/docs/edge_executor.rst" title="Edge Executor (apache-airflow-providers-edge3, tag providers-edge3/5.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="rn30" url="https://airflow.apache.org/docs/apache-airflow/3.0.0/release_notes.html" title="Release Notes (Airflow 3.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The AWS executors are part of the Amazon provider. The BatchExecutor runs each task in a container scheduled by AWS Batch, and the EcsExecutor runs each task in its own Amazon ECS container.<Ref name="batch" url="https://raw.githubusercontent.com/apache/airflow/providers-amazon/9.42.0/providers/amazon/docs/executors/batch-executor.rst" title="AWS Batch Executor (apache-airflow-providers-amazon, tag providers-amazon/9.42.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="ecs" url="https://raw.githubusercontent.com/apache/airflow/providers-amazon/9.42.0/providers/amazon/docs/executors/ecs-executor.rst" title="AWS ECS Executor (apache-airflow-providers-amazon, tag providers-amazon/9.42.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The AWS Lambda executor runs each task as an asynchronous Lambda invocation. Its documentation describes it as alpha or experimental and subject to change without warning.<Ref name="lambda" url="https://raw.githubusercontent.com/apache/airflow/providers-amazon/9.42.0/providers/amazon/docs/executors/lambda-executor.rst" title="AWS Lambda Executor (apache-airflow-providers-amazon, tag providers-amazon/9.42.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Using several executors
+
+Starting with Airflow 2.10.0, the `executor` option accepts a comma-separated list, so one installation can run tasks on more than one executor. The first executor in the list is the default for tasks that do not name one. Each executor in the list is started, and a task or Dag selects another one with the `executor` parameter. A Dag that names an executor missing from the configuration fails to parse.<Ref name="executor" />
+
+## Executors removed in Airflow 3.0
+
+The SequentialExecutor was removed in Airflow 3.0.0. The release notes describe it as used mainly for local testing and say that users should switch to the LocalExecutor or the CeleryExecutor.<Ref name="rn30" /> The 3.0.0 migration table lists the SequentialExecutor and the DebugExecutor with the replacement "Use LocalExecutor for testing".<Ref name="rn30" />
+
+The two statically coded hybrid executors, the LocalKubernetesExecutor and the CeleryKubernetesExecutor, are not supported from Airflow 3.0.0. The documentation recommends running several executors together with the multiple-executor configuration instead.<Ref name="executor" />
+
+## Writing a custom executor
+
+The public interface for executors is the `BaseExecutor` class, and a custom executor is configured by its module path.<Ref name="executor" /> In Airflow 3.4.0, executor workload state moved to a `BaseExecutor.executor_queues` mapping, and out-of-tree executors should declare `supported_workload_types` and implement `trigger_workloads`. The older per-type attributes are kept as shims that emit deprecation warnings.<Ref name="rn34" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/release_notes.html" title="Release Notes (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Not the Spark executor
+
+In [Apache Spark](/wiki/Apache_Spark), an executor is a process that Spark starts on a worker node for one application, and it runs that application's tasks (see [Executor](/wiki/Executor)). The two terms share a word and little else. An Airflow executor does not run Spark tasks; it decides where each Airflow task instance runs, and the Airflow task that submits a Spark job is one of those task instances.
+
+The Spark executors for a job are started by the Spark driver through the cluster manager, not by Airflow. An Airflow task that calls Spark, such as a `SparkSubmitOperator`, therefore runs on whichever Airflow executor the Dag uses, while the Spark executors run on the Spark cluster. Setting `[core] executor` does not change how Spark allocates its executors.
+
+## Example
+
+The following Dag sets a default executor for all of its tasks, and it sends one task to a different executor.
+
+```python
+from datetime import datetime
+
+from airflow.sdk import dag, task
+
+
+@dag(
+    schedule=None,
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    default_args={"executor": "LocalExecutor"},
+)
+def hello_worlds():
+    @task
+    def hello_world():
+        print("hello world!")
+
+    @task(executor="CeleryExecutor")
+    def hello_world_remote():
+        print("hello from a Celery worker")
+
+    hello_world()
+    hello_world_remote()
+
+
+hello_worlds()
+```
+
+The task that names `CeleryExecutor` only runs if that executor is listed in the `[core] executor` setting.
+
+## See also
+
+- [Apache Airflow](/wiki/Apache_Airflow)
+- [Airflow Task SDK](/wiki/Airflow_Task_SDK)
+- [Airflow assets](/wiki/Airflow_assets)
+- [Executor](/wiki/Executor), the Spark executor
+- [Apache Spark](/wiki/Apache_Spark)
+
+## References
+
+<References />
