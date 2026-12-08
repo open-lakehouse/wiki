@@ -1,0 +1,112 @@
+---
+title: Airflow assets
+description: In Apache Airflow, an asset is a logical grouping of data, identified by a URI, that tasks can update and that Dags can be scheduled on; before Airflow 3.0 assets were called datasets.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Airflow 3.4.0 documentation (asset definitions, asset-aware scheduling and event-driven scheduling pages), the 2.4.0, 3.0.0 and 3.4.0 release notes, and the apache/airflow source at tag 3.4.0 (task-sdk/src/airflow/sdk/definitions/asset/__init__.py and decorators.py)
+infobox:
+  type: concept
+  also_known_as: Dataset (before Airflow 3.0)
+  field: Data-aware scheduling
+  introduced: Airflow 2.4.0 as datasets; renamed to assets in Airflow 3.0.0
+  key_parts: URI, outlets and inlets, asset events, asset expressions, asset aliases, watchers
+  implementations: "[Apache Airflow](/wiki/Apache_Airflow)"
+  related: "[Airflow Task SDK](/wiki/Airflow_Task_SDK), [DAG (orchestration)](</wiki/DAG_(orchestration)>), [Airflow operator](/wiki/Airflow_operator), [Deferrable operator](/wiki/Deferrable_operator)"
+navbox: true
+---
+
+In [Apache Airflow](/wiki/Apache_Airflow), an **asset** is a logical grouping of data, identified by a URI, that tasks can update and that Dags can be scheduled on. Scheduling on assets is called data-aware scheduling: a Dag runs because its input data changed, not only because a time has come.<Ref name="assetdef" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/authoring-and-scheduling/assets.html" title="Asset Definitions (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The concept was added in Airflow 2.4.0 as the **dataset**, and Airflow 3.0 renamed it to asset.<Ref name="rn24" url="https://airflow.apache.org/docs/apache-airflow/2.4.0/release_notes.html" title="Release Notes (Airflow 2.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="rn30" url="https://airflow.apache.org/docs/apache-airflow/3.0.0/release_notes.html" title="Release Notes (Airflow 3.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Terminology
+
+Airflow 2.4.0, released on 19 September 2022, added data-aware scheduling and the Dataset concept, and the asset documentation marks the feature as added in version 2.4.<Ref name="rn24" /><Ref name="assetdef" /> The Airflow 3.0.0 release notes state that the Dataset concept was renamed to Assets, and they list the renamed names: `Dataset` became `Asset`, `DatasetEvent` became `AssetEvent`, `DatasetAlias` became `AssetAlias`, and the `airflow.datasets.*` modules became `airflow.sdk.*`.<Ref name="rn30" />
+
+The Airflow 3.4.0 release notes record the removal of the deprecated Dataset alias from the `airflow` module, and tell users to import `Asset` from `airflow.sdk` instead.<Ref name="rn34" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/release_notes.html" title="Release Notes (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Defining an asset
+
+An asset is created from a URI with the `Asset` class from `airflow.sdk`. Airflow treats the URI as a string and does not read the data behind it. Regular expressions and glob patterns do not create several assets from one declaration.<Ref name="assetdef" />
+
+The URI must follow RFC 3986 for the characters it uses. Schemes such as `file`, `postgres` and `s3` have defined meanings, so a URI for them must be meaningful. The `airflow` scheme is reserved for Airflow's internals. A scheme with the prefix `x-` skips Airflow's semantic validation, and the optional `name` and `extra` arguments add a readable name and a dictionary of metadata to the asset.<Ref name="assetdef" />
+
+## Producing and consuming assets
+
+A task declares the assets it updates in its `outlets`. A Dag declares the assets it depends on in its `schedule`. Airflow marks an asset as updated only when the producing task completes successfully. If the task fails or is skipped, no update occurs and the consumer is not scheduled.<Ref name="assetsched" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/authoring-and-scheduling/asset-scheduling.html" title="Asset-Aware Scheduling (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+When the schedule is a list of assets, Airflow runs the Dag after every listed asset has been updated at least once since the Dag last ran. If one asset is updated several times before the others, the Dag still runs only once.<Ref name="assetsched" />
+
+## Asset expressions
+
+Conditions over several assets are written with two operators: `&` (AND) requires every asset to have been updated, and `|` (OR) runs the Dag when any one of them is updated. The operators can be combined with parentheses.<Ref name="assetsched" />
+
+## The @asset decorator
+
+The `@asset` decorator from `airflow.sdk` creates an asset, a Dag and a task from one function. The asset takes the function's name, and so does the Dag and the task. The task has the new asset as its outlet, and the function body is the work that updates it.<Ref name="assetdef" />
+
+## Asset aliases
+
+An `AssetAlias` is a placeholder for an asset whose URI is only known at runtime. A task can list an alias in its outlets and attach a real asset to it while it runs. A downstream Dag can schedule on the alias. The Dag runs when a task that has the alias as an outlet is associated with at least one asset, and it does not run when no asset is attached.<Ref name="assetsched" />
+
+## Event-driven scheduling
+
+Airflow 2.9 added a REST API for pushing asset events from outside Airflow into a queue, and the asset-aware scheduling documentation describes these as queued asset events.<Ref name="assetsched" /> Airflow 3.0 added pull-based event-driven scheduling. An `AssetWatcher` monitors an external source, such as a message queue, through a trigger, and updates the asset when a relevant event occurs. Only triggers that inherit from `BaseEventTrigger` can be used in a watcher, which the documentation gives as a way to avoid infinite rescheduling scenarios.<Ref name="eventsched" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/authoring-and-scheduling/event-scheduling.html" title="Event-driven scheduling (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Example
+
+The following Dags, for Airflow 3.4, use a task outlet and an asset expression. The `customers` asset is updated by another Dag that is not shown.
+
+```python
+from datetime import datetime
+
+from airflow.sdk import DAG, Asset, asset, task
+
+orders = Asset("s3://lakehouse/raw/orders")
+customers = Asset("s3://lakehouse/raw/customers")
+
+
+with DAG(dag_id="load_orders", schedule="@hourly", start_date=datetime(2026, 1, 1), catchup=False):
+
+    @task(outlets=[orders])
+    def load_orders():
+        print("wrote new orders")
+
+    load_orders()
+
+
+with DAG(
+    dag_id="build_sales_report",
+    schedule=orders & customers,
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+):
+
+    @task
+    def build_report():
+        print("building report")
+
+    build_report()
+
+
+@asset(uri="s3://lakehouse/gold/daily_totals", schedule=orders & customers)
+def daily_totals():
+    """Build the daily totals table."""
+```
+
+The `build_sales_report` Dag runs after both `orders` and `customers` have been updated. The `daily_totals` asset is created by the decorator, and its Dag has the same schedule.
+
+## Metadata on asset events
+
+A task can attach metadata to the asset event it emits. Yielding a `Metadata` object from an `@asset` function is the simplest way to do this, and the feature was added in Airflow 2.10.0.<Ref name="assetdef" /> A downstream task can then read the events of an asset through the `inlet_events` accessor. The Airflow 3.4.0 documentation states that asset event extras must be JSON-serializable.<Ref name="assetdef" />
+
+## See also
+
+- [Airflow Task SDK](/wiki/Airflow_Task_SDK)
+- [DAG (orchestration)](</wiki/DAG_(orchestration)>)
+- [Airflow operator](/wiki/Airflow_operator)
+- [Deferrable operator](/wiki/Deferrable_operator)
+- [Apache Airflow](/wiki/Apache_Airflow)
+
+## References
+
+<References />
