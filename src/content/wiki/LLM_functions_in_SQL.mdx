@@ -1,0 +1,90 @@
+---
+title: LLM functions in SQL
+description: LLM functions in SQL are built-in or extension functions that send a prompt to a large language model from inside a SQL query and return the model's answer as a column value.
+categories: [Concepts, Glossary terms, AI agents, Query engines]
+verified:
+  date: "2026-12-08"
+  against: the Databricks ai_query and AI Functions reference pages, the Snowflake AI_COMPLETE reference, the BigQuery AI.GENERATE reference and generative AI overview, the Trino 484 AI functions page and the Trino 471 release notes, the DuckDB community extension page for Flock, and the timescale/pgai GitHub repository
+infobox:
+  type: concept
+  also_known_as: AI functions, AI SQL functions, ai_query-style functions
+  field: Query engines, generative AI
+  key_parts: A model or endpoint name, a prompt built from column values, an optional output schema, error handling per row
+  implementations: "Databricks SQL, Snowflake Cortex AI, BigQuery, [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB) (Flock extension)"
+  related: "[Model serving](/wiki/Model_serving), [AI gateway](/wiki/AI_gateway), [Unstructured data processing](/wiki/Unstructured_data_processing), [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>)"
+navbox: true
+---
+
+**LLM functions in SQL** are built-in or extension functions that send a prompt to a large language model (LLM) from inside a SQL query and return the model's answer as a column value. They let an analyst classify, summarize, extract fields from or translate text in a table with one `SELECT`, without writing a separate application that loops over rows and calls a model API. The engine calls the model once per row (or once per group, for aggregate forms), so the cost and latency of a query grow with the number of rows it sends to the model.
+
+## How they work
+
+An LLM function takes a prompt, usually built by concatenating a fixed instruction with one or more column values, and the name of a model or serving endpoint. The engine sends each request to a model provider or a [model serving](/wiki/Model_serving) endpoint and puts the response into the result row. Most engines offer two kinds of function.
+
+- **A general-purpose function** takes any prompt and a model name, for example `ai_query` in Databricks, `AI_COMPLETE` in Snowflake and `AI.GENERATE` in BigQuery.<Ref name="dbx-aiquery" url="https://docs.databricks.com/aws/en/sql/language-manual/functions/ai_query" title="ai_query function" publisher="Databricks" accessDate="2026-12-08" /><Ref name="sf-complete" url="https://docs.snowflake.com/en/sql-reference/functions/ai_complete-single-string" title="AI_COMPLETE (Single string)" publisher="Snowflake" accessDate="2026-12-08" /><Ref name="bq-generate" url="https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/bigqueryml-syntax-ai-generate" title="The AI.GENERATE function" publisher="Google Cloud" accessDate="2026-12-08" />
+- **Task-specific functions** wrap a fixed prompt for one job, such as sentiment, classification, masking or translation, and need no prompt from the user. In Databricks, the task-specific functions are documented as needing no customization, while `ai_query` is the general-purpose option.<Ref name="dbx-functions" url="https://docs.databricks.com/aws/en/large-language-models/ai-functions" title="Apply AI on data using AI Functions" publisher="Databricks" accessDate="2026-12-08" />
+
+Many of these functions can return structured output instead of free text. Databricks `ai_query` accepts a `responseFormat` argument, and BigQuery `AI.GENERATE` accepts an `output_schema` string whose fields replace the plain `result` field in the returned `STRUCT`.<Ref name="dbx-aiquery" /><Ref name="bq-generate" /> Structured output lets the next step of a query filter or join on a typed field rather than parse text.
+
+## Comparison across engines
+
+The following table lists the general-purpose function and some of the task-specific functions in each engine, as documented on the date this page was checked. Function names and signatures differ between engines and change between releases.
+
+| Engine | General-purpose function | Examples of task-specific functions | Where the model runs | Per-row error handling |
+|---|---|---|---|---|
+| Databricks SQL | `ai_query(endpoint, request [, returnType] [, failOnError] [, modelParameters] [, responseFormat])`<Ref name="dbx-aiquery" /> | `ai_analyze_sentiment`, `ai_classify`, `ai_extract`, `ai_fix_grammar`, `ai_gen`, `ai_mask`, `ai_summarize`, `ai_translate`, `ai_parse_document`<Ref name="dbx-functions" /> | A model serving endpoint in the same workspace: a hosted foundation model, an external model or a custom model<Ref name="dbx-aiquery" /> | `failOnError => false` returns a `STRUCT` with the response and an `errorMessage` field<Ref name="dbx-aiquery" /> |
+| Snowflake (Cortex AI) | `AI_COMPLETE(model, prompt [, model_parameters, response_format, show_details])`<Ref name="sf-complete" /> | `AI_CLASSIFY`, `AI_FILTER`, `AI_AGG`, `AI_EXTRACT`, `AI_SENTIMENT`, `AI_SUMMARIZE_AGG`, `AI_TRANSLATE`, `AI_PARSE_DOCUMENT`<Ref name="sf-ai-complete" url="https://docs.snowflake.com/en/sql-reference/functions/ai_complete" title="AI_COMPLETE" publisher="Snowflake" accessDate="2026-12-08" /> | Models named by string, such as Snowflake-hosted models; the role needs the `SNOWFLAKE.CORTEX_USER` database role for those<Ref name="sf-ai-complete" /> | `return_error_details` returns an object with `value` and `error` fields; by default a failed call returns `NULL`<Ref name="sf-ai-complete" /> |
+| BigQuery | `AI.GENERATE(prompt [, endpoint] [, model_params] [, output_schema] [, connection_id] [, request_type])`<Ref name="bq-generate" /> | `AI.IF`, `AI.SCORE`, `AI.CLASSIFY`, `AI.AGG`, `AI.GENERATE_BOOL`, `AI.GENERATE_INT`, `AI.GENERATE_DOUBLE`; table-valued `AI.GENERATE_TABLE`<Ref name="bq-overview" url="https://docs.cloud.google.com/bigquery/docs/generative-ai-overview" title="Generative AI overview" publisher="Google Cloud" accessDate="2026-12-08" /> | Gemini models, named by the `endpoint` argument<Ref name="bq-generate" /> | The returned `STRUCT` has a `status` field, empty on success, and `result` is `NULL` if the request fails<Ref name="bq-generate" /> |
+| [Trino](/wiki/Trino) | `ai_gen(prompt)`<Ref name="trino-ai" url="https://trino.io/docs/current/functions/ai.html" title="AI functions (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> | `ai_analyze_sentiment`, `ai_classify`, `ai_extract`, `ai_fix_grammar`, `ai_mask`, `ai_translate`<Ref name="trino-ai" /> | An Anthropic or OpenAI-compatible provider set in the catalog file; Ollama is used through the OpenAI-compatible provider<Ref name="trino-ai" /> | Not described on the documentation page |
+| [DuckDB](/wiki/DuckDB) (Flock community extension) | `llm_complete(model, options)`<Ref name="flock" url="https://duckdb.org/community_extensions/extensions/flock.html" title="flock: DuckDB community extension" publisher="DuckDB Foundation" accessDate="2026-12-08" /> | `llm_filter`, `llm_embedding`, and the aggregates `llm_reduce`, `llm_rerank`, `llm_first` and `llm_last`<Ref name="flock" /> | A provider configured with a DuckDB secret, such as an OpenAI API key<Ref name="flock" /> | Not described on the extension page |
+
+In Trino, the AI functions arrived in release 471 (19 February 2025). They are not on by default: an administrator creates a catalog with `connector.name=ai`, and the functions then live in that catalog's `ai` schema.<Ref name="trino-471" url="https://trino.io/docs/current/release/release-471.html" title="Release 471 (19 Feb 2025)" publisher="Trino Software Foundation" accessDate="2026-12-08" /><Ref name="trino-ai" /> The Flock extension for DuckDB is described by its maintainers, at the Data & AI Systems Laboratory of Polytechnique Montréal, as experimental and under active development.<Ref name="flock" />
+
+For PostgreSQL, the pgai project by Timescale offered an extension that could call LLMs from SQL. Its repository states that the project has not been maintained or supported since February 2026, and the repository was archived on 27 May 2026.<Ref name="pgai" url="https://github.com/timescale/pgai" title="timescale/pgai" publisher="GitHub" accessDate="2026-12-08" />
+
+## Example
+
+The following queries ask a model to classify support tickets. The first uses the Databricks general-purpose function; the second uses the Trino task-specific function, assuming the AI catalog is named `llm` as in the Trino documentation.<Ref name="dbx-aiquery" /><Ref name="trino-ai" />
+
+```sql
+-- Databricks SQL
+SELECT ticket_id,
+       ai_query(
+         'my-chat-endpoint',
+         CONCAT('Answer with one word, billing, bug or other: ', body)
+       ) AS topic
+FROM support.tickets;
+
+-- Trino
+SELECT ticket_id,
+       llm.ai.ai_classify(body, ARRAY['billing', 'bug', 'other']) AS topic
+FROM support.tickets;
+```
+
+## Use in an open lakehouse
+
+In an [open lakehouse](/wiki/Open_lakehouse), LLM functions let a pipeline enrich tables in place: a [medallion](/wiki/Medallion_architecture) silver or gold step can add a sentiment, category or extracted-field column to a table in [Apache Iceberg](/wiki/Apache_Iceberg) or [Delta Lake](/wiki/Delta_Lake) format, and write the result back as an ordinary column. They are also a common step in [unstructured data processing](/wiki/Unstructured_data_processing), where text already parsed from documents is turned into typed fields.
+
+Engines without built-in functions can do the same work with a user-defined function that calls a [model serving](/wiki/Model_serving) endpoint, such as a [vLLM](/wiki/VLLM) or [Ollama](/wiki/Ollama) server, from each [executor](/wiki/Executor). Routing these calls through an [AI gateway](/wiki/AI_gateway) gives one place for rate limits, credentials and usage logs.
+
+## Limitations
+
+- **Cost and rate limits.** Each row is at least one model request. Databricks recommends sending the full dataset in one query and lets the function handle parallelism and retries, but the number of tokens, and so the cost, still grows with the row count.<Ref name="dbx-functions" />
+- **Non-determinism.** A model can return different answers for the same prompt, so rerunning a query may change results. Some functions let a query set model parameters; in Databricks `ai_query`, `temperature` defaults to `0.0`.<Ref name="dbx-aiquery" /> Writing the answers to a table and reading them from there makes later queries repeatable.
+- **Portability.** Names, arguments and return types differ between engines (see the table above), so a query written with one engine's functions does not run on another.
+- **Data leaving the engine.** Unless the model runs inside the platform, each prompt, including the column values in it, is sent to a model provider. Governance rules for the source table need to cover that flow.
+- **Quality.** An LLM can misclassify or invent values. Checking the output against a labelled sample is part of [LLM evaluation](/wiki/LLM_evaluation).
+
+## See also
+
+- [Model serving](/wiki/Model_serving)
+- [AI gateway](/wiki/AI_gateway)
+- [Unstructured data processing](/wiki/Unstructured_data_processing)
+- [LLM evaluation](/wiki/LLM_evaluation)
+- [Trino](/wiki/Trino)
+- [DuckDB](/wiki/DuckDB)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+
+## References
+
+<References />
