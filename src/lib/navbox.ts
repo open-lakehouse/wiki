@@ -13,6 +13,30 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
   },
   { group: "Table formats", links: ["Apache Iceberg", "Delta Lake", "Apache Hudi", "Apache Parquet"] },
   {
+    group: "File formats",
+    links: [
+      "File format vs table format",
+      "Row-oriented vs column-oriented storage",
+      "Apache ORC",
+      "Apache Avro",
+      ["Lance file format", "Lance"],
+      ["Vortex file format", "Vortex"],
+    ],
+  },
+  {
+    group: "Parquet internals",
+    links: [
+      ["Parquet row group", "Row group"],
+      ["Parquet page and page index", "Page and page index"],
+      ["Parquet dictionary encoding", "Dictionary encoding"],
+      ["Parquet encodings", "Encodings"],
+      ["Parquet compression codecs", "Compression codecs"],
+      ["Parquet footer", "Footer"],
+      ["Parquet modular encryption", "Modular encryption"],
+      ["Parquet nested data", "Nested data"],
+    ],
+  },
+  {
     group: "Catalogs",
     links: ["Unity Catalog", "Apache Polaris", "Iceberg REST catalog", "Hive Metastore", "Project Nessie"],
   },
@@ -34,6 +58,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Small files problem",
       "Iceberg File Format API",
       "INT96 timestamp",
+      "Timestamp types",
     ],
   },
   {
