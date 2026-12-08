@@ -1,0 +1,86 @@
+---
+title: Kafka consumer group
+description: In Apache Kafka, a consumer group is a set of consumers that share a group.id and divide the partitions of the topics they subscribe to, so that each partition is read by exactly one member; the group stores its committed offsets in Kafka.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Apache Kafka 4.4 documentation (design, implementation/distribution, consumer and broker and group configs, consumer rebalance protocol, basic operations, monitoring), the KafkaConsumer 4.4 javadoc, KIP-848, the Kafka 4.0.0 and 4.2.0 release announcements and the Spark 4.3.0 Kafka integration guide
+infobox:
+  type: concept
+  also_known_as: Consumer group, `group.id`
+  field: "[Stream processing](/wiki/Stream_processing), messaging"
+  key_parts: Members, group coordinator, partition assignment, committed offsets (`__consumer_offsets`), rebalance protocol
+  implementations: "[Apache Kafka](/wiki/Apache_Kafka)"
+  related: "[Kafka Connect](/wiki/Kafka_Connect), [Message queue vs event log](/wiki/Message_queue_vs_event_log), [Structured Streaming](/wiki/Structured_Streaming), [Exactly-once semantics](/wiki/Exactly-once_semantics)"
+navbox: true
+---
+
+In [Apache Kafka](/wiki/Apache_Kafka), a **consumer group** is a set of consumers that share a `group.id` and divide the partitions of the topics they subscribe to, so that each partition is read by exactly one member; the group stores its committed offsets in Kafka.<Ref name="javadoc" url="https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html" title="KafkaConsumer (Apache Kafka 4.4 API)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A consumer group acts as one logical subscriber made of many processes. It lets an application scale out by adding consumers, and lets it fail over when one dies. Any number of groups can read the same topic independently, each at its own position.
+
+## How a group divides the work
+
+Kafka delivers each record of a subscribed topic to one consumer in each group. It does this by assigning each partition to exactly one member: with four partitions and two consumers, each consumer reads two partitions.<Ref name="javadoc" /> Because a partition is the unit of assignment, a group cannot spread one partition over several members, and a member can end up with no partitions at all; the `kafka-consumer-groups.sh --describe --members` output shows the partition count of each member.<Ref name="ops" url="https://kafka.apache.org/44/operations/basic-kafka-operations/" title="Basic Kafka Operations (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The two classic messaging patterns map onto groups. If all consumers are in one group, records are balanced across them like a queue. If each consumer has its own group, every consumer gets every record, like publish-subscribe.<Ref name="javadoc" /> For workloads that need more consumers than partitions, or per-record acknowledgement, Kafka has a separate kind of group, the **share group** (KIP-932), production-ready since Kafka 4.2.<Ref name="design" url="https://kafka.apache.org/44/design/design/" title="Design (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="b42" url="https://kafka.apache.org/blog/2026/02/17/apache-kafka-4.2.0-release-announcement/" title="Apache Kafka 4.2.0 Release Announcement" publisher="Apache Software Foundation" date="2026-02-17" accessDate="2026-12-08" /> See [Message queue vs event log](/wiki/Message_queue_vs_event_log).
+
+A consumer can also skip the group mechanism and pick partitions itself with `assign()`. It can still commit offsets under a group id, but there is no coordination and no automatic failover.<Ref name="javadoc" />
+
+## Offsets
+
+Every record in a partition has an offset. A consumer has two positions in each partition: its **position**, the offset of the next record it will receive, and its **committed offset**, the last position stored safely, from which it resumes after a restart.<Ref name="javadoc" />
+
+Each group has a **group coordinator**, a broker chosen from the group name. Consumers send offset commits to it, and it appends them to the internal compacted topic `__consumer_offsets`, acknowledging a commit only after all replicas of that topic have it.<Ref name="dist" url="https://kafka.apache.org/44/implementation/distribution/" title="Distribution (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> By keeping one offset per partition instead of an acknowledgement per message, Kafka keeps consumer state small, and a consumer can rewind to re-read data.<Ref name="design" />
+
+| Setting | Default (4.4) | Effect |
+|---|---|---|
+| `enable.auto.commit` | `true` | Commit offsets in the background<Ref name="cc" url="https://kafka.apache.org/44/configuration/consumer-configs/" title="Consumer Configs (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| `auto.commit.interval.ms` | 5000 | How often auto-commit runs<Ref name="cc" /> |
+| `auto.offset.reset` | `latest` | Where to start when the group has no valid committed offset: `earliest`, `latest`, `by_duration:<ISO 8601 duration>` or `none` (fail)<Ref name="cc" /> |
+| `isolation.level` | `read_uncommitted` | `read_committed` hides records of aborted transactions<Ref name="cc" /> |
+| `offsets.retention.minutes` (broker) | 10080 (7 days) | How long committed offsets are kept after a group becomes empty<Ref name="bc" url="https://kafka.apache.org/44/configuration/broker-configs/" title="Broker Configs (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+
+When an application commits matters for its guarantee. Committing after processing gives at-least-once processing: a consumer that crashes after processing but before committing reprocesses those records. Committing before processing gives at-most-once. For exactly-once from Kafka to Kafka, an application commits its offsets inside the same producer transaction as its output.<Ref name="design" /> See [Exactly-once semantics](/wiki/Exactly-once_semantics).
+
+## Rebalancing
+
+A **rebalance** reassigns partitions when a member joins, leaves or fails, or when a subscribed topic gains partitions.<Ref name="javadoc" /> A consumer stays in its group by sending heartbeats and by calling `poll()` often enough: if it misses heartbeats for the session timeout, or does not poll within `max.poll.interval.ms` (default 300000 ms, 5 minutes), it is removed and its partitions go to other members.<Ref name="javadoc" /><Ref name="cc" />
+
+Kafka has two group protocols, chosen on the consumer with `group.protocol`:<Ref name="crp" url="https://kafka.apache.org/44/operations/consumer-rebalance-protocol/" title="Consumer Rebalance Protocol (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| | `classic` | `consumer` (KIP-848) |
+|---|---|---|
+| **Status** | Default for the Java consumer in 4.4<Ref name="cc" /> | Generally available since Kafka 4.0; early access in 3.7<Ref name="crp" /> |
+| **Who computes the assignment** | The clients, with `partition.assignment.strategy` (default `RangeAssignor`, `CooperativeStickyAssignor`)<Ref name="cc" /> | The broker, with `group.consumer.assignors` (`uniform` by default, or `range`)<Ref name="crp" /> |
+| **Timeouts** | Client settings `session.timeout.ms` (default 45000) and `heartbeat.interval.ms` (default 3000)<Ref name="cc" /> | Broker settings `group.consumer.session.timeout.ms` (default 45000) and `group.consumer.heartbeat.interval.ms` (default 5000)<Ref name="gc" url="https://kafka.apache.org/44/configuration/group-configs/" title="Group Configs (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Synchronization** | A group-wide barrier: the whole group takes part in each rebalance, even with cooperative assignors<Ref name="kip848" url="https://cwiki.apache.org/confluence/display/KAFKA/KIP-848%3A+The+Next+Generation+of+the+Consumer+Rebalance+Protocol" title="KIP-848: The Next Generation of the Consumer Rebalance Protocol" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Fully incremental, with no global barrier<Ref name="crp" /> |
+
+The project's documented plan is for the Java consumer to default to the `consumer` protocol in Kafka 5.0 and to support only that protocol in 6.0, while brokers keep supporting `classic`.<Ref name="crp" /> A group can move between protocols online: when the first member using `consumer` joins a classic group, the group is converted, as long as its assignor embeds no custom metadata.<Ref name="crp" />
+
+Restarts of a member normally cause rebalances. **Static membership** (KIP-345) avoids them: a consumer that sets a unique `group.instance.id` keeps its identity and partitions across a restart, as long as it returns within the session timeout.<Ref name="design" /><Ref name="cc" />
+
+## Consumer lag
+
+**Lag** is the distance, in records, between a group's committed offset in a partition and the end of that partition's log. It is the usual measure of whether a consumer keeps up. `kafka-consumer-groups.sh --describe --group <group>` prints `CURRENT-OFFSET`, `LOG-END-OFFSET` and `LAG` for each partition.<Ref name="ops" /> On the client, the metrics `records-lag` and `records-lag-max` report lag per partition and the maximum across partitions; they are based on the consumer's current position, not its committed offset.<Ref name="mon" url="https://kafka.apache.org/44/operations/monitoring/" title="Monitoring (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+For a consumer with `read_committed`, the end of the log is the last stable offset, which stops before any open transaction.<Ref name="javadoc" /> Lag that grows without bound means the group processes records more slowly than they arrive; if it grows past the topic's retention, records are deleted before they are read, and the consumer jumps according to `auto.offset.reset`.<Ref name="cc" />
+
+The same tool resets a group's offsets (`--reset-offsets` with `--to-earliest`, `--to-latest`, `--to-datetime`, `--by-duration`, `--shift-by` and other options), but only while the group's consumers are inactive.<Ref name="ops" />
+
+## Consumer groups in stream processing engines
+
+Stream processors that read Kafka do not always use a consumer group the way an application does.
+
+- [Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark) generates a unique group id per query (prefix `spark-kafka-source`) and does not commit offsets to Kafka; offsets are tracked in the query's [streaming checkpoint](/wiki/Streaming_checkpoint). Setting `kafka.group.id` is possible but can make concurrent queries read only part of the data.<Ref name="spark" url="https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-kafka-integration.html" title="Structured Streaming + Kafka Integration Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Lag tools that read committed group offsets therefore do not show a Spark query's progress.
+- [Kafka Connect](/wiki/Kafka_Connect) runs each sink connector as a consumer group, `connect-<connector name>` by default, and its workers coordinate through the same group protocol.<Ref name="connect" url="https://kafka.apache.org/44/kafka-connect/user-guide/" title="Kafka Connect User Guide (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [Kafka Connect](/wiki/Kafka_Connect)
+- [Message queue vs event log](/wiki/Message_queue_vs_event_log)
+- [Exactly-once semantics](/wiki/Exactly-once_semantics)
+- [Backpressure](/wiki/Backpressure)
+
+## References
+
+<References />
