@@ -1,0 +1,63 @@
+---
+title: Query engine
+description: A query engine is the software that turns a query, written in SQL or built with a DataFrame API, into a result, by parsing it, resolving its names, planning and optimizing how to compute it, and executing that plan over the data.
+categories: [Concepts, Glossary terms, Query engines]
+verified:
+  date: "2026-12-08"
+  against: datafusion/core/src/lib.rs at the DataFusion 56.0.0 tag, the DuckDB 2.0 internals overview, the Spark SQL paper (SIGMOD 2015), the Trino 484 concepts page and Graefe's Volcano paper (IEEE TKDE 1994)
+infobox:
+  type: concept
+  also_known_as: Query processor, SQL engine
+  field: Databases and data processing
+  key_parts: Parser, analyzer (binder), logical planner, optimizer, physical planner, executor
+  implementations: "[Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB), [Apache DataFusion](/wiki/Apache_DataFusion)"
+  related: "[Catalyst optimizer](/wiki/Catalyst_optimizer), [Logical plan and physical plan](/wiki/Logical_plan_and_physical_plan), [Vectorized execution](/wiki/Vectorized_execution)"
+navbox: true
+---
+
+A **query engine** is the software that turns a query, written in SQL or built with a DataFrame API, into a result, by parsing it, resolving its names, planning and optimizing how to compute it, and executing that plan over the data.<Ref name="dflib" url="https://github.com/apache/datafusion/blob/56.0.0/datafusion/core/src/lib.rs" title="datafusion/core/src/lib.rs (56.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="duckint" url="https://duckdb.org/docs/2.0/internals/overview.html" title="Overview of DuckDB Internals" publisher="DuckDB Foundation" accessDate="2026-12-08" /> In an [open lakehouse](/wiki/Open_lakehouse), the query engine is separate from storage and the catalog: engines such as [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino) and [DuckDB](/wiki/DuckDB) read the same tables in an [open table format](/wiki/Open_table_format). This page defines the parts that most query engines share and links to the articles on each.
+
+## Parts of a query engine
+
+Engines name the stages differently, but most follow the same path from query text to result.
+
+| Stage | What it does | Apache Spark (Catalyst) | DuckDB | Apache DataFusion |
+|---|---|---|---|---|
+| **Parser** | Turns query text into a syntax tree | Unresolved logical plan<Ref name="sparksql" url="https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf" title="Spark SQL: Relational Data Processing in Spark" author="Michael Armbrust et al." publisher="SIGMOD 2015" accessDate="2026-12-08" /> | Parser<Ref name="duckint" /> | `sqlparser` builds an AST<Ref name="dflib" /> |
+| **Analyzer (binder)** | Resolves table and column names and types against the catalog | Analysis, using a `Catalog` object<Ref name="sparksql" /> | Binder<Ref name="duckint" /> | `SqlToRel` (binding) and `AnalyzerRule`s, such as type coercion<Ref name="dflib" /> |
+| **Logical plan** | A tree of relational operations that says what to compute, not how | Logical plan<Ref name="sparksql" /> | Logical planner<Ref name="duckint" /> | `LogicalPlan`<Ref name="dflib" /> |
+| **Optimizer** | Rewrites the plan into an equivalent, cheaper one, for example by pushing filters down | Logical optimization<Ref name="sparksql" /> | Optimizers<Ref name="duckint" /> | `OptimizerRule`s<Ref name="dflib" /> |
+| **Physical planner** | Chooses concrete operators and algorithms, such as which join to use | Physical planning, then code generation<Ref name="sparksql" /> | Physical plan generator<Ref name="duckint" /> | `PhysicalPlanner`, then `PhysicalOptimizerRule`s such as join selection<Ref name="dflib" /> |
+| **Executor** | Runs the physical plan and produces the result | Tasks on [executors](/wiki/Executor) | Push-based, vectorized execution of `DataChunk`s<Ref name="duckint" /> | Pull-based streams of Arrow `RecordBatch`es<Ref name="dflib" /> |
+
+The [logical plan and physical plan](/wiki/Logical_plan_and_physical_plan) article explains the two kinds of plan in Spark. The [Catalyst optimizer](/wiki/Catalyst_optimizer) is Spark's analyzer, optimizer and planner; its [cost-based optimizer](</wiki/Cost-based_optimizer_(Spark)>) uses statistics to choose join orders, and [Adaptive Query Execution](/wiki/Adaptive_Query_Execution) re-plans while a query runs.
+
+A DataFrame API skips the parser: it builds the logical plan directly, and the rest of the path is the same as for SQL.<Ref name="dflib" />
+
+## How engines execute plans
+
+The executor is where engines differ most.
+
+- **Iterator model.** In the Volcano model, every operator is an iterator with `open`, `next` and `close` calls, and the plan runs by pulling one row at a time from the top.<Ref name="volcano" url="https://15721.courses.cs.cmu.edu/spring2016/papers/graefe-ieee1994.pdf" title="Volcano: An Extensible and Parallel Query Evaluation System" author="Goetz Graefe" publisher="IEEE Transactions on Knowledge and Data Engineering 6(1)" date="1994" accessDate="2026-12-08" />
+- **[Vectorized execution](/wiki/Vectorized_execution)** passes batches of values between operators instead of single rows.
+- **Code generation** compiles part of a plan into machine code or bytecode; in Spark this is [whole-stage code generation](/wiki/Whole-stage_code_generation).
+- **[Columnar execution](/wiki/Columnar_execution)** keeps data in memory as one array per column while operators run.
+- **Native execution** replaces a JVM engine's operators with compiled C++ or Rust ones; see [native execution engine (Spark)](</wiki/Native_execution_engine_(Spark)>) and the [Velox](/wiki/Velox) library.
+
+## Single-node and distributed engines
+
+An engine may run in one process or across a cluster. A distributed engine splits the physical plan into stages and tasks. In Trino, for example, a coordinator parses statements, plans queries and manages workers, and workers execute tasks and process data.<Ref name="trino" url="https://trino.io/docs/current/overview/concepts.html" title="Trino concepts (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> The trade-offs are covered in [single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing), [MPP database](/wiki/MPP_database) and [embedded analytics engine](/wiki/Embedded_analytics_engine).
+
+## See also
+
+- [Logical plan and physical plan](/wiki/Logical_plan_and_physical_plan)
+- [Catalyst optimizer](/wiki/Catalyst_optimizer)
+- [Vectorized execution](/wiki/Vectorized_execution)
+- [Columnar execution](/wiki/Columnar_execution)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+- [MPP database](/wiki/MPP_database)
+- [Embedded analytics engine](/wiki/Embedded_analytics_engine)
+
+## References
+
+<References />
