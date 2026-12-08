@@ -23,7 +23,15 @@ import { HOME_KEY, displayTitle, parseTitle, shortTitle } from "./titles";
 export type SpecialName = "AllPages" | "Categories" | "RecentChanges" | "WhatLinksHere" | "WantedPages" | "Search";
 
 export type PageData =
-  | { kind: "home"; key: string; title: string; description: string; file: string; updated?: string | undefined }
+  | {
+      kind: "home";
+      key: string;
+      title: string;
+      description: string;
+      file: string;
+      updated?: string | undefined;
+      history?: string | undefined;
+    }
   | { kind: "article"; article: ArticleData }
   | {
       kind: "category";
@@ -32,6 +40,7 @@ export type PageData =
       description: string;
       file?: string | undefined;
       updated?: string | undefined;
+      history?: string | undefined;
       /** The categories the category page itself is in. */
       categories: string[];
       pages: PageSummary[];
@@ -71,6 +80,7 @@ async function article(page: Page): Promise<ArticleData> {
     toc: page.toc,
     file: page.file,
     updated: page.updated,
+    history: page.history,
     headings,
     missing,
   };
@@ -99,7 +109,7 @@ function special(name: string, key: string): PageData {
     case "Categories":
       return { ...common, categories: categoryCounts() };
     case "RecentChanges":
-      return { ...common, pages: recentlyUpdated(50).map(summarize) };
+      return { ...common, pages: recentlyUpdated(50).map((p) => ({ ...summarize(p), history: p.history })) };
     case "WhatLinksHere": {
       const target = parseTitle(rest.join("/")).key;
       return {
@@ -138,6 +148,7 @@ export async function resolvePage(key: string): Promise<PageData> {
       description: page.description,
       file: page.file,
       updated: page.updated,
+      history: page.history,
     };
   }
 
@@ -154,6 +165,7 @@ export async function resolvePage(key: string): Promise<PageData> {
       description: page?.description || `Pages in the ${shortTitle(key)} category.`,
       file: page?.file,
       updated: page?.updated,
+      history: page?.history,
       categories: page?.categories ?? [],
       pages: pages.map(summarize),
       subcategories: subcategories.map(summarize),

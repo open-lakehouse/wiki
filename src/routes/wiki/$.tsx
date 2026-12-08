@@ -81,7 +81,7 @@ function WikiPage() {
   switch (data.kind) {
     case "home":
       return (
-        <WikiHome file={data.file} updated={data.updated}>
+        <WikiHome file={data.file} updated={data.updated} history={data.history}>
           <Suspense>
             <Body file={data.file} />
           </Suspense>
@@ -106,6 +106,7 @@ function WikiPage() {
             title: displayTitle(data.key),
             file: data.file,
             updated: data.updated,
+            history: data.history,
             categories: data.categories,
             headings: data.headings,
           }}

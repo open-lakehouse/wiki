@@ -4,15 +4,11 @@ Every wiki page is an MDX file: Markdown with a YAML frontmatter block and a
 few components for things Markdown has no syntax for, such as citations. The
 site builds them into `openlakehouse.io/wiki/<Title>`.
 
-To change a page, use the **Edit on GitHub** tab on it, which opens the file
-on GitHub, and send a pull request. The style guide in
-[`STYLE.md`](STYLE.md) still applies: what to write is unchanged, only the
-syntax is.
-
-Until the switch-over from MediaWiki, pages are still written in wikitext in
-`content/`, and `bun run convert:wiki` generates the MDX files from it,
-overwriting any edit made to an MDX file. Until then, the **Edit on GitHub**
-and **Create on GitHub** tabs open the page's `.wiki` file.
+To change a page, use the **Edit on GitHub** tab on it, which opens its MDX
+file on GitHub, and send a pull request. To start a page, follow a red link
+to it and use **Create on GitHub**, which opens a new file with the right name
+in the right folder. What to write is in the style guide,
+[`STYLE.md`](STYLE.md); this page covers the syntax.
 
 ## Files and URLs
 
@@ -134,6 +130,13 @@ matching category (*Experimental*, *Maintenance mode*, *Deprecation proposed*,
 
 These components need no import. Code blocks are fenced with a language
 (` ```python `), and tables are Markdown tables.
+
+## The Glossary
+
+The Glossary (`src/content/project/Glossary.mdx`) is generated: every article
+in the *Concepts* or *Glossary terms* category gets an entry with the first
+sentence of its lead. Run `bun run build:glossary` after adding or editing
+such an article, and don't edit `Glossary.mdx` by hand.
 
 ## MDX gotchas
 

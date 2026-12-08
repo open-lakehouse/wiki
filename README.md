@@ -1,15 +1,16 @@
 # 🌐 Open Lakehouse Wiki
 
-> **Moving to MDX.** The wiki is being rebuilt as an MDX site, deployed as its
-> own Vercel project behind `openlakehouse.io/wiki`. Until the switch-over,
-> `content/**/*.wiki` stays the source and the MediaWiki service below keeps
-> running; the MDX in `src/content/` is generated from it.
+> **Moved to MDX.** The wiki's pages are MDX files in `src/content/`, built
+> into a site deployed as its own Vercel project behind
+> `openlakehouse.io/wiki`. The MediaWiki service described below serves the
+> old wiki until `openlakehouse.io/wiki` points at the new site; page changes
+> no longer reach it.
 >
 > ```bash
 > bun install                 # postinstall strips proxy URLs from bun.lock
 > bun run dev                 # http://localhost:3000/wiki/Main_Page
-> bun run convert:wiki        # regenerate src/content/ from content/*.wiki
 > bun run check:content       # validate the MDX
+> bun run build:glossary      # rebuild the Glossary after editing a concept article
 > bun run build               # prerender every page
 > ```
 >

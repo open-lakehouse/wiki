@@ -24,6 +24,7 @@ export interface ArticleData {
   toc: boolean;
   file: string;
   updated?: string | undefined;
+  history?: string | undefined;
   headings: Heading[];
   /** Pages this one links to that don't exist. */
   missing: string[];
@@ -40,6 +41,7 @@ export function ArticleLayout({ page, children }: { page: ArticleData; children:
         title: page.ns === "main" ? page.title : displayTitle(page.key),
         file: page.file,
         updated: page.updated,
+        history: page.history,
         categories: page.categories,
         headings: page.toc ? page.headings : [],
       }}

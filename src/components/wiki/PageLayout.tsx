@@ -16,7 +16,6 @@ import {
   discussionUrl,
   editUrl,
   historyUrl,
-  sourceFile,
   sourceUrl,
 } from "../../lib/site";
 import { HOME_KEY, parseTitle, wikiHref, type Namespace } from "../../lib/titles";
@@ -35,6 +34,8 @@ export interface PageChrome {
   file?: string | undefined;
   /** When the page last changed (ISO), for the footer. */
   updated?: string | undefined;
+  /** The file whose GitHub history is the page's, if not `file` (see git-dates.ts). */
+  history?: string | undefined;
   categories?: string[] | undefined;
   /** The page's headings, for the contents. */
   headings?: Heading[] | undefined;
@@ -62,9 +63,8 @@ function views(page: PageChrome): View[] {
   const create = page.missing ? createUrl(page.key) : undefined;
   const list: View[] = [{ label: "Read" }];
   if (page.file) {
-    const source = sourceFile(page.file);
-    list.push({ label: "Edit on GitHub", href: editUrl(source), title: "Edit this page's source file on GitHub" });
-    list.push({ label: "View history", href: historyUrl(source), title: "Past changes to this page, on GitHub" });
+    list.push({ label: "Edit on GitHub", href: editUrl(page.file), title: "Edit this page's MDX file on GitHub" });
+    list.push({ label: "View history", href: historyUrl(page.history ?? page.file), title: "Past changes to this page, on GitHub" });
   } else if (create) {
     list.push({ label: "Create on GitHub", href: create, title: "Create this page on GitHub" });
   }
@@ -156,7 +156,7 @@ function PageTools({ page, pageViews }: { page: PageChrome; pageViews: View[] })
               </li>
               {page.file && (
                 <li>
-                  <a href={sourceUrl(sourceFile(page.file))}>View source</a>
+                  <a href={sourceUrl(page.file)}>View source</a>
                 </li>
               )}
             </MenuSection>

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { defineCollection, defineConfig } from "@content-collections/core";
 import { z } from "zod";
 
-import { lastModified } from "./src/lib/git-dates.ts";
+import { historyFile, lastModified } from "./src/lib/git-dates.ts";
 import { INFOBOX_FIELDS, type Infobox, type InfoboxType } from "./src/lib/infobox.ts";
 import { renderInline } from "./src/lib/inline-markdown.ts";
 import { outgoingLinks, wordCount } from "./src/lib/links.ts";
@@ -88,6 +88,8 @@ function pages<Name extends string>(name: Name, directory: string, ns: Exclude<N
         /** Path from the repository root, for "Edit this page". */
         file: `src/content/${dir}/${fileName}.mdx`,
         updated: lastModified(root, dir, fileName),
+        /** The file whose GitHub history is the page's (git-dates.ts). */
+        history: historyFile(root, dir, fileName),
       };
     },
   });

@@ -8,9 +8,19 @@ import { CONTRIBUTE_URL, SITE_NAME } from "../../lib/site";
 import { HOME_KEY } from "../../lib/titles";
 import { PageLayout } from "./PageLayout";
 
-export function WikiHome({ file, updated, children }: { file: string; updated?: string | undefined; children: ReactNode }) {
+export function WikiHome({
+  file,
+  updated,
+  history,
+  children,
+}: {
+  file: string;
+  updated?: string | undefined;
+  history?: string | undefined;
+  children: ReactNode;
+}) {
   return (
-    <PageLayout page={{ key: HOME_KEY, ns: "main", title: "Main Page", file, updated, hideTitle: true }}>
+    <PageLayout page={{ key: HOME_KEY, ns: "main", title: "Main Page", file, updated, history, hideTitle: true }}>
       <div className="mw-parser-output">
         <div className="olw-hero">
           <h1 className="olw-hero-title">{SITE_NAME}</h1>
