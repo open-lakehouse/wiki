@@ -1,0 +1,73 @@
+---
+title: Lakehouse vs data warehouse
+description: A lakehouse keeps tables as open files on object storage that many engines can read, while a data warehouse traditionally keeps tables in its own managed storage and format behind one SQL engine. Cloud warehouses that support open table formats have narrowed the gap.
+categories: [Concepts]
+verified:
+  date: "2026-12-08"
+  against: the CIDR 2021 lakehouse paper, the Apache Iceberg table spec (format/spec.md on main), the Delta Lake PROTOCOL.md on master, the Iceberg REST catalog spec, and the Amazon Redshift, BigQuery, Microsoft Fabric and Snowflake documentation on open table formats
+infobox:
+  type: concept
+  field: Data management, analytics
+  key_parts: Storage ownership, table format, catalog, engines, transactions
+  related: "[Data lake](/wiki/Data_lake), [Data warehouse](/wiki/Data_warehouse), [Open lakehouse](/wiki/Open_lakehouse), [Open table format](/wiki/Open_table_format), [Data catalog](/wiki/Data_catalog)"
+navbox: true
+---
+
+A **lakehouse** and a **data warehouse** both give SQL tables with transactions for analytics; they differ in who owns the storage and which engines can read it. A lakehouse keeps tables as open files on low-cost object storage, managed by an [open table format](/wiki/Open_table_format) and a [data catalog](/wiki/Data_catalog), so that many engines can read and write the same copy.<Ref name="cidr" url="https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf" title="Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics" author="Michael Armbrust, Ali Ghodsi, Reynold Xin, Matei Zaharia" publisher="CIDR 2021" date="2021-01" accessDate="2026-12-08" /> A traditional [data warehouse](/wiki/Data_warehouse) keeps tables in its own managed storage and internal format, behind its own SQL engine.<Ref name="cidr" /> Many cloud warehouses now also manage Apache Iceberg or Delta Lake tables, so the difference is increasingly a property of each table rather than of the whole system.
+
+## What is the difference between a lakehouse and a data warehouse?
+
+The CIDR 2021 paper that introduced the term in academic form defines a lakehouse as a data management system on low-cost, directly accessible storage that also provides analytical database features: ACID transactions, data versioning, auditing, indexing, caching and query optimization.<Ref name="cidr" /> The phrase "directly accessible" is the key difference. In a lakehouse, any engine that implements the table format can read the files without going through another system's query engine.
+
+A data warehouse, in the paper's history, is a centralized store loaded from operational databases with schema-on-write, built for decision support and business intelligence (BI).<Ref name="cidr" /> The warehouse controls the storage layout, so it can optimize for its own engine, but other tools reach the data only through that engine or by exporting it.<Ref name="cidr" />
+
+The [open lakehouse](/wiki/Open_lakehouse) page describes the layers of a lakehouse in detail. This page compares the two designs.
+
+## Comparison table
+
+| | Data warehouse (traditional) | Lakehouse |
+|---|---|---|
+| **Storage** | Managed by the warehouse; first-generation systems coupled compute and storage in an on-premises appliance<Ref name="cidr" /> | Object storage or HDFS owned by the user; storage and compute are separate<Ref name="cidr" /> |
+| **Table format** | Internal to the system<Ref name="cidr" /> | Open: [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) or [Apache Hudi](/wiki/Apache_Hudi) over [Apache Parquet](/wiki/Apache_Parquet) or ORC files<Ref name="cidr" /> |
+| **Transactions** | ACID, managed by the warehouse engine | ACID through the table format: Iceberg commits by an atomic swap of the table metadata file and gives serializable isolation;<Ref name="icespec" url="https://github.com/apache/iceberg/blob/main/format/spec.md" title="Iceberg Table Spec (format/spec.md)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Delta Lake uses a transaction log so that readers see one consistent snapshot<Ref name="delta" url="https://github.com/delta-io/delta/blob/master/PROTOCOL.md" title="Delta Transaction Protocol (PROTOCOL.md)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> |
+| **Catalog** | Built into the warehouse | A separate service such as an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Unity Catalog](/wiki/Unity_Catalog), [Apache Polaris](/wiki/Apache_Polaris) or the [Hive Metastore](/wiki/Hive_Metastore) |
+| **Engines** | The warehouse's SQL engine | Any engine that implements the format, for example [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB) or a cloud warehouse |
+| **Kinds of data** | Mainly structured; first-generation warehouses could not store video, audio or text documents<Ref name="cidr" /> | Structured, semi-structured and unstructured files in the same storage<Ref name="cidr" /> |
+| **Machine learning access** | Through ODBC or JDBC, or by exporting files; the paper calls ODBC/JDBC reads of large datasets inefficient<Ref name="cidr" /> | Direct reads of the files by Python and ML libraries, or through DataFrame APIs<Ref name="cidr" /> |
+| **Copies of the data** | Often a second copy, loaded from a data lake in a two-tier design<Ref name="cidr" /> | One copy shared by all engines |
+| **Main risk** | Lock-in to the vendor's format, which the paper says raises the cost of moving data or workloads<Ref name="cidr" /> | More separate parts (storage, table format, catalog, engines) to run and keep compatible |
+
+## Why did lakehouses appear?
+
+The CIDR paper argues against the **two-tier architecture**, in which raw data lands in a [data lake](/wiki/Data_lake) and a subset is copied into a warehouse. It lists four problems: reliability (keeping two systems consistent), data staleness (new data can take days to reach the warehouse), limited support for advanced analytics, and total cost of ownership (continuous ETL and paying twice for storage).<Ref name="cidr" /> The lakehouse is the authors' proposal for removing the second tier by adding warehouse features to the lake. The paper's authors were affiliated with Databricks, where Delta Lake was begun in 2016, and with UC Berkeley and Stanford University; the argument is theirs.<Ref name="cidr" />
+
+## Where do the two converge?
+
+Cloud warehouses have taken on lakehouse features, and lakehouses have taken on warehouse ones.
+
+- **Warehouses that manage open tables.** Amazon Redshift can create and write Iceberg tables in Amazon S3, registered in the AWS Glue Data Catalog.<Ref name="rs-write" url="https://docs.aws.amazon.com/redshift/latest/dg/iceberg-writes.html" title="Writing to Apache Iceberg tables (Amazon Redshift)" publisher="Amazon Web Services" accessDate="2026-12-08" /> BigQuery's managed Iceberg tables store data in a Cloud Storage bucket the user owns, and open source and third-party engines can work with the same copy.<Ref name="bq" url="https://docs.cloud.google.com/bigquery/docs/iceberg-tables" title="Apache Iceberg managed tables (BigQuery)" publisher="Google Cloud" accessDate="2026-12-08" /> Microsoft Fabric Data Warehouse stores all its data as Delta tables in OneLake and calls itself "a lake warehouse".<Ref name="fabric" url="https://learn.microsoft.com/en-us/fabric/data-warehouse/data-warehousing" title="What Is Fabric Data Warehouse?" publisher="Microsoft Learn" accessDate="2026-12-08" /> Snowflake's Iceberg tables can keep their files on an external volume in the user's cloud storage, with Snowflake or an external catalog as the catalog.<Ref name="sf" url="https://docs.snowflake.com/en/user-guide/tables-iceberg" title="Apache Iceberg tables" publisher="Snowflake" accessDate="2026-12-08" />
+- **Lakehouses with warehouse features.** Table formats add features that the paper lists for warehouses. The Iceberg spec, for example, defines table snapshots (which engines use for [time travel](</wiki/Time_travel_(SQL)>)), full schema and partition evolution, and row-level deletes without rewriting data files (see [copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)).<Ref name="icespec" />
+- **Shared catalog protocols.** The Iceberg REST catalog specification states that new languages and engines can support any catalog with one client implementation.<Ref name="icerest" url="https://iceberg.apache.org/rest-catalog-spec/" title="REST Catalog Spec" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Warehouses and lakehouse engines can then share tables through the same catalog; Snowflake, for example, lists remote Iceberg REST catalogs among its catalog integrations.<Ref name="sf" />
+
+Because of this, "lakehouse or warehouse" is often a choice made per table: a table in a warehouse's internal format is readable only through that warehouse, while an Iceberg or Delta table in the user's storage can be read by other engines, whichever system wrote it.
+
+## Which differences remain?
+
+Some differences hold even with open formats on both sides.
+
+- **Feature coverage on open tables.** Warehouses often support fewer features on open tables than on internal ones. For example, Snowflake documents more limited platform support for Iceberg tables with an external catalog,<Ref name="sf" /> BigQuery does not support renames, copies, clones or `TRUNCATE TABLE` on managed Iceberg tables,<Ref name="bq" /> and Redshift cannot `COPY` an Iceberg table into a local table.<Ref name="rs-query" url="https://docs.aws.amazon.com/redshift/latest/dg/querying-iceberg.html" title="Using Apache Iceberg tables with Amazon Redshift" publisher="Amazon Web Services" accessDate="2026-12-08" />
+- **Multi-table transactions.** The CIDR paper noted that the lake table formats of 2021 supported transactions on one table at a time, while a warehouse engine can commit across tables in one transaction.<Ref name="cidr" /> Fabric Data Warehouse, for example, documents full multi-table ACID transactions.<Ref name="fabric" />
+- **Operations.** A warehouse is one managed service. A self-run lakehouse leaves table maintenance, such as compacting the [small files](/wiki/Small_files_problem) that streaming writes produce, to the user or the catalog.
+
+## See also
+
+- [Data lake](/wiki/Data_lake)
+- [Data warehouse](/wiki/Data_warehouse)
+- [Open lakehouse](/wiki/Open_lakehouse)
+- [Open table format](/wiki/Open_table_format)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Medallion architecture](/wiki/Medallion_architecture)
+
+## References
+
+<References />
