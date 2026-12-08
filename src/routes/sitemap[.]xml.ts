@@ -1,12 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { allPages, categoryCounts } from "../lib/pages";
+import { allPages } from "../lib/pages";
 import { SITE_URL } from "../lib/site";
-import { wikiHref } from "../lib/titles";
+import { parseTitle, wikiHref } from "../lib/titles";
 
 // The sitemap (sitemaps.org protocol), prerendered to /sitemap.xml: every
 // published page at its canonical URL, with the date it last changed. A
-// category is published if it has a page or pages in it.
+// category is published if it has a page, or pages or subcategories in it
+// (src/lib/resolve-page.ts).
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" };
 const escapeXml = (text: string) => text.replace(/[&<>"']/g, (char) => ESCAPES[char]!);
 
@@ -16,11 +17,10 @@ export const Route = createFileRoute("/sitemap.xml")({
       GET: () => {
         const pages = allPages.filter((page) => !page.redirect);
         const keys = new Set(pages.map((page) => page.key));
+        const listed = new Set(pages.flatMap((page) => page.categories.map((name) => parseTitle(`Category:${name}`).key)));
         const entries = [
           ...pages.map((page) => ({ key: page.key, updated: page.updated })),
-          ...categoryCounts()
-            .filter((category) => !keys.has(category.key))
-            .map((category) => ({ key: category.key, updated: undefined })),
+          ...[...listed].filter((key) => !keys.has(key)).map((key) => ({ key, updated: undefined })),
         ]
           .map(({ key, updated }) => ({ loc: `${SITE_URL}${wikiHref(key)}`, updated }))
           .sort((a, b) => (a.loc < b.loc ? -1 : a.loc > b.loc ? 1 : 0));
