@@ -1,0 +1,104 @@
+---
+title: AI gateway
+description: An AI gateway is a proxy that sits between applications and the providers or servers that run AI models, and gives them one API while it applies routing, credentials, rate limits, budgets, guardrails and usage tracking.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the MLflow AI Gateway docs at the v3.18.0 tag (quickstart, query endpoints, traffic routing and fallbacks, budget alerts and limits, guardrails, usage tracking); the LiteLLM AI Gateway and virtual keys docs and repository LICENSE; the Agent Router (formerly Envoy AI Gateway) README, capabilities docs and v1.3.0 release on GitHub
+infobox:
+  type: concept
+  also_known_as: LLM gateway, LLM proxy, model gateway
+  field: Machine learning operations, API management
+  key_parts: Unified API, provider routing and fallback, credential storage, rate limits and quotas, budgets, guardrails, usage logging
+  implementations: "MLflow AI Gateway, LiteLLM, Agent Router (formerly Envoy AI Gateway)"
+  related: "[Model serving](/wiki/Model_serving), [MLflow](/wiki/MLflow), [Agent observability](/wiki/Agent_observability), [Model Context Protocol](/wiki/Model_Context_Protocol)"
+navbox: true
+---
+
+An **AI gateway** is a proxy that sits between applications and the providers or servers that run AI models, and gives them one API while it applies routing, credentials, rate limits, budgets, guardrails and usage tracking. Applications send every request to the gateway instead of to each model provider, so provider keys, spending limits and content policies live in one place rather than in each application. In an [agentic lakehouse](/wiki/Agentic_lakehouse), the gateway is where an organization controls which models agents and pipelines may call, how much they may spend, and where the record of each call is kept.
+
+## What an AI gateway does
+
+The features below appear across open source implementations; not every gateway offers all of them.
+
+- **One API for many providers.** The gateway exposes a single API, usually shaped like OpenAI's chat completions API, and translates each request to the format of the provider behind it. Application code does not change when the provider does.<Ref name="litellm" url="https://docs.litellm.ai/docs/simple_proxy" title="LiteLLM AI Gateway (Proxy Server)" publisher="LiteLLM" accessDate="2026-12-08" /><Ref name="mlflow-query" url="https://github.com/mlflow/mlflow/blob/v3.18.0/docs/docs/genai/governance/ai-gateway/endpoints/query-endpoints.mdx" title="Query Endpoints (MLflow docs at v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+- **Routing, traffic splitting and fallback.** A logical endpoint can send weighted shares of traffic to different models, for A/B tests or gradual migration, and try fallback models in order when the primary one fails or hits a rate limit.<Ref name="mlflow-routing" url="https://github.com/mlflow/mlflow/blob/v3.18.0/docs/docs/genai/governance/ai-gateway/traffic-routing-fallbacks.mdx" title="Traffic Routing & Fallbacks (MLflow docs at v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+- **Credentials.** Provider API keys are stored in the gateway; applications authenticate to the gateway with their own credentials.<Ref name="mlflow-qs" url="https://github.com/mlflow/mlflow/blob/v3.18.0/docs/docs/genai/governance/ai-gateway/quickstart.mdx" title="AI Gateway Quickstart (MLflow docs at v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+- **Rate limits and quotas.** Limits on requests per minute or tokens per minute, per key, user or team. Because model cost scales with tokens rather than requests, some gateways rate limit by token count.<Ref name="litellm-keys" url="https://docs.litellm.ai/docs/proxy/users" title="Budgets, Rate Limits" publisher="LiteLLM" accessDate="2026-12-08" /><Ref name="ar-cap" url="https://github.com/theagentrouter/agent-router/blob/main/site/docs/capabilities/index.md" title="Agent Router Capabilities" publisher="GitHub" accessDate="2026-12-08" />
+- **Budgets.** Spending thresholds over a time window that trigger an alert or reject further requests.<Ref name="mlflow-budget" url="https://github.com/mlflow/mlflow/blob/v3.18.0/docs/docs/genai/governance/ai-gateway/budget-alerts-limits.mdx" title="Budget Alerts & Limits (MLflow docs at v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+- **Guardrails.** Checks on requests and responses that block or redact content, for example personal data.<Ref name="mlflow-guard" url="https://github.com/mlflow/mlflow/blob/v3.18.0/docs/docs/genai/governance/ai-gateway/guardrails.mdx" title="Guardrails (MLflow docs at v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+- **Usage logging.** A record of each call with its latency, token counts and cost, which can feed [agent observability](/wiki/Agent_observability).<Ref name="mlflow-usage" url="https://github.com/mlflow/mlflow/blob/v3.18.0/docs/docs/genai/governance/ai-gateway/usage-tracking.mdx" title="Usage Tracking (MLflow docs at v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+Some gateways also route [Model Context Protocol](/wiki/Model_Context_Protocol) traffic between agents and tool servers, applying the same authentication and logging to tool calls as to model calls.<Ref name="litellm" /><Ref name="ar-cap" />
+
+## What it is not
+
+An AI gateway does not run models. A [model server](/wiki/Model_serving) such as [vLLM](/wiki/VLLM) or [Ollama](/wiki/Ollama) loads weights and generates tokens; the gateway forwards requests to it, or to a hosted provider, and enforces policy on the way. A deployment often has both: a gateway in front, and one or more model servers behind it.
+
+An AI gateway also differs from a general API gateway in what it understands. A general API gateway typically limits and logs by request; an AI gateway parses the model request and response, so it can count tokens, compute cost from a price table, retry on a different provider and inspect prompts.<Ref name="mlflow-usage" /><Ref name="ar-cap" />
+
+## Open source implementations
+
+| Gateway | Runs as | Policy features named in its docs | License |
+|---|---|---|---|
+| MLflow AI Gateway | Part of the MLflow tracking server (`mlflow server`), configured in the MLflow UI<Ref name="mlflow-qs" /> | Traffic splitting, fallbacks, budgets, guardrails, usage tracking as traces<Ref name="mlflow-routing" /><Ref name="mlflow-budget" /><Ref name="mlflow-guard" /><Ref name="mlflow-usage" /> | Apache 2.0 |
+| LiteLLM Proxy | A self-hosted server, also usable as a Python SDK<Ref name="litellm" /> | Virtual keys; request, token and parallel-request limits per key, user and team; budgets; load balancing and fallbacks; guardrails; logging<Ref name="litellm" /><Ref name="litellm-keys" /> | MIT, except an `enterprise/` directory under a separate license<Ref name="litellm-lic" url="https://github.com/BerriAI/litellm/blob/main/LICENSE" title="LICENSE" publisher="GitHub" accessDate="2026-12-08" /> |
+| Agent Router (formerly Envoy AI Gateway) | Kubernetes, on Envoy Gateway, or standalone with `aigw run`<Ref name="ar-readme" url="https://github.com/theagentrouter/agent-router" title="theagentrouter/agent-router" publisher="GitHub" accessDate="2026-12-08" /> | Provider fallback, token-based quotas, usage-based rate limiting, upstream authentication, MCP gateway<Ref name="ar-cap" /> | Apache 2.0 |
+
+Licenses for MLflow and Agent Router are the SPDX identifiers GitHub reports for their repositories.<Ref>GitHub repository metadata for mlflow/mlflow and envoyproxy/ai-gateway (redirecting to theagentrouter/agent-router), checked 2026-12-08.</Ref>
+
+### MLflow AI Gateway
+
+In [MLflow](/wiki/MLflow) 3, the AI Gateway is built into the MLflow tracking server and needs a SQL-based backend store. Provider keys are stored encrypted as "LLM connections", and endpoints are created in the UI.<Ref name="mlflow-qs" /> Each endpoint can be called through an MLflow invocations API, an OpenAI-compatible chat completions API at `/gateway/mlflow/v1/chat/completions` that takes the endpoint name as the model, or passthrough routes in OpenAI, Anthropic and Gemini formats.<Ref name="mlflow-query" /> When a reject budget is exceeded, the gateway answers later requests with HTTP 429.<Ref name="mlflow-budget" /> Usage tracking logs each request as an MLflow trace, so gateway traffic can be analyzed with [MLflow tracing](/wiki/MLflow_tracing).<Ref name="mlflow-usage" />
+
+The OpenAI Python client can call a gateway endpoint by its name, as in the MLflow docs.<Ref name="mlflow-query" />
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://localhost:5000/gateway/mlflow/v1",
+    api_key="",  # provider keys are configured in the gateway
+)
+reply = client.chat.completions.create(
+    model="my-chat-endpoint",  # the gateway endpoint name
+    messages=[{"role": "user", "content": "Hello"}],
+)
+```
+
+### LiteLLM
+
+LiteLLM's gateway gives applications one OpenAI-compatible endpoint for many LLM providers, MCP tools and agent-to-agent (A2A) agents. Virtual keys carry their own allowed models, budgets and rate limits.<Ref name="litellm" /> Limits such as `tpm_limit`, `rpm_limit` and `max_parallel_requests` can be set per key, user or team, and budgets are enforced only when the proxy has a Postgres database.<Ref name="litellm-keys" /> The LiteLLM docs list some features, such as single sign-on and audit logs, under an Enterprise tier.<Ref name="litellm" />
+
+### Agent Router (formerly Envoy AI Gateway)
+
+The project started as Envoy AI Gateway, inspired by a proposal to use Envoy Gateway as a cloud native LLM gateway. It has been renamed Agent Router and is a project of the Agentic AI Foundation; its custom resources, API group, `aigw` command and container images keep their old names.<Ref name="ar-readme" /> Its documentation describes a two-tier pattern: a first gateway handles authentication, top-level routing and global rate limits, and a second gateway in front of a self-hosted model cluster handles fine-grained access and picks inference endpoints.<Ref name="ar-readme" /> Release v1.3.0 was published on GitHub on 18 November 2026.<Ref name="ar-rel" url="https://github.com/theagentrouter/agent-router/releases" title="Releases" publisher="GitHub" accessDate="2026-12-08" />
+
+## Use in an open lakehouse
+
+In an [open lakehouse](/wiki/Open_lakehouse), the gateway is a policy point for model access in the same way that a [data catalog](/wiki/Data_catalog) is a policy point for data access.
+
+- **Pipelines.** Batch jobs and [LLM functions in SQL](/wiki/LLM_functions_in_SQL) can call models through the gateway, so a runaway job hits a budget or rate limit instead of an unbounded bill.<Ref name="mlflow-budget" />
+- **Agents.** Agents get a gateway credential rather than provider keys, and their model and tool calls are logged in one place.<Ref name="litellm" />
+- **Audit.** Gateway logs can be written to lakehouse tables and joined with data lineage, which ties a model call to the data the agent read or wrote. See [agent observability](/wiki/Agent_observability).
+
+## Limitations
+
+A gateway adds a network hop and a component that must stay available, since every model call depends on it.
+
+Translating between provider APIs is lossy at the edges. Provider-specific parameters may need passthrough routes or vendor-specific fields, and token and cost figures depend on what each provider reports; MLflow notes that its token and cost charts may be empty for some providers or models.<Ref name="mlflow-usage" /><Ref name="mlflow-query" /><Ref name="ar-cap" />
+
+Guardrails that use an LLM judge are themselves model calls, with their own latency, cost and error rate.<Ref name="mlflow-guard" />
+
+## See also
+
+- [Model serving](/wiki/Model_serving)
+- [MLflow](/wiki/MLflow)
+- [MLflow tracing](/wiki/MLflow_tracing)
+- [Agent observability](/wiki/Agent_observability)
+- [Model Context Protocol](/wiki/Model_Context_Protocol)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+
+## References
+
+<References />
