@@ -1,0 +1,111 @@
+---
+title: Document parsing
+description: Document parsing is the extraction of text, structure and tables from documents such as PDFs, office files and scanned images, using text-layer extraction, optical character recognition (OCR) and layout analysis, so that the content can be stored, searched and passed to language models.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the Docling README, supported formats page, OCR model modules and chunking examples at tag v2.157.0 and the Docling Technical Report (arXiv 2408.09869); the Unstructured open source partitioning and chunking docs; the Apache Tika home page and news and the apache/tika repository license; the Tesseract README and the 5.5.5 release
+infobox:
+  type: concept
+  also_known_as: Document conversion, document understanding, PDF extraction
+  field: Information extraction, data engineering
+  key_parts: Text-layer extraction, OCR, layout analysis, reading order, table structure recognition, export
+  implementations: Docling, Unstructured, Apache Tika, Tesseract
+  related: "[Unstructured data processing](/wiki/Unstructured_data_processing), [Chunking (RAG)](</wiki/Chunking_(RAG)>), [Retrieval-augmented generation](/wiki/Retrieval-augmented_generation)"
+navbox: true
+---
+
+**Document parsing** is the extraction of text, structure and tables from documents such as PDFs, office files and scanned images, using text-layer extraction, optical character recognition (OCR) and layout analysis, so that the content can be stored, searched and passed to language models. It is the first step of [unstructured data processing](/wiki/Unstructured_data_processing) on a lakehouse, and its output is usually split into chunks for [retrieval-augmented generation](/wiki/Retrieval-augmented_generation) (RAG); see [Chunking (RAG)](</wiki/Chunking_(RAG)>).
+
+## What document parsing is not
+
+In data engineering, "parsing" also names other steps that this page does not cover.
+
+| Term | What it parses | Output |
+|---|---|---|
+| Document parsing (this page) | PDFs, office files, scans, images, email | Text, layout elements, tables, metadata |
+| Format parsing in a data source | CSV, JSON, XML, Parquet | Rows and typed columns |
+| SQL parsing | A query string | An abstract syntax tree, then a [logical plan](/wiki/Logical_plan_and_physical_plan) |
+
+A JSON or CSV reader knows the grammar of its input exactly. A document parser does not: the same visual page can be encoded in very different ways, and a scan carries no text at all, so document parsing relies on heuristics and machine learning models and its output can contain errors.
+
+## How it works
+
+### Text-layer extraction
+
+Born-digital PDFs and office files contain the text as characters, so a parser can read it directly. In a PDF, however, characters are placed by coordinates, not in paragraphs, so reading order, columns and tables must still be reconstructed. The open source `unstructured` library's `fast` strategy, for example, extracts the embedded text of a PDF with pdfminer and falls back to OCR when no text can be extracted.<Ref name="unst-part" url="https://docs.unstructured.io/open-source/core-functionality/partitioning" title="Partitioning" publisher="Unstructured" accessDate="2026-12-08" />
+
+### Optical character recognition
+
+Scanned pages and photos contain only pixels, so text must be recognized with OCR. Tesseract is a widely used open source OCR engine. It was developed at Hewlett-Packard, open sourced by HP in 2005 and developed by Google from 2006 until August 2017. Tesseract 4 added an OCR engine based on a long short-term memory (LSTM) neural network, and the legacy engine remains available with `--oem 0`. Tesseract recognizes more than 100 languages and writes plain text, hOCR (HTML), PDF, TSV, ALTO and PAGE output. It is licensed under the Apache License 2.0.<Ref name="tess" url="https://github.com/tesseract-ocr/tesseract" title="tesseract-ocr/tesseract" publisher="GitHub" accessDate="2026-12-08" /> The latest release at the time of writing is 5.5.5, published on 26 November 2026.<Ref name="tess-rel" url="https://github.com/tesseract-ocr/tesseract/releases/tag/5.5.5" title="Release 5.5.5" publisher="GitHub" accessDate="2026-12-08" />
+
+Document parsers usually call an OCR engine rather than implement one. Docling v2.157.0, for example, includes OCR model modules for EasyOCR, Tesseract (as a library and as a command-line tool), RapidOCR and ocrmac, among others.<Ref name="docling-ocr" url="https://github.com/docling-project/docling/tree/v2.157.0/docling/models/stages/ocr" title="docling/models/stages/ocr (v2.157.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+### Layout analysis and reading order
+
+A layout model detects regions on a page image, such as titles, paragraphs, lists, tables, figures, captions, headers and footers, and the parser orders them into a reading order. Without this step, a two-column page can come out with lines from both columns interleaved, and page headers can land in the middle of a paragraph. The Docling Technical Report describes a layout analysis model trained on the DocLayNet dataset.<Ref name="docling-paper" url="https://arxiv.org/abs/2408.09869" title="Docling Technical Report" publisher="arXiv" date="2024-08-19" accessDate="2026-12-08" /> In `unstructured`, the `hi_res` strategy runs a layout model (`detectron2_onnx`) to find element types.<Ref name="unst-part" />
+
+### Table structure recognition
+
+Tables are the hardest element to recover, because the parser must find rows, columns and spanning cells, not just text. Docling uses the TableFormer model for table structure.<Ref name="docling-paper" /> In `unstructured`, `hi_res` is the only strategy that extracts tables from PDFs, and table elements carry an HTML version of the table in `metadata.text_as_html`.<Ref name="unst-part" /> Keeping a table as HTML, Markdown or a nested structure, rather than flattened text, lets a later step load it into a real table.
+
+### Vision language models
+
+A newer approach sends page images to a vision language model (VLM) that writes the structured output directly. Docling supports several VLMs, with GraniteDocling given as an example, selected on the command line with `--vlm-model granite_docling`.<Ref name="docling" url="https://github.com/docling-project/docling/blob/v2.157.0/README.md" title="Docling README (v2.157.0)" publisher="GitHub" accessDate="2026-12-08" /> VLM-based parsing trades higher compute cost per page for handling layouts that rule-based and region-detection pipelines get wrong.
+
+## Output
+
+A parser's output is a list or tree of typed elements with metadata (page number, position, parent heading), which can be exported in several forms.
+
+- **Markdown or HTML**, which keeps headings, lists and tables in a form that language models read well.
+- **JSON**, which keeps every element with its type and metadata. Docling exports lossless JSON, Markdown, HTML, DocTags and other formats.<Ref name="docling" />
+- **Elements as rows.** In a lakehouse, each element or chunk becomes a row, with columns for the source file, page, element type and text.
+
+## Open source tools
+
+| Tool | License | Origin | Scope |
+|---|---|---|---|
+| Docling | MIT (code; models have their own licenses) | Started by the AI for knowledge team at IBM Research Zurich; hosted by the LF AI & Data Foundation | PDF, Office (DOCX, XLSX, PPTX), OpenDocument, HTML, Markdown, LaTeX, images, email, audio and more; layout, reading order, tables, OCR, VLMs, chunkers<Ref name="docling" /><Ref name="docling-formats" url="https://github.com/docling-project/docling/blob/v2.157.0/docs/usage/supported_formats.md" title="Supported formats (Docling v2.157.0)" publisher="GitHub" accessDate="2026-12-08" /> |
+| Unstructured | Apache License 2.0 | Unstructured-IO | `partition` detects file type and returns typed elements; `fast`, `hi_res` and `ocr_only` strategies for PDFs; chunkers<Ref name="unst-repo" url="https://github.com/Unstructured-IO/unstructured" title="Unstructured-IO/unstructured" publisher="GitHub" accessDate="2026-12-08" /><Ref name="unst-part" /> |
+| Apache Tika | Apache License 2.0 | Apache Software Foundation, formerly a Lucene subproject | Detects and extracts metadata and text from over a thousand file types through one interface; Tesseract OCR integration<Ref name="tika" url="https://tika.apache.org/" title="Apache Tika" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="tika-lic" url="https://github.com/apache/tika/blob/main/LICENSE.txt" title="apache/tika LICENSE" publisher="GitHub" accessDate="2026-12-08" /> |
+| Tesseract | Apache License 2.0 | Hewlett-Packard, then Google, now community maintained | OCR engine only: images to text, hOCR, PDF, TSV, ALTO and PAGE<Ref name="tess" /> |
+
+Apache Tika's current release is 4.2.0, published on 28 October 2026; the 3.x line continues with support releases such as 3.4.0 on 23 November 2026. Tika added a Tesseract OCR parser in version 1.7, and in-process Tesseract OCR in 4.0.0.<Ref name="tika" />
+
+## Example
+
+The following code converts a PDF with Docling, exports it as Markdown and splits it into chunks with Docling's `HybridChunker`. It follows the Docling README and the hybrid chunking example at tag v2.157.0.<Ref name="docling" /><Ref name="docling-hybrid" url="https://github.com/docling-project/docling/blob/v2.157.0/docs/examples/hybrid_chunking.ipynb" title="Hybrid chunking example (Docling v2.157.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+```python
+from docling.chunking import HybridChunker
+from docling.document_converter import DocumentConverter
+
+converter = DocumentConverter()
+doc = converter.convert("report.pdf").document
+
+markdown = doc.export_to_markdown()
+
+chunker = HybridChunker()
+for chunk in chunker.chunk(dl_doc=doc):
+    text = chunker.contextualize(chunk=chunk)  # chunk text with its headings
+    print(text[:80])
+```
+
+`contextualize` returns the chunk's text enriched with metadata such as its headings, which is the string usually sent to an embedding model.<Ref name="docling-chunk" url="https://docling-project.github.io/docling/concepts/chunking/" title="Chunking" publisher="Docling" accessDate="2026-12-08" />
+
+## Limitations
+
+- **Errors are silent.** A misread digit or a table with shifted columns looks like valid text. Pipelines that extract figures from documents need checks against known values or human review.
+- **Multi-column scans.** The `unstructured` docs note that `hi_res` has trouble ordering elements in multi-column documents and recommend `ocr_only` for multi-column scans.<Ref name="unst-part" />
+- **Cost.** Layout, table and OCR models are far slower per page than reading a text layer, and VLM parsing is slower still, so parsers offer faster modes that skip some models.
+
+## See also
+
+- [Unstructured data processing](/wiki/Unstructured_data_processing)
+- [Chunking (RAG)](</wiki/Chunking_(RAG)>)
+- [Retrieval-augmented generation](/wiki/Retrieval-augmented_generation)
+- [LLM functions in SQL](/wiki/LLM_functions_in_SQL)
+
+## References
+
+<References />
