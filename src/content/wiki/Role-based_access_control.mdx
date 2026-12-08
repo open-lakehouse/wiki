@@ -1,0 +1,75 @@
+---
+title: Role-based access control
+description: Role-based access control (RBAC) is an access control model in which permissions are granted to roles and users get permissions only by being assigned to roles. In data catalogs and engines it is the grant model behind statements such as GRANT SELECT ON TABLE and GRANT role TO user.
+categories: [Concepts, Glossary terms, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: the NIST CSRC RBAC project page and FAQ (ANSI/INCITS 359-2004 and 359-2012), NIST SP 800-162, the Apache Polaris 1.9.1 access control page, the Unity Catalog OSS authentication and authorization docs at tag v0.7.0, the Databricks Unity Catalog privileges page, the Trino 484 GRANT role and Hive connector pages, and the PostgreSQL 19 documentation on database roles, role membership and GRANT
+infobox:
+  type: concept
+  also_known_as: RBAC, role-based security
+  field: Data security, access control
+  introduced: 1992 (Ferraiolo and Kuhn); standardized as ANSI/INCITS 359-2004
+  key_parts: Users, roles, permissions (operations on objects), user-role and permission-role assignment, role hierarchies, separation of duty, sessions
+  implementations: "[Apache Polaris](/wiki/Apache_Polaris) catalog and principal roles, [Unity Catalog](/wiki/Unity_Catalog) grants, [Trino](/wiki/Trino) roles, PostgreSQL roles"
+  related: "[Attribute-based access control](/wiki/Attribute-based_access_control), [Data catalog](/wiki/Data_catalog), [Column masking](/wiki/Column_masking), [Row-level security](/wiki/Row-level_security)"
+navbox: true
+---
+
+**Role-based access control** (**RBAC**) is an access control model in which permissions are granted to roles and users get permissions only by being assigned to roles.<Ref name="nist-faq" url="https://csrc.nist.gov/projects/role-based-access-control/faqs" title="Role Based Access Control: FAQs" publisher="National Institute of Standards and Technology" accessDate="2026-12-08" /> Roles follow the organization's jobs, so access is managed by assigning people to the right roles instead of setting permissions for each user.<Ref name="nist" url="https://csrc.nist.gov/projects/role-based-access-control" title="Role Based Access Control" publisher="National Institute of Standards and Technology" accessDate="2026-12-08" /> In a lakehouse, RBAC is the model behind catalog grants: privileges such as reading a table are granted on catalogs, schemas and tables to roles or groups, and the catalog checks them on every request.
+
+## Origin and standard
+
+David Ferraiolo and Rick Kuhn of NIST formalized RBAC in a 1992 paper; the NIST model was adopted as the American National Standard ANSI/INCITS 359-2004 on 11 February 2004 and revised as INCITS 359-2012.<Ref name="nist" /> The standard's reference model has four components:<Ref name="nist-faq" />
+
+| Component | What it adds |
+|---|---|
+| Core RBAC | Users, roles, permissions, user-role and permission-role assignment, and role activation within a user's session. Required in every RBAC system. |
+| Hierarchical RBAC | Role hierarchies, through which a role inherits the permissions of other roles. |
+| Static separation of duty | Constraints on which roles may be assigned to the same user. |
+| Dynamic separation of duty | Constraints on which roles a user may activate together in one session. |
+
+NIST's FAQ notes how a role differs from a group: a group is a collection of users, and permissions can often be attached to users directly, while in RBAC a role is a collection of permissions and all access goes through roles.<Ref name="nist-faq" /> Many data platforms in practice grant privileges to groups as well as roles.
+
+## Catalog roles and grants
+
+A data catalog applies RBAC to its securable objects, which form a hierarchy such as catalog, namespace or schema, and table. The main differences between implementations are what a privilege can be granted to, and whether a grant on a parent covers its children.
+
+| System | Grantees | Role structure | Inheritance |
+|---|---|---|---|
+| [Apache Polaris](/wiki/Apache_Polaris) 1.9.1 | Principals, through principal roles | Privileges are granted to **catalog roles**, catalog roles to **principal roles**, and principal roles to principals. Both relationships are many-to-many. A catalog role belongs to one catalog.<Ref name="polaris" url="https://polaris.apache.org/releases/1.9.1/managing-security/access-control/" title="Role-Based Access Control (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Privileges are grouped by securable object (catalog, namespace, table, view, policy, semantic model); some, such as `CATALOG_MANAGE_CONTENT`, include a set of others.<Ref name="polaris" /> |
+| [Unity Catalog](/wiki/Unity_Catalog) OSS 0.7.0 | Users, identified by email | In the documented examples, privileges such as `USE CATALOG`, `USE SCHEMA`, `SELECT` and `CREATE CATALOG` are granted directly to a user with `uc permission create`.<Ref name="uc-oss" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/server/auth.md" title="Unity Catalog Authentication and Authorization (docs/server/auth.md, v0.7.0)" publisher="Unity Catalog project (LF AI & Data)" accessDate="2026-12-08" /> | Reading a table needs `USE CATALOG` on its catalog, `USE SCHEMA` on its schema and `SELECT` on the table.<Ref name="uc-oss" /> |
+| Databricks Unity Catalog | Users, service principals and groups | Groups take the place of roles.<Ref name="uc-dbx" url="https://docs.databricks.com/aws/en/data-governance/unity-catalog/manage-privileges/privileges" title="Unity Catalog privileges reference" publisher="Databricks" accessDate="2026-12-08" /> | A privilege granted on a catalog or schema applies to current and future objects inside it.<Ref name="uc-dbx" /> |
+| [Trino](/wiki/Trino) 484 | Users and roles | `CREATE ROLE` and `GRANT role TO USER ...`; roles are system roles, or catalog roles with `IN catalog`. Some connectors do not support role management.<Ref name="trino-grant" url="https://trino.io/docs/484/sql/grant-roles.html" title="GRANT role (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> | With `hive.security=sql-standard`, the Hive connector enforces the privileges stored in the [Hive Metastore](/wiki/Hive_Metastore), as Hive does.<Ref name="trino-hive" url="https://trino.io/docs/484/connector/hive.html" title="Hive connector (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> |
+| PostgreSQL 19 | Roles (a role can be a user, a group or both) | Membership in a role can be granted to another role.<Ref name="pg-roles" url="https://www.postgresql.org/docs/19/user-manag.html" title="Chapter 21. Database Roles (PostgreSQL 19)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" /> | A member granted `WITH INHERIT TRUE` uses the role's privileges automatically; one granted with the `SET` option can `SET ROLE` to it.<Ref name="pg-member" url="https://www.postgresql.org/docs/19/role-membership.html" title="21.3. Role Membership (PostgreSQL 19)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" /> |
+
+In Polaris, the table privileges `TABLE_READ_DATA` and `TABLE_WRITE_DATA` work by giving the caller short-lived storage credentials for the table's files, and `TABLE_FULL_METADATA` covers every table privilege except those two.<Ref name="polaris" /> A grant in a catalog of this kind therefore controls both the metadata and the files, but at table granularity.
+
+### Example
+
+Polaris grants follow the three-level chain. In the Polaris documentation's example, a data engineer's principal holds the principal role `Data_engineer`, which has been granted a "Catalog contributor" catalog role on a bronze catalog and "Data administrator" catalog roles on silver and gold catalogs. A data scientist's principal holds `Data_scientist`, which has been granted only a "Catalog reader" role with read-only access to the gold catalog.<Ref name="polaris" />
+
+The same pattern in Trino SQL, granting a role to a user:<Ref name="trino-grant" />
+
+```sql
+CREATE ROLE analyst;
+GRANT analyst TO USER alice;
+```
+
+## Limits of RBAC
+
+NIST SP 800-162 notes that RBAC decides on a user's association with a role, which does not easily express decisions that depend on several factors, such as the user's location or recent training. Expressing such conditions with roles leads to many narrow, ad hoc roles, which it calls "role explosion".<Ref name="sp" url="https://nvlpubs.nist.gov/nistpubs/specialpublications/NIST.SP.800-162.pdf" title="NIST SP 800-162: Guide to Attribute Based Access Control (ABAC) Definition and Considerations" publisher="National Institute of Standards and Technology" date="2014-01" accessDate="2026-12-08" /> Data platforms address this with [attribute-based access control](/wiki/Attribute-based_access_control) for row filters and [column masks](/wiki/Column_masking), while keeping role or group grants for access to catalogs, schemas and tables.
+
+Grants also have edge cases. PostgreSQL documents that granting a privilege on a whole table and then revoking it on one column does not remove access to that column, because the table-level grant is unaffected.<Ref name="pg-grant" url="https://www.postgresql.org/docs/19/sql-grant.html" title="GRANT (PostgreSQL 19)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" />
+
+## See also
+
+- [Attribute-based access control](/wiki/Attribute-based_access_control)
+- [Data catalog](/wiki/Data_catalog)
+- [Apache Polaris](/wiki/Apache_Polaris)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Fine-grained access control](/wiki/Fine-grained_access_control)
+
+## References
+
+<References />
