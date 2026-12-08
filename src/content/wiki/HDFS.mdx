@@ -1,0 +1,91 @@
+---
+title: HDFS
+description: The Hadoop Distributed File System (HDFS) is the distributed file system of Apache Hadoop, built for large files and high-throughput batch reads on commodity servers. It was the storage layer of early Hadoop data lakes; lakehouses designed around object storage keep their tables there instead.
+categories: [Object storage]
+verified:
+  date: "2026-12-08"
+  against: the HDFS Architecture, HDFS Erasure Coding, DistCp and FileSystem specification docs at the rel/release-3.5.0 tag of apache/hadoop, the Hadoop releases page, HADOOP-1, HDFS-1052, HDFS-1623, HDFS-7285, HDFS-10467 and HDFS-12943, the Iceberg Spark procedures docs at apache-iceberg-1.9.0 and 1.12.0, and the Delta Lake protocol at v4.4.1
+infobox:
+  type: software
+  name: Hadoop Distributed File System (HDFS)
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation) (Apache Hadoop project)"
+  initial_release: 2006 (Hadoop 0.1.0, code imported from Apache Nutch)
+  latest_release: Hadoop 3.5.0
+  latest_release_date: "2026-04-02"
+  written_in: Java
+  type_of: Distributed file system
+  license: Apache License 2.0
+  website: "[hadoop.apache.org](https://hadoop.apache.org)"
+  repo: "[github.com/apache/hadoop](https://github.com/apache/hadoop)"
+  related: "[Object storage](/wiki/Object_storage), [Apache Ozone](/wiki/Apache_Ozone), [Storage and compute separation](/wiki/Storage_and_compute_separation), [Apache Hive](/wiki/Apache_Hive)"
+navbox: true
+---
+
+The **Hadoop Distributed File System** (**HDFS**) is the distributed file system of Apache Hadoop. It stores very large files across a cluster of commodity servers, replicates their blocks for fault tolerance, and favours high-throughput streaming reads over low latency.<Ref name="design" url="https://github.com/apache/hadoop/blob/rel/release-3.5.0/hadoop-hdfs-project/hadoop-hdfs/src/site/markdown/HdfsDesign.md" title="HDFS Architecture (Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> HDFS was the storage layer of Hadoop-based data lakes, and engines such as [Apache Spark](/wiki/Apache_Spark), [Apache Hive](/wiki/Apache_Hive) and [Trino](/wiki/Trino) still read it. Lakehouses designed around [object storage](/wiki/Object_storage) keep their tables there instead, and HDFS remains in on-premises Hadoop clusters and in migrations off them.
+
+## History
+
+HDFS was originally built as infrastructure for the Apache Nutch web search engine project.<Ref name="design" /> The first issue in the Hadoop JIRA, HADOOP-1, is the initial import of code from Nutch in February 2006, fixed in Hadoop 0.1.0.<Ref url="https://issues.apache.org/jira/browse/HADOOP-1" title="HADOOP-1: initial import of code from Nutch" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Later releases removed the single NameNode's limits on availability and scale:
+
+| Feature | Issue | First release |
+|---|---|---|
+| Federation (several independent NameNodes) | HDFS-1052<Ref url="https://issues.apache.org/jira/browse/HDFS-1052" title="HDFS-1052: HDFS scalability with multiple namenodes" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | 0.23.0 |
+| NameNode high availability | HDFS-1623<Ref url="https://issues.apache.org/jira/browse/HDFS-1623" title="HDFS-1623: High Availability Framework for HDFS NN" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | 2.0.0-alpha |
+| Erasure coding | HDFS-7285<Ref url="https://issues.apache.org/jira/browse/HDFS-7285" title="HDFS-7285: Erasure Coding Support inside HDFS" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | 3.0.0-alpha1 |
+| Router-based federation | HDFS-10467<Ref url="https://issues.apache.org/jira/browse/HDFS-10467" title="HDFS-10467: Router-based HDFS federation" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | 2.9.0 and 3.0.0 |
+| Consistent reads from standby (Observer) NameNodes | HDFS-12943<Ref url="https://issues.apache.org/jira/browse/HDFS-12943" title="HDFS-12943: Consistent Reads from Standby Node" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | 2.10.0, 3.1.4, 3.2.2 and 3.3.0 |
+
+HDFS ships as part of Apache Hadoop. The latest Hadoop release is 3.5.0, released on 2 April 2026.<Ref url="https://hadoop.apache.org/releases.html" title="Apache Hadoop releases" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Architecture
+
+An HDFS cluster has one active **NameNode**, which manages the file system namespace and maps each file's blocks to servers, and many **DataNodes**, usually one per server, which store the blocks and serve reads and writes. User data never flows through the NameNode.<Ref name="design" /> The NameNode keeps the whole namespace and block map in memory, and persists changes in an edit log and periodic checkpoints of the namespace image (FsImage).<Ref name="design" /> Because every file and block takes NameNode memory, very many small files strain HDFS; see [small files problem](/wiki/Small_files_problem).
+
+Files are split into blocks, typically of 128 MB. Each block is replicated, by default to three DataNodes: with a replication factor of three, the default placement puts one replica on the writer's node (or a random node in the writer's rack), and the other two on two different nodes in one other rack.<Ref name="design" />
+
+Since Hadoop 3, directories can use erasure coding instead of replication. Three-way replication costs 200% extra storage; a Reed-Solomon policy with 6 data and 3 parity blocks stores six blocks of data in nine blocks instead of eighteen.<Ref url="https://github.com/apache/hadoop/blob/rel/release-3.5.0/hadoop-hdfs-project/hadoop-hdfs/src/site/markdown/HDFSErasureCoding.md" title="HDFS Erasure Coding (Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Semantics
+
+HDFS relaxes some POSIX requirements to favour streaming throughput. Files follow a write-once-read-many model: once a file is closed it can only be appended to or truncated, never changed in the middle, and it has exactly one writer at a time.<Ref name="design" />
+
+Unlike an object store, HDFS has real directories, and the Hadoop FileSystem specification requires that renaming a file or a directory, deleting a file, and creating a file without overwrite are atomic; HDFS also deletes directories recursively in one atomic operation.<Ref name="fsspec" url="https://github.com/apache/hadoop/blob/rel/release-3.5.0/hadoop-common-project/hadoop-common/src/site/markdown/filesystem/introduction.md" title="The Hadoop FileSystem API Definition: Introduction (Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The specification notes that much Hadoop code assumes directory renames are atomic and fast; object store clients implement them file by file, so on object stores they are neither.<Ref name="fsspec" />
+
+## Current role
+
+HDFS remains the storage of on-premises Hadoop clusters, where data and compute run on the same servers. In those clusters, [open table formats](/wiki/Open_table_format) work on HDFS as on object storage: the [Apache Iceberg](/wiki/Apache_Iceberg) spec notes that an atomic rename on a file system such as HDFS can implement its commit, although that file-system commit scheme is deprecated in favour of catalogs.<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+HDFS ties storage to compute: adding capacity means adding DataNode servers to the cluster, and the data is reached through that cluster's NameNode. Cloud object stores, and S3-compatible systems such as [Apache Ozone](/wiki/Apache_Ozone) and [Ceph](/wiki/Ceph) on premises, separate the two; see [storage and compute separation](/wiki/Storage_and_compute_separation).
+
+## Migration to object storage
+
+Moving a data lake off HDFS has two parts: copying the files, and making table metadata point at the new location.
+
+**Copying files.** Hadoop's DistCp runs the copy as a distributed job, and works with Amazon S3, Azure and Google Cloud Storage through Hadoop's object store connectors. Its documentation recommends `-direct` for object store targets, to avoid temporary renames, and says to avoid `-atomic`, because object stores other than (optionally) `wasb://` cannot rename directories atomically. With `-update`, DistCp compares only file length and modification time when the two stores use different checksum algorithms.<Ref name="distcp" url="https://github.com/apache/hadoop/blob/rel/release-3.5.0/hadoop-tools/hadoop-distcp/src/site/markdown/DistCp.md.vm" title="DistCp Guide (Hadoop 3.5.0), DistCp and Object Stores" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```bash
+hadoop distcp -direct hdfs://nn1:8020/warehouse/sales s3a://lake-bucket/warehouse/sales
+```
+
+**Updating table metadata.** What has to change depends on how the table records file paths:
+
+- [Apache Iceberg](/wiki/Apache_Iceberg) metadata stores absolute paths. Since Iceberg 1.9.0, the Spark procedure `rewrite_table_path` writes copies of a table's metadata with a path prefix replaced (for example `hdfs://nn1:8020/warehouse` by `s3a://lake-bucket/warehouse`) and lists the files to copy; it does not copy them itself.<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md#rewrite_table_path" title="Spark Procedures (Iceberg 1.12.0), rewrite_table_path" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.9.0/docs/docs/spark-procedures.md" title="Spark Procedures (Iceberg 1.9.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- [Delta Lake](/wiki/Delta_Lake) log entries may hold paths relative to the table root, which keep working when the whole table directory is copied, or absolute paths, which do not.<Ref url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md#add-file-and-remove-file" title="Delta Transaction Log Protocol (v4.4.1), Add File and Remove File" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+- Plain Hive tables need their table and partition locations changed in the [Hive Metastore](/wiki/Hive_Metastore).
+
+Jobs that depended on HDFS semantics also need review: anything that commits by renaming a directory needs a rename-free committer such as the S3A committers (HADOOP-13786), or a table format that commits through a catalog.<Ref url="https://issues.apache.org/jira/browse/HADOOP-13786" title="HADOOP-13786: Add S3A committers for zero-rename commits to S3 endpoints" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Object storage](/wiki/Object_storage)
+- [Apache Ozone](/wiki/Apache_Ozone)
+- [Storage and compute separation](/wiki/Storage_and_compute_separation)
+- [Amazon S3 consistency model](/wiki/Amazon_S3_consistency_model)
+- [Hive Metastore](/wiki/Hive_Metastore)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />

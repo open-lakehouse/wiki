@@ -76,6 +76,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Ceph",
       "SeaweedFS",
       "Apache Ozone",
+      "HDFS",
       "Business Source License",
     ],
   },
