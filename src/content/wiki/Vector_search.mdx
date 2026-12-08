@@ -1,0 +1,91 @@
+---
+title: Vector search
+description: Vector search finds the stored vectors nearest to a query vector, either by comparing against every vector or approximately with an index such as HNSW, IVF or a graph index.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the arXiv abstract of the HNSW paper (1603.09320), the Faiss README and index wiki, the pgvector README and LICENSE, the DuckDB vss extension documentation, the LanceDB vector index documentation, the Lance site, the DiskANN README and the Apache Arrow columnar format specification
+infobox:
+  type: concept
+  also_known_as: "Nearest neighbour search, similarity search"
+  field: Information retrieval
+  key_parts: "Query vector, distance metric, index (exact or approximate), top-k results"
+  implementations: "[Faiss](https://github.com/facebookresearch/faiss), [pgvector](https://github.com/pgvector/pgvector), [DuckDB](/wiki/DuckDB) vss extension, [LanceDB](https://docs.lancedb.com)"
+  related: "[Vector database](/wiki/Vector_database), [Embeddings](/wiki/Embeddings), [Retrieval-augmented generation](/wiki/Retrieval-augmented_generation), [Apache Parquet](/wiki/Apache_Parquet)"
+navbox: true
+---
+
+**Vector search** is the task of finding the stored vectors that lie closest to a query vector, where closeness is measured by a distance or similarity metric. Each vector is usually an [embedding](/wiki/Embeddings), a list of numbers produced by a model for a text, image or other item. Vector search underlies semantic search and the retrieval step of [retrieval-augmented generation](/wiki/Retrieval-augmented_generation).
+
+## Exact and approximate search
+
+An exact search, also called brute-force or flat search, computes the distance from the query to every stored vector and keeps the k closest. The result is correct, but the cost grows with the number of vectors and their dimension. Faiss's flat indexes work this way: at search time, every indexed vector is decoded and compared with the query.<Ref name="faissidx" url="https://github.com/facebookresearch/faiss/wiki/Faiss-indexes" title="Faiss indexes" publisher="Meta" accessDate="2026-12-08" />
+
+An approximate nearest neighbour (ANN) index trades some accuracy for speed. It returns most of the true nearest vectors, a fraction known as recall, while examining only part of the collection. Most production systems use an approximate index once the collection is large.
+
+## Index families
+
+| Family | How it narrows the search | Example |
+|---|---|---|
+| Proximity graph | Vectors are linked to neighbours in stacked layers. The search starts in the sparse top layer and descends to refine the result.<Ref name="hnsw" url="https://arxiv.org/abs/1603.09320" title="Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs" publisher="arXiv" author="Yu. A. Malkov, D. A. Yashunin" accessDate="2026-12-08" /> | HNSW |
+| Inverted file | Vectors are assigned to a set of inverted lists (clusters). A query searches only some of the lists.<Ref name="faissidx" /> | IVF |
+| Quantization | Vectors are compressed into short codes, and distances are estimated from the codes. Product quantization splits a vector into sub-vectors and codes each one.<Ref name="faissidx" /> | PQ, as `IndexPQ` and `IndexIVFPQ` in Faiss |
+| Disk-resident graph | A graph index that can serve collections larger than memory. The original paper describes a graph index for billion-point search on a single node.<Ref name="diskannpaper" url="https://proceedings.neurips.cc/paper/2019/hash/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Abstract.html" title="DiskANN: Fast Accurate Billion-point Nearest Neighbor Search on a Single Node" publisher="NeurIPS 2019" author="Suhas Jayaram Subramanya et al." accessDate="2026-12-08" /><Ref name="diskann" url="https://github.com/microsoft/DiskANN" title="DiskANN (README)" publisher="Microsoft" accessDate="2026-12-08" /> | DiskANN |
+
+IVF and PQ are often combined: IVF limits the candidates and PQ makes each distance cheap to compute. Index families differ in build time, memory use, recall and whether they support updates, so the choice depends on the workload.
+
+## Distance metrics
+
+The metric defines what "nearest" means. The three common choices are:
+
+- **L2 (Euclidean) distance**: a smaller value means a closer vector.
+- **Dot product (inner product)**: a larger value means a closer vector. Systems often return the negative value so that smaller is still closer.
+- **Cosine similarity**: the angle between two vectors, ignoring length. Faiss notes that cosine similarity is a dot product on normalized vectors, so a dot-product index can serve it when the vectors are normalized.<Ref name="faissreadme" url="https://github.com/facebookresearch/faiss" title="Faiss (README)" publisher="Meta" accessDate="2026-12-08" />
+
+The same metric has different names in each system:
+
+| Metric | [pgvector](https://github.com/pgvector/pgvector) operator | [DuckDB](/wiki/DuckDB) vss function |
+|---|---|---|
+| L2 distance | `<->` | `array_distance` (metric `l2sq`) |
+| Negative inner product | `<#>` | `array_negative_inner_product` (metric `ip`) |
+| Cosine distance | `<=>` | `array_cosine_distance` (metric `cosine`) |
+
+## Filtering
+
+A query often adds a condition on other columns, such as a language, a date or an access group. Filtering can run before the vector search, during it or after it. A filter applied after the search can return fewer than k rows when the rows that pass the filter were not among the candidates the index examined. Systems differ in how they combine the two, so the query plan should be checked on realistic data.
+
+## Example
+
+The DuckDB vss extension stores vectors in fixed-size `FLOAT` arrays and builds an HNSW index on the column. The following statements follow the extension's documentation.<Ref name="duckvss" url="https://duckdb.org/docs/2.0/core_extensions/vss.html" title="VSS extension (DuckDB documentation)" publisher="DuckDB" accessDate="2026-12-08" />
+
+```sql
+CREATE TABLE my_vector_table (vec FLOAT[3]);
+CREATE INDEX my_hnsw_index ON my_vector_table USING HNSW (vec);
+
+SELECT *
+FROM my_vector_table
+ORDER BY array_distance(vec, [1, 2, 3]::FLOAT[3])
+LIMIT 3;
+```
+
+The extension is marked experimental. By default an HNSW index can only be created on tables in an in-memory database. Persisting the index requires setting `hnsw_enable_experimental_persistence` to `true`, and the documentation recommends against that setting in production.<Ref name="duckvss" />
+
+## Vector search in the lakehouse
+
+- **Parquet.** The Parquet logical types specification defines a `FINITE_VECTOR` annotation for fixed-length ordered sequences of finite, non-null float, double or float16 values. See [Embeddings](/wiki/Embeddings) for storage options.<Ref name="parquettypes" url="https://github.com/apache/parquet-format/blob/master/LogicalTypes.md" title="Parquet logical types (LogicalTypes.md)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Lance.** Lance describes itself as an open source lakehouse format for multimodal AI, licensed under Apache 2.0, with vector storage and secondary indexes in the format.<Ref name="lance" url="https://lance.org/" title="Lance" publisher="Lance project" accessDate="2026-12-08" /> The LanceDB documentation lists the vector index types `IVF_PQ`, `IVF_HNSW_SQ`, `IVF_HNSW_FLAT` and `IVF_RQ`. It says HNSW is used inside IVF partitions rather than as a top-level index, and the default distance is `l2`, with `cosine` and `dot` also available.<Ref name="lancedbidx" url="https://docs.lancedb.com/indexing/vector-index" title="Vector index (LanceDB documentation)" publisher="LanceDB" accessDate="2026-12-08" />
+- **pgvector.** The PostgreSQL extension provides `ivfflat` and `hnsw` indexes. Its HNSW defaults are 16 connections per layer (`m`) and 64 for the construction candidate list (`ef_construction`).<Ref name="pgvector" url="https://github.com/pgvector/pgvector" title="pgvector (README)" publisher="pgvector project" accessDate="2026-12-08" />
+- **Faiss.** Faiss is a library for similarity search and clustering of dense vectors, written in C++ with Python wrappers, and released under the MIT license. It is a search library, not a database, so it has no tables or catalog of its own.<Ref name="faissreadme" />
+
+## See also
+
+- [Embeddings](/wiki/Embeddings)
+- [Vector database](/wiki/Vector_database)
+- [Retrieval-augmented generation](/wiki/Retrieval-augmented_generation)
+- [Multimodal lakehouse](/wiki/Multimodal_lakehouse)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [DuckDB](/wiki/DuckDB)
+
+## References
+
+<References />
