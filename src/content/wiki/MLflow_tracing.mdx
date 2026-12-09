@@ -1,0 +1,86 @@
+---
+title: MLflow tracing
+description: MLflow tracing is the part of MLflow that records each request to an application built on large language models (LLMs) or agents as a trace, a tree of spans holding the inputs, outputs and metadata of every intermediate step.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the MLflow tracing and OpenTelemetry documentation (overview, ingest, export), source at the v3.18.0 tag of mlflow/mlflow (mlflow/entities/span.py, trace.py, trace_info.py, trace_state.py, span_status.py, mlflow/tracing/fluent.py, mlflow/environment_variables.py) and the MLflow 2.14.0 release notes
+infobox:
+  type: concept
+  also_known_as: MLflow Tracing
+  field: Observability for LLM applications and agents
+  introduced: MLflow 2.14.0 (June 2024)
+  key_parts: Traces, spans, span types, autologging, the trace decorator and span context manager, OTLP export and ingestion
+  implementations: "[MLflow](/wiki/MLflow)"
+  related: "[Agent observability](/wiki/Agent_observability), [LLM evaluation](/wiki/LLM_evaluation), OpenTelemetry"
+navbox: true
+---
+
+**MLflow tracing** is the part of [MLflow](/wiki/MLflow) that records each request to an application built on large language models (LLMs) or agents as a trace, a tree of spans holding the inputs, outputs and metadata of every intermediate step.<Ref name="overview" url="https://mlflow.org/docs/latest/genai/tracing/" title="MLflow Tracing" publisher="MLflow" accessDate="2026-12-08" /> A trace shows which model calls, retrievals and tool calls an agent made, in what order, how long each took and how many tokens each used, which is what a developer needs to find the step that went wrong. MLflow describes the feature as compatible with OpenTelemetry, so traces can move between MLflow and other observability back ends.<Ref name="overview" />
+
+## Traces and spans
+
+A **trace** in MLflow has two parts: `TraceInfo`, a lightweight record of metadata, and `TraceData`, which holds the spans.<Ref name="trace" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/entities/trace.py" title="mlflow/entities/trace.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" /> `TraceInfo` carries the trace ID, where the trace is stored, the request time, the execution duration, a state, previews of the request and response, metadata, tags and **assessments** (feedback and expectations attached to the trace, used in evaluation).<Ref name="traceinfo" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/entities/trace_info.py" title="mlflow/entities/trace_info.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" /> The state is one of `OK`, `ERROR`, `IN_PROGRESS` or `STATE_UNSPECIFIED`.<Ref name="state" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/entities/trace_state.py" title="mlflow/entities/trace_state.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+A **span** is one step: a model call, a retrieval, a tool call or any block of code. MLflow spans are built on OpenTelemetry spans, and a span's status uses the OpenTelemetry codes `UNSET`, `OK` and `ERROR`.<Ref name="span" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/entities/span.py" title="mlflow/entities/span.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" /><Ref name="status" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/entities/span_status.py" title="mlflow/entities/span_status.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" /> Each span has a **span type**. MLflow 3.18 predefines `LLM`, `CHAT_MODEL`, `CHAIN`, `AGENT`, `TOOL`, `RETRIEVER`, `EMBEDDING`, `RERANKER`, `PARSER`, `MEMORY`, `WORKFLOW`, `TASK`, `GUARDRAIL`, `EVALUATOR` and `UNKNOWN`.<Ref name="span" /> The type lets the user interface and the evaluation scorers find, for example, the documents a retriever returned without knowing the application's code.
+
+## Instrumenting an application
+
+MLflow offers two ways to create traces.
+
+**Automatic tracing.** One call per library, such as `mlflow.openai.autolog()`, traces every call that library makes. The documentation lists autologging integrations for libraries including OpenAI, Anthropic, LangChain, LlamaIndex, DSPy and Pydantic AI.<Ref name="overview" />
+
+**Manual tracing.** The `@mlflow.trace` decorator turns a function into a span, recording its arguments as inputs and its return value as outputs. The `mlflow.start_span` context manager does the same for any block of code. Both take a `name`, a `span_type` (default `UNKNOWN`) and `attributes`. A span opened inside another becomes its child; when the outermost (root) span ends, the whole trace is logged. An exception raised inside a span sets its status to `ERROR` and records the message and stack trace in its attributes.<Ref name="fluent" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/tracing/fluent.py" title="mlflow/tracing/fluent.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+The following example traces a small agent step that runs a SQL tool. It uses only APIs present in MLflow 3.18.<Ref name="fluent" />
+
+```python
+import mlflow
+from mlflow.entities import SpanType
+
+@mlflow.trace(span_type=SpanType.TOOL)
+def run_sql(query: str) -> list:
+    return spark.sql(query).limit(100).collect()
+
+@mlflow.trace(span_type=SpanType.AGENT)
+def answer(question: str) -> str:
+    with mlflow.start_span("plan", span_type=SpanType.CHAIN) as span:
+        span.set_inputs({"question": question})
+        query = "SELECT region, count(*) AS n FROM sales.orders GROUP BY region"
+        span.set_outputs({"query": query})
+    rows = run_sql(query)
+    return f"{len(rows)} regions"
+```
+
+The fraction of requests traced is set by `MLFLOW_TRACE_SAMPLING_RATIO`, whose default of 1.0 traces every request.<Ref name="env" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/environment_variables.py" title="mlflow/environment_variables.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+## OpenTelemetry
+
+MLflow tracing supports the OpenTelemetry GenAI semantic conventions for both export and ingestion.<Ref name="overview" />
+
+- **Export.** Setting `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` before a trace starts sends spans to an OpenTelemetry collector over OTLP. By default, traces then go only to the collector; setting `MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT=true` sends them to both the collector and the MLflow tracking server.<Ref name="export" url="https://mlflow.org/docs/latest/genai/tracing/opentelemetry/export/" title="Export MLflow Traces/Metrics via OTLP" publisher="MLflow" accessDate="2026-12-08" />
+- **Ingestion.** The MLflow server exposes an OTLP endpoint at `/v1/traces`. An application instrumented with any OpenTelemetry library can send its spans there, naming the target experiment in the `x-mlflow-experiment-id` header.<Ref name="ingest" url="https://mlflow.org/docs/latest/genai/tracing/opentelemetry/ingest/" title="Collect OpenTelemetry Traces into MLflow" publisher="MLflow" accessDate="2026-12-08" />
+
+## Use in an open lakehouse
+
+Traces are queried with `mlflow.search_traces`, which filters by experiment, run or model and returns a pandas DataFrame when pandas is installed.<Ref name="fluent" /> Writing that DataFrame to a [Delta Lake](/wiki/Delta_Lake) or [Apache Iceberg](/wiki/Apache_Iceberg) table puts agent behavior next to the data the agent read and wrote, so that the same engines can join traces with table history. The same traces are also the input to [LLM evaluation](/wiki/LLM_evaluation): `mlflow.genai.evaluate` accepts a DataFrame of traces and scores each one.<Ref name="eval" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/genai/evaluation/base.py" title="mlflow/genai/evaluation/base.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+## What MLflow tracing is not
+
+MLflow tracing is not the same as MLflow Tracking. **Tracking** logs training runs (parameters, metrics and artifacts); **tracing** logs individual requests to a running application. A trace can be linked to a run or a logged model, but the two record different things. MLflow tracing is also not a lineage system: it records what an agent did inside one request, while table lineage records which jobs read and wrote which datasets. [Agent observability](/wiki/Agent_observability) covers how the two fit together.
+
+## History
+
+MLflow tracing was introduced in MLflow 2.14.0, released on 17 June 2024, with an automatic LangChain integration, high-level fluent APIs and low-level client APIs.<Ref name="r2140" url="https://github.com/mlflow/mlflow/releases/tag/v2.14.0" title="MLflow 2.14.0 release notes" publisher="GitHub" date="2024-06-17" accessDate="2026-12-08" />
+
+## See also
+
+- [MLflow](/wiki/MLflow)
+- [Agent observability](/wiki/Agent_observability)
+- [LLM evaluation](/wiki/LLM_evaluation)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+- [Model Context Protocol](/wiki/Model_Context_Protocol)
+
+## References
+
+<References />

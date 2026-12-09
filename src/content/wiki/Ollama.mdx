@@ -1,0 +1,103 @@
+---
+title: Ollama
+description: Ollama is an open source runtime for downloading and running large language models on a local machine, with a command-line interface and a REST API on localhost.
+categories: [AI agents]
+verified:
+  date: "2026-12-08"
+  against: the ollama/ollama README, releases (v0.40.21, first release v0.0.1) and repository tree on GitHub; envconfig/config.go and docs/api.md at the v0.40.21 tag; the Ollama docs pages on the Modelfile, OpenAI compatibility, Anthropic compatibility and the FAQ
+infobox:
+  type: software
+  developer: Ollama
+  initial_release: v0.0.1 (2023-07-08)
+  latest_release: v0.40.21
+  latest_release_date: "2026-12-04"
+  written_in: Go, C
+  type_of: Local runtime and server for large language models
+  license: MIT License
+  website: "[ollama.com](https://ollama.com)"
+  repo: "[github.com/ollama/ollama](https://github.com/ollama/ollama)"
+  related: "[vLLM](/wiki/VLLM), [Model serving](/wiki/Model_serving), [AI gateway](/wiki/AI_gateway)"
+navbox: true
+---
+
+**Ollama** is an open source runtime for downloading and running large language models (LLMs) on a local machine, with a command-line interface and a REST API on localhost.<Ref name="readme" url="https://github.com/ollama/ollama" title="ollama/ollama" publisher="GitHub" accessDate="2026-12-08" /> It packages a model's weights, prompt template and parameters as one named model that can be pulled from a registry, much as a container image is pulled. Ollama is used to develop and test agents and LLM applications without a hosted provider or a GPU cluster, and it also exposes an API compatible with OpenAI's, so the same client code can later point at a [model serving](/wiki/Model_serving) platform.
+
+## How it works
+
+Ollama runs a local server process. The `ollama` command-line tool talks to that server, as do applications and libraries such as `ollama-python` and `ollama-js`.<Ref name="readme" />
+
+By default the server listens on `127.0.0.1:11434`, the loopback address, so only programs on the same machine can reach it. The `OLLAMA_HOST` environment variable changes the address; setting it to `0.0.0.0:11434` exposes the server to the network.<Ref name="config" url="https://github.com/ollama/ollama/blob/v0.40.21/envconfig/config.go" title="envconfig/config.go (v0.40.21)" publisher="GitHub" accessDate="2026-12-08" /><Ref name="faq" url="https://docs.ollama.com/faq" title="FAQ" publisher="Ollama" accessDate="2026-12-08" />
+
+A model stays loaded in memory for 5 minutes after its last use by default, which `OLLAMA_KEEP_ALIVE` changes.<Ref name="config" /> `OLLAMA_MAX_LOADED_MODELS` caps how many models are loaded at once; the default is three per GPU, or three for CPU inference.<Ref name="faq" />
+
+Ollama builds on llama.cpp, whose source version it pins in a `LLAMA_CPP_VERSION` file and patches for its own needs.<Ref name="llama" url="https://github.com/ollama/ollama/blob/v0.40.21/llama/README.md" title="llama/README.md (v0.40.21)" publisher="GitHub" accessDate="2026-12-08" /> The repository also contains a runner built on MLX, which the FAQ names as a backend on Apple's Metal.<Ref name="tree" url="https://github.com/ollama/ollama/tree/v0.40.21" title="ollama/ollama at v0.40.21" publisher="GitHub" accessDate="2026-12-08" /><Ref name="faq" />
+
+### Modelfile
+
+A **Modelfile** is a plain-text recipe for a custom model. Each line is an instruction: `FROM` (required) names the base model, which can be another Ollama model, a GGUF file or a directory of Safetensors weights; `PARAMETER` sets runtime options such as temperature or context size; `TEMPLATE` sets the prompt template; `SYSTEM` sets the system message; and `MESSAGE` adds example conversation turns. Other instructions include `LICENSE`, `REQUIRES` and `CAPABILITY`.<Ref name="modelfile" url="https://docs.ollama.com/modelfile" title="Modelfile reference" publisher="Ollama" accessDate="2026-12-08" />
+
+```text
+FROM llama3.2
+PARAMETER temperature 1
+SYSTEM You are a helpful assistant that answers questions about SQL.
+```
+
+`ollama create <name> -f Modelfile` builds a model from such a file.<Ref name="modelfile" />
+
+## APIs
+
+### Native REST API
+
+The native API lives under `/api`. Its endpoints include `/api/generate` and `/api/chat` for text generation, `/api/embed` for embeddings, `/api/pull`, `/api/push`, `/api/create`, `/api/copy` and `/api/delete` for managing models, `/api/tags` to list local models and `/api/ps` to list loaded ones.<Ref name="api" url="https://github.com/ollama/ollama/blob/v0.40.21/docs/api.md" title="API (docs/api.md at v0.40.21)" publisher="GitHub" accessDate="2026-12-08" />
+
+```bash
+ollama pull gemma4
+
+curl http://localhost:11434/api/chat -d '{
+  "model": "gemma4",
+  "messages": [{"role": "user", "content": "Why is the sky blue?"}],
+  "stream": false
+}'
+```
+
+The example is the one in the project README.<Ref name="readme" />
+
+### OpenAI and Anthropic compatibility
+
+Ollama also serves OpenAI-style endpoints under `http://localhost:11434/v1/`, including `/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/v1/embeddings` and `/v1/responses`.<Ref name="openai" url="https://docs.ollama.com/api/openai-compatibility" title="OpenAI compatibility" publisher="Ollama" accessDate="2026-12-08" /> It supports a subset of the Anthropic Messages API at `/v1/messages`.<Ref name="anthropic" url="https://docs.ollama.com/api/anthropic-compatibility" title="Anthropic compatibility" publisher="Ollama" accessDate="2026-12-08" />
+
+## Local and cloud models
+
+When a model runs locally, prompts and data stay on the machine; the Ollama FAQ states that the company does not see prompts or data in that case. Ollama also offers cloud-hosted models through the same interface, and for those the service processes prompts and responses.<Ref name="faq" /> Cloud models are reached at `https://ollama.com/v1`.<Ref name="openai" />
+
+## Use in an open lakehouse
+
+In an [open lakehouse](/wiki/Open_lakehouse), Ollama is mostly a development and edge tool.
+
+- **Local agent development.** An agent that uses the [Model Context Protocol](/wiki/Model_Context_Protocol) or another tool interface can be built and tested against a local model, with lakehouse data read through a local engine such as [DuckDB](/wiki/DuckDB), before it moves to shared infrastructure.
+- **Same client, different backend.** Because Ollama and servers such as [vLLM](/wiki/VLLM) both expose OpenAI-style APIs, code written against the local server can move to a shared server or an [AI gateway](/wiki/AI_gateway) by changing the base URL.<Ref name="openai" />
+- **Sensitive data.** Local inference keeps prompts and documents off third-party services, which can matter when prototyping [unstructured data processing](/wiki/Unstructured_data_processing) or [synthetic data generation](/wiki/Synthetic_data_generation) on private data.<Ref name="faq" />
+
+## History
+
+The ollama/ollama repository was created in June 2023, and release v0.0.1 was published on GitHub on 8 July 2023.<Ref name="releases" url="https://github.com/ollama/ollama/releases" title="Releases" publisher="GitHub" accessDate="2026-12-08" /> The latest release on the check date is v0.40.21, published on 4 December 2026.<Ref name="releases" />
+
+## Limitations
+
+Ollama is designed for one machine. It does not schedule models across a cluster, autoscale replicas or route traffic between servers; those jobs fall to a [model serving](/wiki/Model_serving) platform or a gateway.
+
+The OpenAI and Anthropic compatible endpoints cover a documented subset of those APIs, not all of them.<Ref name="openai" /><Ref name="anthropic" />
+
+Exposing the server beyond localhost through `OLLAMA_HOST` makes its API reachable by anyone on that network, so deployments that do this need their own network controls or a gateway in front.<Ref name="faq" />
+
+## See also
+
+- [vLLM](/wiki/VLLM)
+- [Model serving](/wiki/Model_serving)
+- [AI gateway](/wiki/AI_gateway)
+- [Model Context Protocol](/wiki/Model_Context_Protocol)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+
+## References
+
+<References />

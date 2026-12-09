@@ -1,0 +1,77 @@
+---
+title: Synthetic data generation
+description: Synthetic data generation is the creation of artificial records that have the shape, and optionally the statistical properties, of real data, for use in testing, development, benchmarks and model training when real data is unavailable, too small or too sensitive to use.
+categories: [Concepts, Glossary terms, AI agents, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the joke2k/faker, sdv-dev/SDV (README and LICENSE) and databrickslabs/dbldatagen (README and LICENSE) GitHub repositories, the Spark 4.3.0 SQL function and table-valued function references, the Trino Faker connector page and Trino 464 release notes, and the Self-Instruct paper (arXiv 2212.10560)
+infobox:
+  type: concept
+  also_known_as: Synthetic data, test data generation, fake data
+  field: Data engineering, testing, machine learning
+  key_parts: A schema or a model of real data, value generators, a random seed, constraints between columns and tables
+  implementations: Faker, SDV, dbldatagen, Trino Faker connector, Spark SQL random functions
+  related: "[Medallion architecture](/wiki/Medallion_architecture), [LLM evaluation](/wiki/LLM_evaluation), [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Trino](/wiki/Trino)"
+navbox: true
+---
+
+**Synthetic data generation** is the creation of artificial records that have the shape, and optionally the statistical properties, of real data, for use in testing, development, benchmarks and model training when real data is unavailable, too small or too sensitive to use. Generators range from rule-based tools that fill each column from a fixed list or distribution, through statistical and deep learning models fitted to a real table, to large language models (LLMs) that write text examples. In a lakehouse, synthetic tables let a pipeline be tested end to end before real data arrives, or in an environment that must not hold production data.
+
+## Approaches
+
+| Approach | How values are made | Keeps relationships between columns | Needs real data | Examples |
+|---|---|---|---|---|
+| Rule-based | Each column from a generator: a range, a list of allowed values, a pattern or a provider of realistic values such as names and addresses | Only those written as rules | No | Faker, the Trino Faker connector, Spark SQL random functions, dbldatagen |
+| Model-based | A statistical or deep learning model is fitted to a real table and then sampled | Learned from the data | Yes | SDV (Gaussian copula, CTGAN) |
+| LLM-based | A language model writes records or text from instructions and examples | As far as the prompt and model allow | Optional (seed examples) | Self-Instruct style generation of instructions and answers |
+
+Rule-based tools are deterministic given a seed, which makes them suited to unit and integration tests. Model-based tools aim to reproduce distributions and correlations, which matters for performance tests and analytics but needs access to the real data during fitting. LLM-based generation is mainly used for text: test questions for [LLM evaluation](/wiki/LLM_evaluation), or training examples for a model.
+
+## Tools
+
+**Faker** is a Python package, released under the MIT License, that generates fake data for testing, seeding databases and anonymizing data. Its values come from providers, such as `name`, `address` and `lorem`, with localized providers per locale. `Faker.seed()` makes the output repeatable, but the project warns that results are not guaranteed to be the same across patch versions, so tests that hardcode generated values should pin the version.<Ref name="faker" url="https://github.com/joke2k/faker" title="joke2k/faker" publisher="GitHub" accessDate="2026-12-08" />
+
+**The Synthetic Data Vault (SDV)** is a Python library for single-table, multi-table and sequential data. It began at the MIT Data to AI Lab in 2016 and is developed by DataCebo. Its synthesizers include a Gaussian copula model and CTGAN, multi-table synthesizers keep primary and foreign key relationships, and it ships quality reports that compare synthetic and real data.<Ref name="sdv" url="https://github.com/sdv-dev/SDV" title="sdv-dev/SDV" publisher="GitHub" accessDate="2026-12-08" /> SDV is under the [Business Source License](/wiki/Business_Source_License). Its Additional Use Grant allows use except for a "Synthetic Data Service", and each version converts to the MIT License four years after its release.<Ref name="sdv-license" url="https://github.com/sdv-dev/SDV/blob/main/LICENSE" title="SDV LICENSE" publisher="GitHub" accessDate="2026-12-08" />
+
+**dbldatagen** is a Databricks Labs Python library that builds synthetic datasets as [Apache Spark](/wiki/Apache_Spark) DataFrames from a generation spec, for tests, benchmarks and demos. Databricks Labs projects are not formally supported by Databricks with service-level agreements.<Ref name="dbldatagen" url="https://github.com/databrickslabs/dbldatagen" title="databrickslabs/dbldatagen" publisher="GitHub" accessDate="2026-12-08" /> It is released under the Databricks License, not an open source license.<Ref name="dbldatagen-license" url="https://github.com/databrickslabs/dbldatagen/blob/master/LICENSE" title="dbldatagen LICENSE" publisher="GitHub" accessDate="2026-12-08" />
+
+**The Trino Faker connector**, added in Trino 464 (30 October 2024), defines tables whose rows are generated on every read. Column properties set a Datafaker expression (`generator`), a range (`min`, `max`), `allowed_values` or a `null_probability`; each table returns 1,000 rows unless `default_limit` or a `LIMIT` says otherwise, and repeated queries return the same rows.<Ref name="trino-faker" url="https://trino.io/docs/current/connector/faker.html" title="Faker connector (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /><Ref name="trino-464" url="https://trino.io/docs/current/release/release-464.html" title="Release 464 (30 Oct 2024)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+**Spark SQL** can generate data without a library. The `range` table-valued function makes a table with one `id` column of a given length, and functions such as `rand` and `randn` (since Spark 1.5.0) and `uniform` and `randstr` (since Spark 4.0.0) fill other columns, each with an optional seed.<Ref name="spark-tvf" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-qry-select-tvf.html" title="Table-valued Functions (TVF) (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="spark-math" url="https://spark.apache.org/docs/latest/api/sql/math-functions/" title="Spark SQL math functions" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="spark-string" url="https://spark.apache.org/docs/latest/api/sql/string-functions/" title="Spark SQL string functions" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```sql
+-- Spark SQL 4.0 or later: one million synthetic orders
+CREATE TABLE test.orders AS
+SELECT id                      AS order_id,
+       uniform(1, 5000, 42)    AS customer_id,
+       randstr(8, 7)           AS sku,
+       round(rand(1) * 100, 2) AS amount
+FROM range(1000000);
+```
+
+**LLM-based generation** became common for instruction data after the Self-Instruct paper (submitted 20 December 2022), in which a language model generated its own instructions, inputs and outputs, filtered out invalid or near-duplicate ones, and was then fine-tuned on the rest.<Ref name="selfinstruct" url="https://arxiv.org/abs/2212.10560" title="Self-Instruct: Aligning Language Models with Self-Generated Instructions" author="Yizhong Wang, Yeganeh Kordi, Swaroop Mishra, Alisa Liu, Noah A. Smith, Daniel Khashabi, Hannaneh Hajishirzi" date="2022-12-20" accessDate="2026-12-08" /> The same pattern produces test questions and expected answers for an agent or a retrieval system. Engines with [LLM functions in SQL](/wiki/LLM_functions_in_SQL) can run it as a query over seed rows.
+
+## Uses in testing pipelines
+
+- **Pipeline tests before real data.** A synthetic bronze table lets each step of a [medallion architecture](/wiki/Medallion_architecture) or a [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) graph be run and checked in a development or CI environment.
+- **Edge cases on purpose.** Rule-based generators can add nulls, out-of-range values, duplicates and late timestamps at a chosen rate, such as the Trino connector's `null_probability`, to test data quality checks and [watermarks](/wiki/Watermark).<Ref name="trino-faker" />
+- **Scale and performance.** Generating billions of rows in the engine that will run the job, for example with Spark, tests [shuffle](/wiki/Shuffle), [data skew](/wiki/Data_skew) and file layout at production scale without copying production data.
+- **Privacy.** Synthetic data can replace personal data in lower environments, although model-based synthetic data fitted to real records can still reveal facts about them, so it needs its own privacy review.
+- **Evaluation sets.** Synthetic question and answer pairs extend a small set of trusted examples for [LLM evaluation](/wiki/LLM_evaluation).
+
+## Limitations
+
+Synthetic data tests only what the generator models. Rule-based data has the right types but rarely the real correlations, skew or dirty values of production data, so a pipeline can pass on synthetic input and fail on real input. Model-based data inherits gaps and biases of the data it was fitted to. LLM-generated text can repeat itself and contain wrong facts, so generated evaluation items need review before they are treated as trusted results. Seeds make a run repeatable only for the same tool version.<Ref name="faker" />
+
+## See also
+
+- [LLM evaluation](/wiki/LLM_evaluation)
+- [LLM functions in SQL](/wiki/LLM_functions_in_SQL)
+- [Medallion architecture](/wiki/Medallion_architecture)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Trino](/wiki/Trino)
+- [Business Source License](/wiki/Business_Source_License)
+
+## References
+
+<References />

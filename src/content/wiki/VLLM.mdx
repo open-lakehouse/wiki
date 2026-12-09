@@ -1,0 +1,109 @@
+---
+title: vLLM
+description: vLLM is an open source library and server for running inference with large language models, built around the PagedAttention algorithm for managing attention key-value memory.
+categories: [AI agents]
+verified:
+  date: "2026-12-08"
+  against: the vllm-project/vllm README and releases on GitHub (v0.35.0, first release v0.1.0), docs/getting_started/quickstart.md and vllm/entrypoints/common/cli_args.py at the v0.35.0 tag, the vLLM online serving docs, the 2023-06-20 vLLM launch post and the PyTorch Foundation announcement
+infobox:
+  type: software
+  developer: vLLM community; originally the Sky Computing Lab, UC Berkeley
+  initial_release: v0.1.0 (2023-06-20)
+  latest_release: v0.35.0
+  latest_release_date: "2026-12-08"
+  written_in: Python, Rust, CUDA, C++
+  type_of: Inference engine and server for large language models
+  license: Apache License 2.0
+  website: "[vllm.ai](https://vllm.ai)"
+  repo: "[github.com/vllm-project/vllm](https://github.com/vllm-project/vllm)"
+  related: "[Model serving](/wiki/Model_serving), [Ollama](/wiki/Ollama), [AI gateway](/wiki/AI_gateway)"
+navbox: true
+---
+
+**vLLM** is an open source library and server for running inference with large language models (LLMs), built around the PagedAttention algorithm for managing attention key-value memory.<Ref name="readme" url="https://github.com/vllm-project/vllm" title="vllm-project/vllm" publisher="GitHub" accessDate="2026-12-08" /> It can be used from Python for offline batch inference or run as a server with an API compatible with OpenAI's. vLLM is one of the inference engines behind [model serving](/wiki/Model_serving) platforms such as Ray Serve and KServe, and it is the kind of server that [LLM functions in SQL](/wiki/LLM_functions_in_SQL) and [agents](/wiki/Agentic_lakehouse) call when an organization hosts its own models.
+
+## How it works
+
+### PagedAttention
+
+When an LLM generates text, it keeps the attention keys and values of every earlier token in a key-value (KV) cache, which grows with each new token. The vLLM launch post reported that existing systems wasted 60% to 80% of this memory through fragmentation and over-reservation.<Ref name="launch" url="https://vllm.ai/blog/2023-06-20-vllm" title="vLLM: Easy, Fast, and Cheap LLM Serving with PagedAttention" publisher="vLLM" date="2023-06-20" accessDate="2026-12-08" />
+
+PagedAttention borrows the idea of paging from operating system virtual memory. It splits each sequence's KV cache into fixed-size blocks that need not sit next to each other in memory, and keeps a block table that maps a sequence's logical blocks to physical ones. Blocks are allocated as tokens are generated, so waste is limited to the last block of each sequence. Sequences can share blocks, which reduces memory use for parallel sampling and beam search.<Ref name="launch" /> The algorithm was described in a paper at the 29th ACM Symposium on Operating Systems Principles (SOSP) in 2023.<Ref name="readme" />
+
+### Scheduling and other features
+
+The README lists, among other features:<Ref name="readme" />
+
+- continuous batching of incoming requests, chunked prefill and prefix caching;
+- quantization formats including FP8, INT8, INT4, GPTQ, AWQ and GGUF;
+- speculative decoding;
+- tensor, pipeline, data, expert and context parallelism for inference across several accelerators;
+- structured output generation, tool calling and reasoning parsers;
+- multiple LoRA adapters on one base model;
+- disaggregated prefill, decode and encode.
+
+vLLM supports NVIDIA, AMD and Intel GPUs and x86, ARM and PowerPC CPUs, and other accelerators such as Google TPUs through hardware plugins.<Ref name="readme" />
+
+## Usage
+
+### Offline inference
+
+The Python API loads a model once and generates output for a list of prompts.<Ref name="quickstart" url="https://github.com/vllm-project/vllm/blob/v0.35.0/docs/getting_started/quickstart.md" title="Quickstart (docs/getting_started/quickstart.md at v0.35.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+```python
+from vllm import LLM, SamplingParams
+
+prompts = ["The capital of France is"]
+sampling_params = SamplingParams(temperature=0.8, top_p=0.95)
+
+llm = LLM(model="facebook/opt-125m")
+outputs = llm.generate(prompts, sampling_params)
+for output in outputs:
+    print(output.outputs[0].text)
+```
+
+### OpenAI-compatible server
+
+`vllm serve` starts an HTTP server for one model. By default it listens at `http://localhost:8000`, which `--host` and `--port` change.<Ref name="quickstart" /><Ref name="cliargs" url="https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/entrypoints/common/cli_args.py" title="cli_args.py (v0.35.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+```bash
+vllm serve Qwen/Qwen2.5-1.5B-Instruct
+
+curl http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model": "Qwen/Qwen2.5-1.5B-Instruct",
+       "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+The server implements OpenAI-style endpoints including `/v1/completions`, `/v1/chat/completions`, `/v1/responses` and `/v1/embeddings`, plus audio transcription and translation.<Ref name="serving" url="https://docs.vllm.ai/en/latest/serving/online_serving/" title="Online Serving" publisher="vLLM" accessDate="2026-12-08" /> It also offers an Anthropic Messages API and gRPC.<Ref name="readme" />
+
+## Use in an open lakehouse
+
+In an [open lakehouse](/wiki/Open_lakehouse), vLLM is used in two ways.
+
+- **As a shared endpoint.** A vLLM server, often behind an [AI gateway](/wiki/AI_gateway), answers requests from agents, applications and SQL functions. Because its API follows OpenAI's, clients written for a hosted provider can point at it by changing the base URL.<Ref name="quickstart" />
+- **Inside a batch job.** The offline `LLM` class can run inside a distributed job, for example on [Apache Spark](/wiki/Apache_Spark) or Ray, to apply a model to every row of a table for [unstructured data processing](/wiki/Unstructured_data_processing), classification or [synthetic data generation](/wiki/Synthetic_data_generation), and write the results back to a lakehouse table.
+
+## History
+
+vLLM was developed in the Sky Computing Lab at UC Berkeley.<Ref name="readme" /> Its first public use was as the backend of LMSYS's Vicuna chatbot and Chatbot Arena, which had used a Hugging Face Transformers backend before.<Ref name="launch" /> Release v0.1.0 was published on GitHub on 20 June 2023, the same day as the launch post.<Ref name="releases" url="https://github.com/vllm-project/vllm/releases" title="Releases" publisher="GitHub" accessDate="2026-12-08" />
+
+In 2025 the PyTorch Foundation announced vLLM as a foundation-hosted project, contributed by the University of California, Berkeley.<Ref name="ptf" url="https://pytorch.org/blog/pytorch-foundation-welcomes-vllm/" title="PyTorch Foundation Welcomes vLLM as a Hosted Project" publisher="PyTorch Foundation" accessDate="2026-12-08" /> The latest release on the check date is v0.35.0, published on 8 December 2026.<Ref name="releases" />
+
+## Limitations
+
+The server hosts one model at a time; serving several models takes several servers and something in front of them, such as an AI gateway or a serving platform.<Ref name="quickstart" />
+
+vLLM's OpenAI compatibility covers the endpoints and parameters it documents, not the whole OpenAI API, so clients that rely on less common features should be tested against it.<Ref name="serving" />
+
+## See also
+
+- [Model serving](/wiki/Model_serving)
+- [Ollama](/wiki/Ollama)
+- [AI gateway](/wiki/AI_gateway)
+- [LLM functions in SQL](/wiki/LLM_functions_in_SQL)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+
+## References
+
+<References />

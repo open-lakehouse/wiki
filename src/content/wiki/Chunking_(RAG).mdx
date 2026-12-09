@@ -1,0 +1,102 @@
+---
+title: Chunking (RAG)
+description: In retrieval-augmented generation (RAG), chunking is the splitting of documents into smaller passages, called chunks, that are embedded, indexed and retrieved one at a time, so that a language model receives only the passages relevant to a question.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: langchain_text_splitters base.py, character.py and markdown.py at tag langchain-text-splitters==1.2.0; llama_index core constants.py, node_parser/text/sentence.py and semantic_splitter.py at tag v0.14.26; the Docling chunking concepts page and docling-core hybrid_chunker.py at tag v2.110.0; the Unstructured open source chunking docs and unstructured/chunking/base.py at tag 0.27.39; the Apache Parquet concepts page
+infobox:
+  type: concept
+  also_known_as: Text splitting, document chunking
+  field: Information retrieval, natural language processing
+  key_parts: Chunk size, chunk overlap, split boundaries, chunk metadata
+  implementations: LangChain text splitters, LlamaIndex node parsers, Docling chunkers, Unstructured chunking
+  related: "[Document parsing](/wiki/Document_parsing), [Unstructured data processing](/wiki/Unstructured_data_processing), [Embeddings](/wiki/Embeddings), [Vector search](/wiki/Vector_search)"
+navbox: true
+---
+
+In [retrieval-augmented generation](/wiki/Retrieval-augmented_generation) (RAG), **chunking** is the splitting of documents into smaller passages, called chunks, that are embedded, indexed and retrieved one at a time, so that a language model receives only the passages relevant to a question. Chunking sits between [document parsing](/wiki/Document_parsing) and the creation of [embeddings](/wiki/Embeddings). The choice of chunk size, boundaries and overlap affects what [vector search](/wiki/Vector_search) can find and how much context the model gets.
+
+## Why documents are chunked
+
+Embedding models and language models accept a limited number of tokens, and a whole report or manual is often longer than that limit. Even when a document fits, one embedding for a whole document blends many topics, so a question about one paragraph matches it weakly. Smaller chunks give more precise matches; larger chunks keep more surrounding context. Chunking strategies differ in how they balance the two.
+
+## What chunking is not
+
+"Chunk" has other meanings in lakehouse systems.
+
+| Term | Meaning |
+|---|---|
+| Chunk (RAG, this page) | A passage of document text, sized for embedding and retrieval |
+| Column chunk ([Apache Parquet](/wiki/Apache_Parquet)) | The data for one column within one row group of a Parquet file, stored contiguously and divided into pages<Ref name="parquet" url="https://parquet.apache.org/docs/concepts/" title="Concepts" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Chunked transfer | Sending an HTTP body in pieces of unknown total length |
+
+## Strategies
+
+| Strategy | Splits on | Strengths | Weaknesses |
+|---|---|---|---|
+| Fixed-size | A count of characters or tokens | Simple, predictable chunk sizes | Cuts through sentences, tables and sections |
+| Recursive | A ranked list of separators, from paragraphs down to characters | Keeps paragraphs and sentences whole when it can | Ignores headings and document structure |
+| Structure-aware | Headings, document elements, HTML tags, code blocks | Chunks follow sections; headings can be attached as metadata | Needs a parser that recovered the structure; section sizes vary |
+| Semantic | Points where the meaning of adjacent sentences changes, measured with embeddings | Chunks follow topic changes | Embeds every sentence group while chunking; results depend on the embedding model and threshold |
+
+### Fixed-size and recursive splitting
+
+The simplest splitter cuts text every *n* characters or tokens. LangChain's text splitters measure length by characters by default, with a default `chunk_size` of 4000 and `chunk_overlap` of 200, and raise an error if the overlap is larger than the chunk size.<Ref name="lc-base" url="https://github.com/langchain-ai/langchain/blob/langchain-text-splitters%3D%3D1.2.0/libs/text-splitters/langchain_text_splitters/base.py" title="langchain_text_splitters/base.py (langchain-text-splitters 1.2.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+Recursive splitting tries separators in order. LangChain's `RecursiveCharacterTextSplitter` uses `["\n\n", "\n", " ", ""]` by default: it splits on blank lines first, then line breaks, then spaces, and finally individual characters, recursing only into pieces that are still too large. `from_language` swaps in separators for a programming language, such as class and function definitions.<Ref name="lc-char" url="https://github.com/langchain-ai/langchain/blob/langchain-text-splitters%3D%3D1.2.0/libs/text-splitters/langchain_text_splitters/character.py" title="langchain_text_splitters/character.py (langchain-text-splitters 1.2.0)" publisher="GitHub" accessDate="2026-12-08" /> LlamaIndex's `SentenceSplitter` prefers to keep complete sentences, with a default chunk size of 1024 tokens and an overlap of 200.<Ref name="li-sent" url="https://github.com/run-llama/llama_index/blob/v0.14.26/llama-index-core/llama_index/core/node_parser/text/sentence.py" title="node_parser/text/sentence.py (LlamaIndex v0.14.26)" publisher="GitHub" accessDate="2026-12-08" /><Ref name="li-const" url="https://github.com/run-llama/llama_index/blob/v0.14.26/llama-index-core/llama_index/core/constants.py" title="constants.py (LlamaIndex v0.14.26)" publisher="GitHub" accessDate="2026-12-08" />
+
+The defaults of different libraries are not comparable: one counts characters and the other counts tokens.
+
+### Structure-aware splitting
+
+Structure-aware chunkers use the structure that a parser recovered. LangChain's `MarkdownHeaderTextSplitter` splits on a configured list of Markdown headers and records the headers each chunk falls under.<Ref name="lc-md" url="https://github.com/langchain-ai/langchain/blob/langchain-text-splitters%3D%3D1.2.0/libs/text-splitters/langchain_text_splitters/markdown.py" title="langchain_text_splitters/markdown.py (langchain-text-splitters 1.2.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+Parsers that produce typed elements chunk the elements rather than raw text. In the `unstructured` library, the `basic` strategy packs consecutive elements into chunks up to a size limit, and `by_title` also starts a new chunk at each `Title` element, so that no chunk mixes text from two sections. `max_characters`, the hard limit, defaults to 500 characters. A `Table` element is never combined with other elements; a table that is too large is split into `TableChunk` elements.<Ref name="unst-chunk" url="https://docs.unstructured.io/open-source/core-functionality/chunking" title="Chunking" publisher="Unstructured" accessDate="2026-12-08" /><Ref name="unst-base" url="https://github.com/Unstructured-IO/unstructured/blob/0.27.39/unstructured/chunking/base.py" title="unstructured/chunking/base.py (0.27.39)" publisher="GitHub" accessDate="2026-12-08" />
+
+Docling's `HierarchicalChunker` produces one chunk per detected document element, merging list items by default, and attaches headers and captions as metadata. Its `HybridChunker` starts from that output and uses a tokenizer, ideally the one of the embedding model, to split chunks that exceed the token limit and to merge adjacent small chunks that share the same headings (`merge_peers`, default `True`). For tables that span chunks, `repeat_table_header` (default `True`) repeats the header row in each chunk.<Ref name="docling-chunk" url="https://docling-project.github.io/docling/concepts/chunking/" title="Chunking" publisher="Docling" accessDate="2026-12-08" /><Ref name="docling-hybrid" url="https://github.com/docling-project/docling-core/blob/v2.110.0/docling_core/transforms/chunker/hybrid_chunker.py" title="docling_core/transforms/chunker/hybrid_chunker.py (v2.110.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+### Semantic splitting
+
+Semantic chunkers place boundaries where the topic changes. LlamaIndex's `SemanticSplitterNodeParser` splits text into sentences, embeds each sentence together with its neighbors (`buffer_size`, default 1), computes the distance between consecutive groups, and breaks where the distance is above a percentile of all distances (`breakpoint_percentile_threshold`, default 95). A lower threshold produces more, smaller chunks.<Ref name="li-sem" url="https://github.com/run-llama/llama_index/blob/v0.14.26/llama-index-core/llama_index/core/node_parser/text/semantic_splitter.py" title="node_parser/text/semantic_splitter.py (LlamaIndex v0.14.26)" publisher="GitHub" accessDate="2026-12-08" />
+
+## Overlap
+
+Overlap repeats the end of one chunk at the start of the next, so that a sentence cut at a boundary still appears whole in one of the two chunks. The cost is duplicated text: more rows to embed and store, and retrieval results that may return near-duplicate passages. Libraries treat it differently: LangChain and LlamaIndex overlap every chunk by default, while `unstructured` defaults to no overlap and, when overlap is set, applies it only to text split from an oversized element unless `overlap_all` is `True`.<Ref name="lc-base" /><Ref name="li-sent" /><Ref name="unst-chunk" />
+
+## Chunk metadata and context
+
+A chunk read alone can lose the context that made it meaningful, such as the section it came from or the product a table describes. A common remedy is to store headings, captions and the source location with each chunk and include some of them in the text that is embedded. Docling's `contextualize` method returns a chunk's text enriched with such metadata, for use as the input to an embedding or generation model.<Ref name="docling-chunk" />
+
+## Example
+
+The following code splits text recursively with LangChain's text splitters, version 1.2.0.<Ref name="lc-char" />
+
+```python
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
+chunks = splitter.split_text(document_text)  # a list of strings
+```
+
+## Chunks as lakehouse tables
+
+On a lakehouse, chunks are usually stored as a table, one row per chunk, with columns such as the source document, the chunk's position, its headings, its page, its text and the chunker name and settings. The embedding goes in another column or a separate table keyed by chunk. Because embeddings and indexes are derived from the chunk table, a change of chunking strategy is a rebuild: write a new chunk table, embed it, and compare retrieval results against the old one before switching. See [unstructured data processing](/wiki/Unstructured_data_processing) for the stages before chunking and [LLM evaluation](/wiki/LLM_evaluation) for measuring the effect of a change.
+
+## Limitations
+
+- **No universal best size.** The right size depends on the documents, the embedding model and the questions asked, so it is usually set by evaluation rather than by a default.
+- **Tables and code.** Text-oriented splitters can separate a table's rows from its header or cut a function in half; structure-aware chunkers and language-specific separators reduce this.
+- **Garbage in.** Chunking cannot fix parsing errors such as interleaved columns; those come from [document parsing](/wiki/Document_parsing).
+
+## See also
+
+- [Document parsing](/wiki/Document_parsing)
+- [Unstructured data processing](/wiki/Unstructured_data_processing)
+- [Retrieval-augmented generation](/wiki/Retrieval-augmented_generation)
+- [Vector search](/wiki/Vector_search)
+- [LLM evaluation](/wiki/LLM_evaluation)
+
+## References
+
+<References />

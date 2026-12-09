@@ -1,0 +1,96 @@
+---
+title: MLflow
+description: MLflow is an open source platform for managing the lifecycle of machine learning models and of applications built on large language models (LLMs) and agents, covering experiment tracking, model packaging and registry, evaluation and tracing.
+categories: [AI agents]
+verified:
+  date: "2026-12-08"
+  against: the mlflow/mlflow GitHub releases (v2.14.0, v3.1.0, v3.7.0, v3.18.0) and source at the v3.18.0 tag (mlflow/store/tracking/__init__.py, mlflow/pyfunc/__init__.py, mlflow/genai/evaluation/base.py), the MLflow documentation (architecture, MLflow Models, Model Registry, tracing), the June 2018 Databricks announcement and the June 2020 Linux Foundation press release
+infobox:
+  type: software
+  developer: MLflow project, a [Linux Foundation](/wiki/Linux_Foundation) project; created by [Databricks](/wiki/Databricks)
+  initial_release: June 2018 (alpha)
+  latest_release: "3.18.0"
+  latest_release_date: "2026-11-04"
+  written_in: Python, TypeScript
+  type_of: Machine learning and generative AI lifecycle platform
+  license: Apache License 2.0
+  website: "[mlflow.org](https://mlflow.org)"
+  repo: "[github.com/mlflow/mlflow](https://github.com/mlflow/mlflow)"
+  related: "[MLflow tracing](/wiki/MLflow_tracing), [LLM evaluation](/wiki/LLM_evaluation), [MLlib](/wiki/MLlib), [Model serving](/wiki/Model_serving)"
+navbox: true
+---
+
+**MLflow** is an open source platform for managing the lifecycle of machine learning models and of applications built on large language models (LLMs) and agents, covering experiment tracking, model packaging and registry, evaluation and tracing.<Ref name="repo" url="https://github.com/mlflow/mlflow" title="mlflow/mlflow" publisher="GitHub" accessDate="2026-12-08" /> MLflow records what was run, with which parameters and data, and what came out, so that a model or an agent can be compared, reproduced and deployed. It is licensed under the Apache License 2.0 and can be self-hosted.<Ref name="repo" /> In an [open lakehouse](/wiki/Open_lakehouse), MLflow sits beside the tables and the [data catalog](/wiki/Data_catalog): training data and features live in tables, and MLflow keeps the experiments, models, traces and evaluation results that refer to them.
+
+## Components
+
+MLflow is a set of loosely coupled parts that share one tracking backend. The project groups them into features for LLMs and agents and features for model training.<Ref name="repo" />
+
+| Component | What it does |
+|---|---|
+| Tracking | Logs runs inside experiments: parameters, metrics, tags and artifacts such as plots and model files |
+| MLflow Models | A standard directory format for packaging a model, described by an `MLmodel` file and one or more flavors |
+| Model Registry | Named, versioned models with aliases, tags and lineage back to the run that produced each version |
+| Tracing | Records the inputs, outputs and intermediate steps of LLM and agent requests; see [MLflow tracing](/wiki/MLflow_tracing) |
+| Evaluation | Scores models and GenAI applications with built-in metrics, LLM judges and custom scorers; see [LLM evaluation](/wiki/LLM_evaluation) |
+| Prompt registry | Versions prompts and supports automated prompt optimization |
+| AI Gateway | An OpenAI-compatible API in front of several LLM providers, with rate limits, fallbacks and cost controls; see [AI gateway](/wiki/AI_gateway) |
+
+### Tracking and the tracking server
+
+The tracking server is a FastAPI server that serves REST APIs for the backend store and the artifact store and hosts the MLflow user interface. The **backend store** holds the metadata of experiments, runs and traces in a database reached through SQLAlchemy; PostgreSQL, MySQL, SQLite and Microsoft SQL Server are supported. The **artifact store** holds large files such as model weights and images, typically in object storage such as Amazon S3.<Ref name="arch" url="https://mlflow.org/docs/latest/self-hosting/architecture/overview/" title="Architecture Overview" publisher="MLflow" accessDate="2026-12-08" />
+
+When no tracking URI is set, MLflow 3.18 writes to a local SQLite database, `sqlite:///mlflow.db`, unless it finds existing data in an older `./mlruns` file store, which it keeps using for backward compatibility.<Ref name="store" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/store/tracking/__init__.py" title="mlflow/store/tracking/__init__.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" /><Ref name="utils" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/tracking/_tracking_service/utils.py" title="mlflow/tracking/_tracking_service/utils.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" /> SQLite became the default backend in MLflow 3.7.0.<Ref name="r370" url="https://github.com/mlflow/mlflow/releases/tag/v3.7.0" title="MLflow 3.7.0 release notes" publisher="GitHub" accessDate="2026-12-08" />
+
+### Models and flavors
+
+An MLflow Model is a directory with an `MLmodel` file at its root. The `MLmodel` file, in YAML, lists the **flavors** the model supports; a flavor tells a downstream tool how to load and use the model, so that tools do not need an integration with every library. Built-in flavors include `sklearn`, `pytorch`, `tensorflow`, `xgboost`, `transformers` and `spark` (for [MLlib](/wiki/MLlib) models). The `python_function` flavor (pyfunc) is the default interface that lets any MLflow Python model be loaded the same way, and a model signature describes the schema of its inputs and outputs.<Ref name="models" url="https://mlflow.org/docs/latest/ml/model/" title="MLflow Models" publisher="MLflow" accessDate="2026-12-08" />
+
+### Model Registry
+
+The Model Registry stores registered models, each with one or more versions. An **alias** is a mutable name that points at one version, so that `models:/MyModel@champion` always loads whichever version currently carries the `champion` alias. Each version records the run or logged model that produced it.<Ref name="registry" url="https://mlflow.org/docs/latest/ml/model-registry/" title="MLflow Model Registry" publisher="MLflow" accessDate="2026-12-08" />
+
+## Use in an open lakehouse
+
+MLflow does not store training data; runs log parameters and artifacts, and the data itself stays in tables such as [Delta Lake](/wiki/Delta_Lake) or [Apache Iceberg](/wiki/Apache_Iceberg) tables. Recording a table's version or snapshot as a run parameter lets a later run read exactly the same data with [time travel](</wiki/Time_travel_(SQL)>).
+
+For batch scoring on [Apache Spark](/wiki/Apache_Spark), `mlflow.pyfunc.spark_udf` wraps a logged pyfunc model as a Spark user-defined function, so a model from the registry can be applied to a [DataFrame](/wiki/DataFrame) read from a lakehouse table.<Ref name="pyfunc" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/pyfunc/__init__.py" title="mlflow/pyfunc/__init__.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+```python
+import mlflow
+
+predict = mlflow.pyfunc.spark_udf(spark, "models:/churn@champion")
+scored = spark.table("sales.customers").withColumn(
+    "churn_score", predict("tenure", "plan", "monthly_spend")
+)
+scored.write.mode("overwrite").saveAsTable("sales.customer_scores")
+```
+
+For agents, traces and evaluation results can be queried back with `mlflow.search_traces`, which returns a pandas DataFrame when pandas is installed, and written to a table for analysis next to the data the agent used.<Ref name="fluent" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/tracing/fluent.py" title="mlflow/tracing/fluent.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+## History
+
+[Databricks](/wiki/Databricks) announced MLflow on 5 June 2018 in a post by [Matei Zaharia](/wiki/Matei_Zaharia) and Cyrielle Simeone. The first release was an alpha with three components: MLflow Tracking, MLflow Projects and MLflow Models.<Ref name="announce" url="https://www.databricks.com/blog/2018/06/05/introducing-mlflow-an-open-source-machine-learning-platform.html" title="Introducing MLflow: an Open Source Machine Learning Platform" publisher="Databricks" author="Matei Zaharia, Cyrielle Simeone" date="2018-06-05" accessDate="2026-12-08" />
+
+On 25 June 2020 the [Linux Foundation](/wiki/Linux_Foundation) announced that MLflow would join it, giving the project a vendor-neutral home with open governance.<Ref name="lf" url="https://www.linuxfoundation.org/press/press-release/the-mlflow-project-joins-linux-foundation" title="The MLflow Project Joins Linux Foundation" publisher="Linux Foundation" date="2020-06-25" accessDate="2026-12-08" />
+
+MLflow 2.14.0, released on 17 June 2024, introduced MLflow Tracing for generative AI applications, with an automatic LangChain integration and fluent and client APIs.<Ref name="r2140" url="https://github.com/mlflow/mlflow/releases/tag/v2.14.0" title="MLflow 2.14.0 release notes" publisher="GitHub" date="2024-06-17" accessDate="2026-12-08" /> MLflow 3, announced with the 3.1.0 release in June 2025, added the `LoggedModel` entity, which tracks models directly instead of only through runs, along with lineage between models, runs, traces, prompts and evaluation metrics, and GenAI evaluation and monitoring.<Ref name="r310" url="https://github.com/mlflow/mlflow/releases/tag/v3.1.0" title="MLflow 3.1.0 release notes" publisher="GitHub" date="2025-06-10" accessDate="2026-12-08" />
+
+MLflow 3.18.0 was released on 4 November 2026. It added automatic grouping of recurring agent failures into issues linked to trace evidence, an experimental skill registry for reusable agent skills, a redesigned evaluation and trace comparison view, and experimental online evaluation of new traces.<Ref name="r3180" url="https://github.com/mlflow/mlflow/releases/tag/v3.18.0" title="MLflow 3.18.0 release notes" publisher="GitHub" date="2026-11-04" accessDate="2026-12-08" />
+
+## Limitations
+
+The MLflow 3.18.0 release notes list breaking changes for SQL backends, including stricter case-sensitive handling on MySQL and SQL Server, and ask users to back up the backend database and run `mlflow db upgrade` before upgrading.<Ref name="r3180" /> Some features documented for MLflow 3 were first available only in Databricks' managed MLflow; the 3.1.0 release notes said this of human feedback annotations at the time.<Ref name="r310" />
+
+## See also
+
+- [MLflow tracing](/wiki/MLflow_tracing)
+- [LLM evaluation](/wiki/LLM_evaluation)
+- [Agent observability](/wiki/Agent_observability)
+- [Model serving](/wiki/Model_serving)
+- [MLlib](/wiki/MLlib)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+
+## References
+
+<References />
