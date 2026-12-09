@@ -1,0 +1,86 @@
+---
+title: Release candidate (ASF)
+description: In Apache Software Foundation projects, a release candidate (RC) is a signed set of packages that a release manager proposes as a release; it is staged for testing, and it becomes an official release only if the project's PMC approves it in a release vote.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the ASF Release Policy, the ASF Infra release distribution policy, the ASF voting process page, the Apache Spark release process page, the v4.3.0 and v4.2.0 RC tags of apache/spark, the Spark 4.3.0 vote threads on dev@spark.apache.org, and a check of the spark-4.3.0.tgz signature and SHA-512 checksum against the Spark KEYS file
+infobox:
+  type: concept
+  also_known_as: RC, RC1, RC2 (numbered candidates)
+  field: Open source release management
+  key_parts: Signed source package, checksums, KEYS file, staging area, release vote, promotion to the release area
+  implementations: "Every [Apache Software Foundation](/wiki/Apache_Software_Foundation) project"
+  related: "[Apache voting](/wiki/Apache_voting), [JIRA (Apache)](</wiki/JIRA_(Apache)>), [Apache Spark](/wiki/Apache_Spark)"
+navbox: true
+---
+
+In [Apache Software Foundation](/wiki/Apache_Software_Foundation) (ASF) projects, a **release candidate** (RC) is a signed set of packages that a release manager proposes as a release; it is staged for testing, and it becomes an official release only if the project's Project Management Committee (PMC) approves it in a release vote.<Ref name="relpol" url="https://www.apache.org/legal/release-policy.html" title="Release Policy" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A project may go through several candidates, numbered RC1, RC2 and so on, before one passes. Users who are not testing development builds are told to wait for the approved release.<Ref name="relpol" />
+
+## What a release candidate is, and is not
+
+The ASF Release Policy separates four kinds of distribution. Only the last is a release.<Ref name="relpol" />
+
+| Package | What it is | Who it is for |
+|---|---|---|
+| Test package | Any package made available to test ongoing development; it is not an Apache release | Discussed only on the project's development lists |
+| Nightly build | Built from a branch, usually once a day, to test the build and give automated testers a common build | Developers and automated tests, not the general public |
+| Release candidate | Packages proposed for approval as a release but not yet approved | Developers, and users who follow the development discussion, who test it and report back |
+| Release | Packages approved by the PMC for the general public | Everyone |
+
+The policy is strict about the line between the last two. Projects must point outsiders to official releases, not to nightly builds, snapshots or release candidates, and must not link test packages from pages meant for end users.<Ref name="relpol" /> "Under no circumstances", the policy says, "are unapproved builds a substitute for releases."<Ref name="relpol" />
+
+## What goes into a candidate
+
+A candidate has the same contents the release will have, because the release is the candidate that passed. Every ASF release must contain one or more source packages that are enough to build and test the release, and a source release should not contain compiled code.<Ref name="relpol" /> Binary packages are optional conveniences, and they must have the same version as the source release and contain only what compiling that source produces.<Ref name="relpol" />
+
+Every package is signed and checksummed:
+
+- **Signature.** Each package has an ASCII-armored detached OpenPGP signature (`.asc`), made by the release manager or by the ASF's automated release infrastructure.<Ref name="relpol" />
+- **Checksums.** Each package has at least one checksum file. New releases must supply SHA-256 or SHA-512 (`.sha256`, `.sha512`) and should not supply MD5 or SHA-1, which are deprecated.<Ref name="dist" url="https://infra.apache.org/release-distribution.html" title="Release distribution policy" publisher="Apache Software Foundation Infrastructure" accessDate="2026-12-08" />
+- **KEYS file.** The project publishes a `KEYS` file in its distribution directory with every public key used to sign its artifacts.<Ref name="dist" />
+- **LICENSE and NOTICE.** In source packages, these files must sit at the root.<Ref name="relpol" />
+
+## Where candidates are staged
+
+Projects stage candidates in the `dev` tree of the ASF distribution repository, at `https://dist.apache.org/repos/dist/dev/<project>/`, which every committer of the project can write to and which is not published to the ASF's content distribution system. After a successful vote, the files are moved from the `dev` tree to the `release` tree to publish them.<Ref name="relpol" /> Java projects can also stage Maven artifacts with the staging features of `repository.apache.org`.<Ref name="relpol" />
+
+Apache Spark follows this pattern. Its release process puts the RC binaries, sources and documentation in the staging SVN repository and a snapshot in the staging Maven repository, and after the vote passes a PMC member moves the binaries from the `dev` directory to the `release` directory; only PMC members can do that move.<Ref name="sparkrel" url="https://spark.apache.org/release-process.html" title="Release Process" publisher="Apache Spark" accessDate="2026-12-08" />
+
+## The RC cycle
+
+1. **Cut the candidate.** The release manager tags the commit (Spark uses tags such as `v4.3.0-rc3`), builds and signs the packages, and stages them.<Ref name="sparkrel" />
+2. **Call the vote.** The release manager emails the project's dev list with a `[VOTE]` subject, links to the tag, the staged files, the KEYS file and the list of fixed issues, and the time the vote closes.<Ref name="sparkrel" /><Ref name="rc3" url="https://lists.apache.org/thread/om9p5coq4z6z9rlmtthflo71ddlr2bg7" title="[VOTE] Release Spark 4.3.0 (RC3)" publisher="dev@spark.apache.org" date="2026-10-27" accessDate="2026-12-08" />
+3. **Test and vote.** The vote should stay open for at least 72 hours. It passes with at least three binding +1 votes and more binding +1 than -1 votes, and it cannot be vetoed.<Ref name="relpol" /> See [Apache voting](/wiki/Apache_voting).
+4. **Fix and repeat, or promote.** If testers find a serious problem, the community usually cancels the vote, and the release manager prepares the next candidate.<Ref name="voting" url="https://www.apache.org/foundation/voting.html" title="Apache Voting Process" publisher="Apache Software Foundation" accessDate="2026-12-08" /> When a vote passes, the release manager sends a `[VOTE][RESULT]` email, moves the files to the release area and, in Spark, tags the passing RC commit with the final version (for example `git tag v1.1.1 v1.1.1-rc2`).<Ref name="sparkrel" />
+
+The number of rounds varies. The apache/spark repository has tags `v4.3.0-rc1` to `v4.3.0-rc3` before `v4.3.0`, and `v4.2.0-rc1` to `v4.2.0-rc6` before `v4.2.0`.<Ref name="tags" url="https://github.com/apache/spark/tags" title="apache/spark tags" publisher="GitHub" accessDate="2026-12-08" /> For Spark 4.3.0, votes were called on RC1 on 31 August 2026, on RC2 on 13 October and on RC3 on 27 October.<Ref name="rc1" url="https://lists.apache.org/thread/6bhgq2w84zrv3sl4wr2zl8p23fvbsfrg" title="[VOTE] Release Spark 4.3.0 (RC1)" publisher="dev@spark.apache.org" date="2026-08-31" accessDate="2026-12-08" /><Ref name="rc2" url="https://lists.apache.org/thread/y7h0v7km0814xb5fg57ght5wtfptn9lt" title="[VOTE] Release Spark 4.3.0 (RC2)" publisher="dev@spark.apache.org" date="2026-10-13" accessDate="2026-12-08" /><Ref name="rc3" /> The RC3 vote passed with 10 +1 votes, 6 of them binding, and Spark 4.3.0 was announced on 30 October 2026.<Ref name="result" url="https://lists.apache.org/thread/631wfyhswlz9361pm3y466g04f7lk6sm" title="[VOTE][RESULT] Release Spark 4.3.0 (RC3)" publisher="dev@spark.apache.org" date="2026-10-30" accessDate="2026-12-08" /><Ref name="news" url="https://spark.apache.org/news/spark-4-3-0-released.html" title="Spark 4.3.0 released" publisher="Apache Spark" date="2026-10-30" accessDate="2026-12-08" />
+
+## Testing a release candidate
+
+Before casting a binding +1, a PMC member is required to download all the signed source packages to their own hardware, check that they meet ASF release policy, validate every signature, compile the source as provided, and test the result on their own platform.<Ref name="relpol" /> Anyone else can test too; their votes are non-binding but encouraged.<Ref name="relpol" />
+
+The first checks are the same for any project: import the project's keys, then check the signature and checksum of each package. These commands check the Spark 4.3.0 source package; for a candidate, the files come from the RC's staging directory instead:
+
+```bash
+curl -O https://downloads.apache.org/spark/KEYS
+gpg --import KEYS
+gpg --verify spark-4.3.0.tgz.asc spark-4.3.0.tgz
+sha512sum -c spark-4.3.0.tgz.sha512
+```
+
+`gpg` should report a good signature from a key in the KEYS file, and `sha512sum` should print `spark-4.3.0.tgz: OK`.
+
+Users help most by running their own workloads. The Spark 4.3.0 RC3 vote email asked Spark users to run an existing workload on the candidate and report regressions; PySpark users could install the candidate's `pyspark` tarball from the staging directory with `pip`, and Java and Scala users could add the staging Maven repository to their build, clearing the artifact cache before and after so that a stale RC is not used later.<Ref name="rc3" /> In Spark, issues found this way are filed in [JIRA](</wiki/JIRA_(Apache)>) with the version as the affected version, and correctness and data-loss issues are treated as blockers for their target versions.<Ref name="contrib" url="https://spark.apache.org/contributing.html" title="Contributing to Spark" publisher="Apache Spark" accessDate="2026-12-08" />
+
+## See also
+
+- [Apache voting](/wiki/Apache_voting)
+- [JIRA (Apache)](</wiki/JIRA_(Apache)>)
+- [SPIP](/wiki/SPIP)
+- [Apache Spark](/wiki/Apache_Spark)
+- [Apache Software Foundation](/wiki/Apache_Software_Foundation)
+
+## References
+
+<References />
