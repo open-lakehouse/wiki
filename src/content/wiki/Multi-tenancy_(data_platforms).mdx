@@ -1,0 +1,83 @@
+---
+title: Multi-tenancy (data platforms)
+description: In a data platform, multi-tenancy is the sharing of one deployment of compute, catalogs and storage by several teams, customers or environments, with each tenant isolated from the others in what it can use, see and access.
+categories: [Concepts, Glossary terms, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: the v4.3.0 tag of apache/spark (docs/job-scheduling.md, docs/running-on-yarn.md, docs/running-on-kubernetes.md), the Apache Hadoop Capacity Scheduler docs, the Kubernetes resource quotas page, the Trino 484 resource groups page, the Iceberg REST catalog OpenAPI spec at apache-iceberg-1.12.0, the Apache Polaris 1.9.1 docs (realm, access control, overview) and the Unity Catalog v0.7.0 docs and API spec
+infobox:
+  type: concept
+  also_known_as: Multitenancy; shared data platform
+  field: Data platform operations
+  key_parts: Compute isolation, catalog isolation, credential isolation
+  implementations: "[Apache Spark](/wiki/Apache_Spark), Apache Hadoop YARN, Kubernetes, [Trino](/wiki/Trino), [Apache Polaris](/wiki/Apache_Polaris), [Unity Catalog](/wiki/Unity_Catalog)"
+  related: "[Data catalog](/wiki/Data_catalog), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Executor](/wiki/Executor), [Dynamic allocation](/wiki/Dynamic_allocation)"
+navbox: true
+---
+
+In a data platform, **multi-tenancy** is the sharing of one deployment of compute, catalogs and storage by several teams, customers or environments, with each tenant isolated from the others in what it can use, see and access. A tenant can be a business unit, an external customer or an environment such as development and production. In an [open lakehouse](/wiki/Open_lakehouse) the isolation has three layers that are configured in different systems: compute (who gets which share of the cluster), the [catalog](/wiki/Data_catalog) (which tables a tenant can see and change) and credentials (which storage paths a tenant's engine can read or write).
+
+## Why the layers are separate
+
+In a lakehouse, tables are files in object storage, the catalog records where each table's metadata lives, and any engine with storage access can read the files directly. Isolating compute therefore does not isolate data, and a catalog grant is not enforced if engines hold their own long-lived storage keys. A multi-tenant design has to decide, for each layer, whether tenants share it and how the sharing is controlled.
+
+## Compute isolation
+
+### Within a Spark application
+
+Each [Apache Spark](/wiki/Apache_Spark) application gets its own set of [executor](/wiki/Executor) processes, which run tasks and store data only for that application; Spark has no memory sharing between applications.<Ref name="sched" url="https://spark.apache.org/docs/4.3.0/job-scheduling.html" title="Job Scheduling (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A long-running application that serves many users, such as a SQL or [Spark Connect](/wiki/Spark_Connect) server, shares one set of executors among them.
+
+Inside one application, jobs run in first-in, first-out (FIFO) order by default. Setting `spark.scheduler.mode` to `FAIR` turns on the fair scheduler, which the Spark documentation describes as best for multi-user settings. Jobs can be grouped into **pools** by setting the `spark.scheduler.pool` local property in the submitting thread. Each pool has a `schedulingMode` (FIFO or FAIR), a `weight` (default 1) and a `minShare` in CPU cores (default 0), set in a `fairscheduler.xml` file.<Ref name="sched" /> Pools divide task slots; they do not limit memory or isolate failures, because all pools share the same executors.
+
+### Between applications
+
+Spark leaves sharing between applications to the cluster manager. On standalone, YARN and Kubernetes the basic option is static partitioning, where each application is given a maximum amount of resources, for example with `spark.cores.max` on standalone or the executor count, cores and memory on YARN and Kubernetes. [Dynamic allocation](/wiki/Dynamic_allocation) lets an application return idle executors to the shared cluster.<Ref name="sched" />
+
+- **YARN queues.** A Spark application on YARN is submitted to the queue named by `spark.yarn.queue` (default `default`).<Ref url="https://spark.apache.org/docs/4.3.0/running-on-yarn.html" title="Running Spark on YARN (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The YARN Capacity Scheduler is designed to run a shared, multi-tenant cluster: hierarchical queues give each organization a capacity guarantee, free capacity can be lent to other queues, and each queue has access control lists (ACLs) that decide who can submit to it.<Ref name="yarn" url="https://hadoop.apache.org/docs/stable/hadoop-yarn/hadoop-yarn-site/CapacityScheduler.html" title="Hadoop: Capacity Scheduler" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Kubernetes namespaces and quotas.** [Spark on Kubernetes](/wiki/Spark_on_Kubernetes) launches driver and executor pods in the namespace set by `spark.kubernetes.namespace` (default `default`), and the Spark documentation names namespaces combined with ResourceQuota as the way to control sharing of a cluster.<Ref url="https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html" title="Running Spark on Kubernetes (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A ResourceQuota limits the total resources and the number of objects in one namespace.<Ref name="quota" url="https://kubernetes.io/docs/concepts/policy/resource-quotas/" title="Resource Quotas" publisher="The Kubernetes Authors" accessDate="2026-12-08" />
+
+### Shared query engines
+
+A [Trino](/wiki/Trino) cluster is shared by all its users, and divides its capacity with **resource groups**. A query belongs to one resource group and uses resources from that group and its parents. Each group has a required `hardConcurrencyLimit` and `maxQueued`, and optional limits such as `softMemoryLimit` and `softCpuLimit`. Selector rules match a query to a group by regular expressions on fields such as `user`, `userGroup` and `source`.<Ref name="trino" url="https://trino.io/docs/current/admin/resource-groups.html" title="Resource groups (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+## Catalog isolation
+
+The catalog decides which tables each tenant can see. Catalogs commonly separate tenants by giving each its own top-level container and granting privileges on it.
+
+- **[Iceberg REST catalog](/wiki/Iceberg_REST_catalog).** The specification has multi-level namespaces and an optional `prefix` in every route, so one server can host several catalogs. It defines authentication with OAuth2 or bearer tokens and a 403 Forbidden response for an authenticated user without the needed permissions, but it does not define a privilege model; each server defines its own.<Ref name="rest" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="Apache Iceberg REST Catalog API (rest-catalog-open-api.yaml, tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **[Apache Polaris](/wiki/Apache_Polaris).** A **realm** partitions one Polaris deployment so that teams, environments or organizations operate independently; principals' credentials belong to one realm, and the realm is resolved from request headers.<Ref url="https://polaris.apache.org/releases/1.9.1/realm/" title="Realm (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Within a realm, privileges are granted to catalog roles, catalog roles to principal roles, and principal roles to principals.<Ref url="https://polaris.apache.org/releases/1.9.1/managing-security/access-control/" title="Role-Based Access Control (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **[Unity Catalog](/wiki/Unity_Catalog) (open source).** Assets have three-part names, `catalog.schema.table`. When authentication is enabled, an admin grants privileges such as `USE CATALOG` and `CREATE CATALOG` to users on securables such as a catalog or the metastore.<Ref name="ucpriv" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/server/users-privileges.md" title="Users and Privileges (Unity Catalog v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+
+## Credential isolation
+
+If every engine holds a key that can read the whole bucket, catalog grants only advise. **Credential vending** closes that gap: the catalog keeps the storage identity and, after an authorization check, gives the engine a short-lived credential for one table or path.
+
+- The Iceberg REST specification lets a client request delegated access with the `X-Iceberg-Access-Delegation` header (`vended-credentials` or `remote-signing`). Vended credentials come back in the `storage-credentials` field of the load-table response, and a separate `/credentials` route loads fresh ones for a table.<Ref name="rest" />
+- Polaris vends temporary storage credentials to the query engine, and configures the storage type and credentials per catalog.<Ref url="https://polaris.apache.org/releases/1.9.1/" title="Overview (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://polaris.apache.org/releases/1.9.1/entities/" title="Entities (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- Unity Catalog's API has routes for temporary table, volume, model version and path credentials (for example `POST /temporary-table-credentials`).<Ref url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/api/all.yaml" title="Unity Catalog API (api/all.yaml, v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" /> Its server documentation advises using cloud storage, where the server vends credentials scoped to each location, for a deployment shared by users who should not have each other's file access.<Ref url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/server/configuration.md" title="Server configuration (Unity Catalog v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+
+## Comparison of isolation mechanisms
+
+| Layer | Mechanism | Unit of isolation | What it limits | What it does not isolate |
+|---|---|---|---|---|
+| Compute | Spark fair scheduler pools | Pool inside one application | Share of task slots (`weight`, `minShare`)<Ref name="sched" /> | Memory, failures, credentials: pools share executors |
+| Compute | YARN Capacity Scheduler | Queue | Capacity share; who may submit (ACLs)<Ref name="yarn" /> | Data access |
+| Compute | Kubernetes ResourceQuota | Namespace | Total resources and object counts<Ref name="quota" /> | Data access |
+| Compute | Trino resource groups | Resource group | Running and queued queries, memory and CPU<Ref name="trino" /> | Worker processes, which all queries share |
+| Catalog | Polaris realms and RBAC | Realm, catalog | Which principals can act on which catalogs, namespaces and tables | Compute |
+| Catalog | Unity Catalog privileges | Catalog, schema, asset | Which users can use or create assets<Ref name="ucpriv" /> | Compute |
+| Credentials | Credential vending | Table or path | Which storage locations an engine can read or write | Rows and columns inside a file |
+
+## See also
+
+- [Data catalog](/wiki/Data_catalog)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Apache Polaris](/wiki/Apache_Polaris)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Spark on Kubernetes](/wiki/Spark_on_Kubernetes)
+- [Spark on YARN](/wiki/Spark_on_YARN)
+- [Dynamic allocation](/wiki/Dynamic_allocation)
+
+## References
+
+<References />

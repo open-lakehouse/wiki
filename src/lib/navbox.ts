@@ -306,6 +306,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     links: [
       "Table maintenance",
       "Compaction",
+      "Data compaction scheduling",
       "Snapshot expiration",
       "Orphan files",
       "Data skipping",
@@ -410,6 +411,19 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "TPC-H",
       "TPC-DS",
       "ClickBench",
+    ],
+  },
+  {
+    group: "Operations",
+    links: [
+      "Upgrade paths",
+      "Java versions for Spark",
+      "Python versions for PySpark",
+      ["Out-of-memory errors (Spark)", "Out-of-memory errors"],
+      "File listing on object storage",
+      ["Multi-tenancy (data platforms)", "Multi-tenancy"],
+      "Disaster recovery for table formats",
+      "Table replication",
     ],
   },
   {
