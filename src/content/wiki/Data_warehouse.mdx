@@ -1,0 +1,66 @@
+---
+title: Data warehouse
+description: A data warehouse is a database system built for analytical queries over data collected from operational systems, which it stores in a defined schema (schema-on-write) for business intelligence and reporting.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the CIDR 2021 lakehouse paper; the Amazon Redshift Database Developer Guide (Iceberg querying, Iceberg writes and Redshift Spectrum external tables); the BigQuery docs on Iceberg managed tables, Iceberg external tables and Delta Lake external tables; the Microsoft Fabric Data Warehouse overview; the Snowflake Apache Iceberg tables guide
+infobox:
+  type: concept
+  also_known_as: Enterprise data warehouse (EDW)
+  field: Data management, business intelligence
+  key_parts: Schema-on-write tables, SQL engine, loading (ETL or ELT) from operational systems, data marts
+  implementations: Amazon Redshift, Google BigQuery, Microsoft Fabric Data Warehouse, Snowflake, Teradata
+  related: "[Data lake](/wiki/Data_lake), [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse), [Open lakehouse](/wiki/Open_lakehouse), [Open table format](/wiki/Open_table_format)"
+navbox: true
+---
+
+A **data warehouse** is a database system built for analytical queries over data collected from operational systems, which it stores in a defined schema (schema-on-write) for business intelligence (BI) and reporting. The CIDR 2021 lakehouse paper describes the first data warehouses as centralized stores that collected data from operational databases for decision support and BI, with schema-on-write so that the data model suited downstream BI use.<Ref name="cidr" url="https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf" title="Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics" author="Michael Armbrust, Ali Ghodsi, Reynold Xin, Matei Zaharia" publisher="CIDR 2021" date="2021-01" accessDate="2026-12-08" /> Cloud data warehouses separate storage from compute, and several of them now read or write [open table formats](/wiki/Open_table_format) such as [Apache Iceberg](/wiki/Apache_Iceberg) and [Delta Lake](/wiki/Delta_Lake), which blurs the line between a warehouse and an [open lakehouse](/wiki/Open_lakehouse).
+
+## What does a data warehouse do?
+
+A data warehouse holds a curated, integrated copy of data from systems such as order processing, billing and customer databases. Data is loaded on a schedule or continuously, through extract, transform and load (ETL) or extract, load and transform (ELT) jobs, into tables whose schema is defined before the data arrives. A SQL engine then runs aggregations, joins and reports over those tables.
+
+A subset of a warehouse built for one team or subject area is called a data mart. In the two-tier architecture described by the CIDR paper, raw data first lands in a [data lake](/wiki/Data_lake), and a subset is then loaded into a warehouse such as Teradata, Amazon Redshift or Snowflake for the most important BI workloads.<Ref name="cidr" />
+
+## How did data warehouses change?
+
+The CIDR paper names two problems that first-generation warehouses hit about a decade before it was written. They usually coupled compute and storage in an on-premises appliance, so organizations paid for peak load and peak data volume. And they could not store or query unstructured data such as video, audio and text documents.<Ref name="cidr" />
+
+Cloud data warehouses answered the first problem by separating storage from compute. For example, Microsoft's documentation for Fabric Data Warehouse states that its storage and compute are separated.<Ref name="fabric" url="https://learn.microsoft.com/en-us/fabric/data-warehouse/data-warehousing" title="What Is Fabric Data Warehouse?" publisher="Microsoft Learn" accessDate="2026-12-08" /> The second problem led to the data lake, and later to the lakehouse.
+
+The CIDR paper also notes that "virtually all the major data warehouses" added support for external tables in Parquet and ORC, so that the warehouse's SQL engine could query data lake files. The authors argue that this alone does not make lake tables easier to manage and that such connectors often perform worse than the warehouse's internal format.<Ref name="cidr" />
+
+## Which data warehouses support open table formats?
+
+As of December 2026, the main cloud data warehouses support open table formats to different degrees. The table lists each system's documented support; it is not a feature ranking.
+
+| Warehouse | Apache Iceberg | Delta Lake | Where the data lives |
+|---|---|---|---|
+| Amazon Redshift | Queries Iceberg tables cataloged in the AWS Glue Data Catalog, including Iceberg format versions 1, 2 and 3, with time travel and multi-statement transactions;<Ref name="rs-query" url="https://docs.aws.amazon.com/redshift/latest/dg/querying-iceberg.html" title="Using Apache Iceberg tables with Amazon Redshift" publisher="Amazon Web Services" accessDate="2026-12-08" /> creates and writes Iceberg tables in Amazon S3 and S3 table buckets, registered with the Glue Data Catalog<Ref name="rs-write" url="https://docs.aws.amazon.com/redshift/latest/dg/iceberg-writes.html" title="Writing to Apache Iceberg tables (Amazon Redshift)" publisher="Amazon Web Services" accessDate="2026-12-08" /> | Redshift Spectrum external tables over a Delta Lake manifest, which must be generated before querying and gives only partition-level consistency<Ref name="rs-spectrum" url="https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-external-tables.html" title="External tables for Redshift Spectrum" publisher="Amazon Web Services" accessDate="2026-12-08" /> | Amazon S3 |
+| Google BigQuery | Managed Iceberg tables with DML and streaming writes, stored in a Cloud Storage bucket the user owns;<Ref name="bq-managed" url="https://docs.cloud.google.com/bigquery/docs/iceberg-tables" title="Apache Iceberg managed tables (BigQuery)" publisher="Google Cloud" accessDate="2026-12-08" /> read-only Iceberg external tables<Ref name="bq-ext" url="https://docs.cloud.google.com/bigquery/docs/iceberg-external-tables" title="Create Apache Iceberg external tables (BigQuery)" publisher="Google Cloud" accessDate="2026-12-08" /> | BigLake external tables for Delta Lake, with reader version 3, deletion vectors and column mapping<Ref name="bq-delta" url="https://docs.cloud.google.com/bigquery/docs/create-delta-lake-table" title="Create BigLake external tables for Delta Lake (BigQuery)" publisher="Google Cloud" accessDate="2026-12-08" /> | Google Cloud Storage |
+| Microsoft Fabric Data Warehouse | Not listed on the cited overview page | Native: all warehouse data is stored as Delta tables (Parquet files with a transaction log) in OneLake<Ref name="fabric" /> | OneLake |
+| Snowflake | Iceberg tables that use Snowflake as the catalog (read and write) or an external catalog through a catalog integration, including Iceberg REST catalogs and the AWS Glue Data Catalog; data files are Parquet<Ref name="sf" url="https://docs.snowflake.com/en/user-guide/tables-iceberg" title="Apache Iceberg tables" publisher="Snowflake" accessDate="2026-12-08" /> | Iceberg tables created from Delta table files in object storage through a catalog integration<Ref name="sf" /> | Snowflake-managed storage, or an external volume on Amazon S3, Google Cloud Storage or Azure Storage<Ref name="sf" /> |
+
+Support usually comes with limits. For example, Redshift cannot use `COPY` to load an Iceberg table into a local table,<Ref name="rs-query" /> BigQuery runs only one mutating DML statement per managed Iceberg table at a time,<Ref name="bq-managed" /> and Snowflake supports fewer platform features on Iceberg tables that use an external catalog than on those that use Snowflake as the catalog.<Ref name="sf" /> Check each vendor's documentation for the current list.
+
+## Data warehouse vs data lake
+
+A data warehouse stores structured data in its own managed tables and applies the schema on write; a data lake stores raw files in open formats and applies the schema on read.<Ref name="cidr" /> The [Data lake](/wiki/Data_lake) page has a three-way comparison with the lakehouse, and [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse) compares those two in detail.
+
+## Is a cloud warehouse with Iceberg tables a lakehouse?
+
+The terms overlap. The CIDR paper defines a lakehouse as a system on low-cost, directly accessible storage that also offers warehouse features such as ACID transactions, versioning, indexing, caching and query optimization.<Ref name="cidr" /> A warehouse that keeps Iceberg or Delta tables in the user's own object storage, and lets other engines read them, meets much of that definition for those tables. Microsoft describes Fabric Data Warehouse as "a lake warehouse" for this reason.<Ref name="fabric" /> Tables in the warehouse's internal format remain readable only through the warehouse.
+
+## See also
+
+- [Data lake](/wiki/Data_lake)
+- [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse)
+- [Open lakehouse](/wiki/Open_lakehouse)
+- [Open table format](/wiki/Open_table_format)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Medallion architecture](/wiki/Medallion_architecture)
+
+## References
+
+<References />

@@ -15,6 +15,9 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Open table format",
       "Data catalog",
       "Medallion architecture",
+      "Data lake",
+      "Data warehouse",
+      "Lakehouse vs data warehouse",
       "Write-audit-publish",
     ],
   },
@@ -360,6 +363,12 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "Performance and cost",
+    links: [
+      "Egress costs",
+    ],
+  },
+  {
     group: "Storage",
     links: [
       "Object storage",
@@ -372,6 +381,16 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "HDFS",
       "Storage and compute separation",
       "Tiered storage",
+    ],
+  },
+  {
+    group: "Infrastructure",
+    links: [
+      "Kubernetes for data workloads",
+      ["Spot instances (data processing)", "Spot instances"],
+      "Cluster autoscaling",
+      "Local development lakehouse",
+      "Docker Compose lakehouse",
     ],
   },
   {

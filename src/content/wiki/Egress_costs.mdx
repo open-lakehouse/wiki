@@ -1,0 +1,82 @@
+---
+title: Egress costs
+description: Egress costs are the charges a cloud provider bills for data that leaves a boundary it meters, such as a region, an availability zone or the provider's network. In a lakehouse they decide where engines can read shared tables cheaply.
+categories: [Concepts, Glossary terms, Object storage]
+verified:
+  date: "2026-12-08"
+  against: the Amazon S3 pricing page, the Amazon VPC pricing page (NAT gateway), the AWS Cost and Usage Report guide on data transfer charges, the Amazon S3 and Google Cloud Storage Requester Pays docs, the Google Cloud network and Cloud Storage pricing pages, the Azure bandwidth pricing page, the Cloudflare R2 pricing page, HADOOP-14661 and Constants.java at rel/release-3.4.2 of apache/hadoop, S3FileIOProperties.java at apache-iceberg-1.12.0, KIP-392 and KAFKA-8443, and the AWS News Blog post of 5 March 2024
+infobox:
+  type: concept
+  also_known_as: Data transfer out (DTO), data transfer charges, bandwidth charges
+  field: Cloud infrastructure, data platform cost
+  key_parts: Internet egress, inter-region transfer, inter-zone transfer, NAT and gateway processing, Requester Pays
+  related: "[Open lakehouse](/wiki/Open_lakehouse), [Object storage](/wiki/Object_storage), [Storage and compute separation](/wiki/Storage_and_compute_separation), [Kubernetes for data workloads](/wiki/Kubernetes_for_data_workloads)"
+navbox: true
+---
+
+**Egress costs** are the charges a cloud provider bills for data that leaves a boundary it meters, such as a region, an availability zone or the provider's network. Data coming in is usually free and data going out is not: Amazon Web Services (AWS) states that there is no charge for data transfer from the internet into AWS, and Azure lists inbound data transfer as free.<Ref name="cur" url="https://docs.aws.amazon.com/cur/latest/userguide/cur-data-transfers-charges.html" title="Understanding data transfer charges" publisher="Amazon Web Services" accessDate="2026-12-08" /><Ref name="azbw" url="https://azure.microsoft.com/en-us/pricing/details/bandwidth/" title="Bandwidth pricing" publisher="Microsoft Azure" accessDate="2026-12-08" /> In an [open lakehouse](/wiki/Open_lakehouse), where several engines, accounts or clouds read the same tables from [object storage](/wiki/Object_storage), egress costs often decide where each engine should run.
+
+## Which data transfers are charged?
+
+The three large providers meter similar boundaries, with different prices and some different free cases. The table summarizes what each provider's pricing pages say; exact rates depend on region, volume tier and contract, and are on the cited pages.
+
+| Transfer | AWS | Google Cloud | Azure |
+|---|---|---|---|
+| **Into the cloud from the internet** | Free<Ref name="cur" /> | No charge for inbound data transfer, though services that process it (load balancers, Cloud NAT) may charge<Ref name="gcpnet" url="https://cloud.google.com/vpc/network-pricing" title="Network pricing" publisher="Google Cloud" accessDate="2026-12-08" /> | Free<Ref name="azbw" /> |
+| **Out to the internet** | Charged; the first 100 GB per month, summed across services and regions, is free<Ref name="s3price" url="https://aws.amazon.com/s3/pricing/" title="Amazon S3 pricing" publisher="Amazon Web Services" accessDate="2026-12-08" /> | Charged by source region and destination, with Premium and Standard network tiers<Ref name="gcpnet" /> | Charged; the first 100 GB per month is free, and there are separate rates for Microsoft's network and for routing over a transit ISP network<Ref name="azbw" /> |
+| **Between regions** | Charged on the data leaving the source region; the data arriving in the destination region is free<Ref name="cur" /> | Charged by source and destination<Ref name="gcpnet" /> | Charged by continent group; outbound is charged and inbound is free<Ref name="azbw" /> |
+| **Between zones of one region** | Charged in both directions for each metered resource; some services have free in-region traffic<Ref name="cur" /> | VM-to-VM traffic to a different zone is charged per GiB; Cloud Storage reads from a bucket in the same location are free, and zones of one region count as the same location<Ref name="gcpnet" /><Ref name="gcs" url="https://cloud.google.com/storage/pricing" title="Cloud Storage pricing" publisher="Google Cloud" accessDate="2026-12-08" /> | Transfer within the same availability zone is free<Ref name="azbw" /> |
+
+Object storage reads inside one region are usually the cheap case. On AWS, data transferred from an S3 bucket to any AWS service in the same region is free, as is transfer between S3 buckets in the same region.<Ref name="s3price" /> The cost appears when the reader is somewhere else: in another region, another cloud, or on premises.
+
+## Why do lakehouses with several engines run into egress costs?
+
+A lakehouse separates storage from compute, so the bytes an engine reads travel over the network on every query. When every engine runs in the bucket's region, those reads are mostly free of transfer charges. Egress costs grow in three common setups:
+
+- **Cross-region readers.** A team in another region queries a table directly instead of reading a local copy. Every scan pays inter-region transfer on the bytes read, which with a [columnar format](/wiki/Apache_Parquet) is the projected columns of the files that survive [partition pruning](/wiki/Partition_pruning).
+- **Cross-cloud engines.** An engine in one cloud reads a table stored in another. The storage provider bills internet egress for the bytes read, to the bucket owner unless Requester Pays is on.
+- **Cross-zone traffic inside a cluster.** Distributed engines move data between their own nodes, for example during a [shuffle](/wiki/Shuffle), and on AWS traffic between availability zones is charged in both directions.<Ref name="cur" /> Placing a cluster in one zone avoids that charge at the cost of zone-level resilience.
+
+Apache Kafka addresses the cross-zone case for consumers. KIP-392 lets a consumer fetch from the closest replica instead of the partition leader, using the consumer's `client.rack` setting and a broker-side `RackAwareReplicaSelector`; its motivation names availability zones treated as data centers.<Ref url="https://cwiki.apache.org/confluence/display/KAFKA/KIP-392%3A+Allow+consumers+to+fetch+from+closest+replica" title="KIP-392: Allow consumers to fetch from closest replica" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The feature shipped in Kafka 2.4.0 (KAFKA-8443).<Ref url="https://issues.apache.org/jira/browse/KAFKA-8443" title="KAFKA-8443: Allow broker to select a preferred read replica for consumer" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" />
+
+## What other network charges apply?
+
+Network gateways can charge for traffic even when the transfer itself is free. On AWS, a NAT gateway bills per hour and per gigabyte processed, whatever the source or destination. The VPC pricing page's own example sends data from an EC2 instance through a NAT gateway to S3 in the same region: there is no data transfer charge, but the NAT processing charge applies. The page points to a gateway VPC endpoint, which has no hourly or data processing charge, as the way to avoid it.<Ref name="vpc" url="https://aws.amazon.com/vpc/pricing/" title="Amazon VPC pricing" publisher="Amazon Web Services" accessDate="2026-12-08" /> Engines in private subnets that read S3 through a NAT gateway therefore pay per byte they scan.
+
+Replication is also billed as transfer. For S3 Cross-Region Replication, the bucket owner pays inter-region data transfer out from the source to each destination region.<Ref name="s3price" />
+
+## What is a Requester Pays bucket?
+
+Requester Pays moves the access charges of a bucket from its owner to the reader. On Amazon S3, the requester pays for requests and data download and the bucket owner always pays for storage. Every request must be authenticated, anonymous access is not allowed, and requesters must accept the charges by sending the `x-amz-request-payer` header or the `RequestPayer` parameter.<Ref name="s3rp" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/RequesterPaysBuckets.html" title="Using Requester Pays general purpose buckets for storage transfers and usage" publisher="Amazon Web Services" accessDate="2026-12-08" /> Google Cloud Storage works the same way: storage charges stay with the bucket's project, while access charges, including network usage for reading data, go to the billing project named in the request.<Ref url="https://cloud.google.com/storage/docs/requester-pays" title="Requester Pays" publisher="Google Cloud" accessDate="2026-12-08" />
+
+Engines must be told to send the header. The Hadoop S3A connector, used by Apache Spark and other Hadoop-based engines, has `fs.s3a.requester.pays.enabled` (default `false`), added in Hadoop 3.3.5 by HADOOP-14661.<Ref url="https://github.com/apache/hadoop/blob/rel/release-3.4.2/hadoop-tools/hadoop-aws/src/main/java/org/apache/hadoop/fs/s3a/Constants.java" title="Constants.java (hadoop-aws, rel/release-3.4.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://issues.apache.org/jira/browse/HADOOP-14661" title="HADOOP-14661: S3A to support Requester Pays Buckets" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" />
+
+```text
+spark.hadoop.fs.s3a.requester.pays.enabled  true
+```
+
+Requester Pays shifts who pays for egress; it does not reduce the cost. It suits public or shared datasets, the examples AWS gives being large reference, geospatial and web crawl datasets.<Ref name="s3rp" />
+
+## How do lakehouse designs reduce egress costs?
+
+- **Run compute next to the data.** Engines in the bucket's region read it without transfer charges on the major clouds.<Ref name="s3price" /><Ref name="gcs" />
+- **Replicate instead of reading remotely.** A table read often from another region can be copied there once, paying transfer once instead of per query. The copy then has to be kept consistent, which an [open table format](/wiki/Open_table_format) and its [catalog](/wiki/Data_catalog) do not do on their own.
+- **Read fewer bytes.** Column projection, partition pruning and [predicate pushdown](/wiki/Predicate_pushdown) cut the bytes scanned, and so the bytes billed.
+- **Configure engines for the network path.** Apache Iceberg's `S3FileIO` maps buckets to S3 access points with `s3.access-points.<bucket>` and has `s3.cross-region-access-enabled` (default `false`) for buckets in another region.<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/aws/src/main/java/org/apache/iceberg/aws/s3/S3FileIOProperties.java" title="S3FileIOProperties.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Gateway endpoints remove NAT charges on AWS.<Ref name="vpc" />
+- **Choose storage with different pricing.** Some S3-compatible services price transfer differently; Cloudflare R2's pricing page states that there are no charges for egress for any storage class.<Ref url="https://developers.cloudflare.com/r2/pricing/" title="R2 pricing" publisher="Cloudflare" accessDate="2026-12-08" />
+
+## Egress when leaving a cloud
+
+Egress costs also affect moving data off a provider. On 5 March 2024 AWS announced that it waives data transfer out to the internet charges for customers moving their data out of AWS; customers ask AWS Support, and AWS gives credits for the migrated data. The post connects the change to the European Data Act.<Ref url="https://aws.amazon.com/blogs/aws/free-data-transfer-out-to-internet-when-moving-out-of-aws/" title="Free data transfer out to internet when moving out of AWS" author="Sébastien Stormacq" publisher="Amazon Web Services" date="2024-03-05" accessDate="2026-12-08" /> The waiver covers a one-time move, not the ongoing reads of a multi-cloud lakehouse.
+
+## See also
+
+- [Open lakehouse](/wiki/Open_lakehouse)
+- [Object storage](/wiki/Object_storage)
+- [Storage and compute separation](/wiki/Storage_and_compute_separation)
+- [Kubernetes for data workloads](/wiki/Kubernetes_for_data_workloads)
+- [Shuffle](/wiki/Shuffle)
+
+## References
+
+<References />

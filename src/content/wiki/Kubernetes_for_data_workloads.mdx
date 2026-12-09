@@ -1,0 +1,84 @@
+---
+title: Kubernetes for data workloads
+description: Kubernetes for data workloads is the practice of running data engines such as Apache Spark, Apache Flink and Trino on Kubernetes, using operators for lifecycle, batch schedulers and queues for admission, and autoscalers and spot nodes for cost.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: docs/running-on-kubernetes.md at tag v4.3.0 of apache/spark, the release-1.16.1 tag of apache/flink-kubernetes-operator (docs/concepts/autoscaling.md, docs/custom-resource/overview.md, docs/managing/autoscaler.md, docs/deployment/compatibility.md), the Trino 484 Kubernetes installation page and charts/trino/values.yaml at trino-1.45.0 of trinodb/charts, the Kueue overview, the CNCF Volcano project page, the YuniKorn 1.10.0 docs and ASF committee data, the Kubernetes autoscaling and node autoscaling pages, the Karpenter disruption docs, and GitHub releases of the projects named
+infobox:
+  type: concept
+  also_known_as: Data on Kubernetes, data platforms on Kubernetes
+  field: Cluster management for distributed data processing
+  key_parts: Operators and custom resources, batch schedulers and job queues, pod and node autoscaling, spot or preemptible nodes, local and shuffle storage
+  implementations: "[Spark on Kubernetes](/wiki/Spark_on_Kubernetes), [Kubernetes Operator for Apache Spark](/wiki/Kubernetes_Operator_for_Apache_Spark), Flink Kubernetes Operator, Trino Helm chart, Volcano, Apache YuniKorn, Kueue"
+  related: "[Cluster autoscaling](/wiki/Cluster_autoscaling), [Spot instances (data processing)](</wiki/Spot_instances_(data_processing)>), [Dynamic allocation](/wiki/Dynamic_allocation), [Executor decommissioning](/wiki/Executor_decommissioning)"
+navbox: true
+---
+
+**Kubernetes for data workloads** is the practice of running data engines such as [Apache Spark](/wiki/Apache_Spark), [Apache Flink](/wiki/Apache_Flink) and [Trino](/wiki/Trino) on Kubernetes, using operators for lifecycle, batch schedulers and queues for admission, and autoscalers and spot nodes for cost. Kubernetes was built around long-running services, while data jobs start many short-lived pods, need all of them at once, and keep intermediate data on local disk. Most of the tooling described on this page exists to close that gap. This page is an overview; the linked articles go into each part.
+
+## How do data engines run on Kubernetes?
+
+Each engine maps its own processes onto pods in a different way:
+
+- **Spark.** Kubernetes is one of Spark's cluster managers. The driver runs in a pod and asks the Kubernetes API server for executor pods directly.<Ref name="k8s" url="https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html" title="Running Spark on Kubernetes (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See [Spark on Kubernetes](/wiki/Spark_on_Kubernetes).
+- **Flink.** A Flink cluster's JobManager and TaskManagers run as pods, usually managed by the Flink Kubernetes Operator, which supports both native and standalone Kubernetes modes.<Ref name="flinkover" url="https://nightlies.apache.org/flink/flink-kubernetes-operator-docs-release-1.16/docs/concepts/overview/" title="Overview (Flink Kubernetes Operator 1.16)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Trino.** A Trino cluster is a long-running service. The project's Helm chart creates a coordinator and a deployment of workers, with the worker count set by `server.workers`.<Ref name="trinok8s" url="https://trino.io/docs/current/installation/kubernetes.html" title="Trino in a Kubernetes cluster with Helm (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+The difference matters for scaling. A Spark application or a Flink job owns its pods and releases them when it ends; a Trino cluster's workers are shared by every query and are scaled as a deployment.
+
+## What do operators do?
+
+An operator is a controller that manages an application through Kubernetes custom resources: the user declares the desired state in YAML and the controller creates pods and reconciles them toward it. The main operators for data engines are:
+
+| | Apache Spark Kubernetes Operator | Kubeflow Spark Operator | Flink Kubernetes Operator |
+|---|---|---|---|
+| **Home** | Apache Spark subproject<Ref name="r110" url="https://github.com/apache/spark-kubernetes-operator/releases/tag/1.1.0" title="Release 1.1.0" publisher="apache/spark-kubernetes-operator on GitHub" date="2026-11-12" accessDate="2026-12-08" /> | Kubeflow community<Ref name="kfreadme" url="https://github.com/kubeflow/spark-operator/blob/v2.6.1/README.md" title="Kubeflow Spark Operator README (tag v2.6.1)" publisher="kubeflow/spark-operator on GitHub" accessDate="2026-12-08" /> | Apache Flink subproject<Ref name="flinkover" /> |
+| **Custom resources** | `SparkApplication`, `SparkCluster`<Ref url="https://github.com/apache/spark-kubernetes-operator/blob/1.1.0/docs/spark_custom_resources.md" title="Spark Operator API (docs/spark_custom_resources.md at 1.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `SparkApplication`, `ScheduledSparkApplication`, `SparkConnect`<Ref url="https://github.com/kubeflow/spark-operator/tree/v2.6.1/config/crd/bases" title="config/crd/bases (tag v2.6.1)" publisher="kubeflow/spark-operator on GitHub" accessDate="2026-12-08" /> | `FlinkDeployment`, `FlinkSessionJob`, `FlinkStateSnapshot` (experimental), `FlinkBlueGreenDeployment` (experimental)<Ref name="flinkcr" url="https://github.com/apache/flink-kubernetes-operator/blob/release-1.16.1/docs/content/docs/custom-resource/overview.md" title="Custom resource overview (release-1.16.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Built-in autoscaling** | Uses Spark's [dynamic allocation](/wiki/Dynamic_allocation) | Uses Spark's dynamic allocation | Autoscaler that sets the parallelism of each job vertex<Ref name="flinkauto" url="https://github.com/apache/flink-kubernetes-operator/blob/release-1.16.1/docs/content/docs/concepts/autoscaling.md" title="Autoscaling (release-1.16.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Latest release (checked 2026-12-08)** | 1.1.0<Ref name="r110" /> | v2.6.1<Ref url="https://github.com/kubeflow/spark-operator/releases/tag/v2.6.1" title="Release v2.6.1" publisher="kubeflow/spark-operator on GitHub" accessDate="2026-12-08" /> | 1.16.1 (release tag)<Ref url="https://github.com/apache/flink-kubernetes-operator/tree/release-1.16.1" title="release-1.16.1" publisher="apache/flink-kubernetes-operator on GitHub" accessDate="2026-12-08" /> |
+
+The two Spark operators are compared in detail in [Kubernetes Operator for Apache Spark](/wiki/Kubernetes_Operator_for_Apache_Spark). The Flink Kubernetes Operator 1.16 lists Flink 1.19 through 2.4 as supported, Flink 1.15 to 1.18 as deprecated, and supports Kubernetes 1.21 and newer.<Ref name="flinkcompat" url="https://github.com/apache/flink-kubernetes-operator/blob/release-1.16.1/docs/content/docs/deployment/compatibility.md" title="Compatibility (release-1.16.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## How are batch jobs scheduled and queued?
+
+The default Kubernetes scheduler places pods one at a time. A Spark job whose driver starts but whose executors cannot all be placed holds resources without making progress, so batch schedulers add queues, quotas and gang scheduling (placing a group of pods together or not at all). Spark lets an application name a different scheduler with `spark.kubernetes.scheduler.name` and documents two:<Ref name="k8s" />
+
+- **Volcano** is supported as a Spark scheduler since Spark 3.3.0 and Volcano 1.7.0. Spark's `VolcanoFeatureStep` creates a Volcano PodGroup for the application, configured from a PodGroup template; Spark's documentation lists queue scheduling, resource reservation and priority scheduling as reasons to use it.<Ref name="k8s" /> Volcano is a Cloud Native Computing Foundation (CNCF) project, accepted in April 2020 and at the incubating level since March 2022.<Ref url="https://www.cncf.io/projects/volcano/" title="Volcano" publisher="Cloud Native Computing Foundation" accessDate="2026-12-08" />
+- **Apache YuniKorn** is a resource scheduler that Spark's documentation describes as adding job queuing, resource fairness, minimum and maximum queue capacity and job ordering policies. Spark pods are handed to it by setting the scheduler name to `yunikorn` and an application ID annotation.<Ref name="k8s" /> YuniKorn became an Apache top-level project in March 2022, and its current documentation is for version 1.10.0.<Ref url="https://whimsy.apache.org/public/committee-info.json" title="ASF committee information" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://yunikorn.apache.org/docs/" title="Apache YuniKorn documentation (1.10.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+**Kueue** works at a different level. It decides when a job may start, when it must wait and when it is preempted, based on quotas, and states that it does not replace any existing Kubernetes component: the kube-scheduler still places pods and the cluster autoscaler still adds nodes.<Ref name="kueue" url="https://kueue.sigs.k8s.io/docs/overview/" title="Kueue overview" publisher="Kubernetes SIGs" accessDate="2026-12-08" /> Kueue lists the Kubeflow `SparkApplication` as an alpha integration, and the Apache Spark Kubernetes Operator added Kueue integration in 1.1.0.<Ref name="kueue" /><Ref name="r110" />
+
+## How do data workloads autoscale on Kubernetes?
+
+Kubernetes scales at two levels, and data engines add a third inside the job.
+
+- **Pods.** The Horizontal Pod Autoscaler changes the replica count of a workload to match observed metrics such as CPU, and KEDA, a CNCF graduated project, scales on events such as queue length.<Ref name="k8sauto" url="https://kubernetes.io/docs/concepts/workloads/autoscaling/" title="Autoscaling Workloads" publisher="The Kubernetes Authors" accessDate="2026-12-08" /> This fits Trino workers: the Trino Helm chart can create a Horizontal Pod Autoscaler or a KEDA scaler for workers, both off by default.<Ref name="trinovalues" url="https://github.com/trinodb/charts/blob/trino-1.45.0/charts/trino/values.yaml" title="charts/trino/values.yaml (trino-1.45.0)" publisher="trinodb/charts on GitHub" accessDate="2026-12-08" />
+- **Inside the engine.** Spark's [dynamic allocation](/wiki/Dynamic_allocation) adds and removes executor pods from the driver. The Flink operator's autoscaler adjusts the parallelism of each job vertex from the job's own metrics (record rates, busy time, source backlog) rather than container CPU; it scales streaming jobs, and applies changes in place only with Flink's adaptive scheduler.<Ref name="flinkauto" /><Ref url="https://github.com/apache/flink-kubernetes-operator/blob/release-1.16.1/docs/content/docs/managing/autoscaler.md" title="Autoscaler (release-1.16.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Nodes.** When pods cannot be placed, a node autoscaler adds nodes, and it removes nodes that are underused. The Kubernetes documentation names Cluster Autoscaler and Karpenter as the two node autoscalers sponsored by SIG Autoscaling.<Ref url="https://kubernetes.io/docs/concepts/cluster-administration/node-autoscaling/" title="Node Autoscaling" publisher="The Kubernetes Authors" accessDate="2026-12-08" /> See [Cluster autoscaling](/wiki/Cluster_autoscaling).
+
+The levels interact: an engine-level scale-up creates pending pods, which trigger the node autoscaler; a node scale-down evicts pods that may hold shuffle files or state.
+
+## Why are spot instances and node removal a problem for data jobs?
+
+Spot or preemptible nodes are cheaper but can be reclaimed. On AWS a spot interruption gives a two-minute notice, and Karpenter, on receiving it, taints, drains and terminates the node while starting a replacement.<Ref url="https://karpenter.sh/docs/concepts/disruption/" title="Disruption" publisher="Karpenter (Kubernetes SIGs)" accessDate="2026-12-08" /> Any pod on that node loses its local disk. For Spark, that means lost shuffle files and recomputed stages unless [executor decommissioning](/wiki/Executor_decommissioning) migrates them or [shuffle storage](/wiki/Spark_Kubernetes_shuffle_storage) outlives the pod; Spark's shuffle and spill files go to `emptyDir` volumes by default.<Ref name="k8s" /> See [Spot instances (data processing)](</wiki/Spot_instances_(data_processing)>).
+
+Long-running services need a clean exit too. The Trino chart's `worker.gracefulShutdown` option (off by default, with a 120-second grace period) makes a worker finish its running queries before the pod terminates.<Ref name="trinovalues" />
+
+## Which parts are specific to Spark?
+
+- [Spark Kubernetes pod template](/wiki/Spark_Kubernetes_pod_template): the pod spec Spark starts from, used for node selectors, tolerations and sidecars.
+- [Spark Kubernetes shuffle storage](/wiki/Spark_Kubernetes_shuffle_storage): where executors write shuffle and spill data.
+- [Dynamic allocation](/wiki/Dynamic_allocation) and [Executor decommissioning](/wiki/Executor_decommissioning): scaling executors without losing shuffle data.
+
+## See also
+
+- [Spark on Kubernetes](/wiki/Spark_on_Kubernetes)
+- [Kubernetes Operator for Apache Spark](/wiki/Kubernetes_Operator_for_Apache_Spark)
+- [Cluster autoscaling](/wiki/Cluster_autoscaling)
+- [Spot instances (data processing)](</wiki/Spot_instances_(data_processing)>)
+- [Egress costs](/wiki/Egress_costs)
+
+## References
+
+<References />

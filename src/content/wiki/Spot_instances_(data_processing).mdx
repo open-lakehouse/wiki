@@ -1,0 +1,89 @@
+---
+title: Spot instances (data processing)
+description: "Spot instances are cloud virtual machines sold from a provider's spare capacity that the provider can reclaim at short notice; data engines such as Apache Spark and Apache Flink use them for workers and handle the interruptions through task retries, decommissioning and checkpoints."
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-08"
+  against: the Amazon EC2 Spot interruption notices page, the Google Compute Engine Spot VMs and preemptible VMs pages, the Azure Spot Virtual Machines page, the Spark 4.3.0 configuration and Running on Kubernetes pages, the Apache Flink 2.3 task failure recovery, elastic scaling, checkpointing, high availability and configuration pages, the Karpenter disruption and NodePools docs, and the Kubernetes pod termination docs
+infobox:
+  type: concept
+  also_known_as: Spot VMs, preemptible VMs, interruptible capacity
+  field: Cloud infrastructure for data processing
+  key_parts: Interruption notice, node drain, executor decommissioning, checkpoints, restart strategy
+  implementations: "Amazon EC2 Spot Instances, Google Cloud Spot VMs, Azure Spot Virtual Machines"
+  related: "[Executor decommissioning](/wiki/Executor_decommissioning), [Cluster autoscaling](/wiki/Cluster_autoscaling), [Spark on Kubernetes](/wiki/Spark_on_Kubernetes), [Apache Flink](/wiki/Apache_Flink)"
+navbox: true
+---
+
+**Spot instances** are cloud virtual machines sold from a provider's spare capacity that the provider can reclaim at short notice; data engines such as [Apache Spark](/wiki/Apache_Spark) and [Apache Flink](/wiki/Apache_Flink) use them for workers and handle the interruptions through task retries, decommissioning and checkpoints. Amazon EC2 calls them Spot Instances, Google Cloud calls them Spot VMs (the successor to preemptible VMs) and Azure calls them Azure Spot Virtual Machines.<Ref name="aws" url="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html" title="Spot Instance interruption notices" publisher="Amazon Web Services" accessDate="2026-12-08" /><Ref name="gcp" url="https://docs.cloud.google.com/compute/docs/instances/spot" title="Spot VMs" publisher="Google Cloud" accessDate="2026-12-08" /><Ref name="azure" url="https://learn.microsoft.com/en-us/azure/virtual-machines/spot-vms" title="About Azure Spot Virtual Machines" publisher="Microsoft" accessDate="2026-12-08" /> What a lost node costs depends on what it held: running tasks, [shuffle](/wiki/Shuffle) files, cached data or stream state.
+
+## How much notice does each cloud give?
+
+| Provider | Name | Notice before reclaim | How the notice arrives |
+|---|---|---|---|
+| AWS | EC2 Spot Instances | Two minutes (none for hibernation, which starts at once)<Ref name="aws" /> | An "EC2 Spot Instance Interruption Warning" event in Amazon EventBridge, and the `spot/instance-action` item in instance metadata; both best effort<Ref name="aws" /> |
+| Google Cloud | Spot VMs | A shutdown period of up to 30 seconds, best effort; an optional preemption notice duration of 120 seconds can be set when the VM is created (default 0)<Ref name="gcp" /> | The `preempted` value in the VM's metadata becomes `TRUE`, then an ACPI G2 Soft Off signal runs the shutdown script<Ref name="gcp" /> |
+| Google Cloud | Preemptible VMs | Up to 30 seconds, best effort; always stopped after 24 hours of running<Ref name="gcp-pre" url="https://docs.cloud.google.com/compute/docs/instances/preemptible" title="Preemptible VM instances" publisher="Google Cloud" accessDate="2026-12-08" /> | As for Spot VMs; Google recommends Spot VMs instead<Ref name="gcp-pre" /> |
+| Azure | Azure Spot Virtual Machines | 30 seconds<Ref name="azure" /> | Azure Scheduled Events, opt-in, best effort, up to 30 seconds before eviction<Ref name="azure" /> |
+
+Google Cloud Spot VMs have no maximum runtime unless one is set.<Ref name="gcp" /> Azure evicts a Spot VM when it needs the capacity back or when the current price exceeds the maximum price the user set; the eviction policy is *Deallocate* (the default) or *Delete*.<Ref name="azure" />
+
+## What is lost when a Spark executor's node is reclaimed?
+
+When an [executor](/wiki/Executor) disappears, Spark reruns its running tasks elsewhere. `spark.task.maxFailures` (default 4) is the number of consecutive failures of one task before the job is aborted.<Ref name="config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The larger cost is shuffle output. Each executor keeps the map output it wrote on its local disk, so losing it forces Spark to recompute the map tasks whose output later stages still need.<Ref name="jobsched" url="https://spark.apache.org/docs/4.3.0/job-scheduling.html" title="Job Scheduling (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A stage is aborted after `spark.stage.maxConsecutiveAttempts` (default 4) consecutive attempts.<Ref name="config" />
+
+[Executor decommissioning](/wiki/Executor_decommissioning) is the Spark feature built for this case. With `spark.decommission.enabled` and `spark.storage.decommission.enabled`, an executor that is told to leave stops taking tasks and copies its shuffle and cached RDD blocks to other executors, or to `spark.storage.decommission.fallbackStorage.path` (for example an object storage path) when no executor can take them.<Ref name="config" /> Fetch failures caused by a decommissioned executor do not count against the stage attempt limit, because `spark.stage.ignoreDecommissionFetchFailure` defaults to true.<Ref name="config" /> `spark.executor.decommission.killInterval` tells Spark how long an outside service, such as a spot reclaim, will wait before killing a decommissioned executor.<Ref name="config" />
+
+On Kubernetes, decommissioning starts from a `preStop` hook that runs `spark.kubernetes.decommission.script` (default `/opt/decom.sh`).<Ref name="k8s" url="https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html" title="Running Spark on Kubernetes (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The hook runs inside the pod's termination grace period, which defaults to 30 seconds; after that the container runtime sends `SIGKILL` to whatever is still running.<Ref name="podterm" url="https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/" title="Pod termination" publisher="The Kubernetes Authors" accessDate="2026-12-08" /> Block migration therefore has to fit inside both the cloud's notice and the pod's grace period, and a fallback storage path catches what does not fit. Shuffle storage options on Kubernetes are covered in [Spark Kubernetes shuffle storage](/wiki/Spark_Kubernetes_shuffle_storage).
+
+## What happens if the Spark driver is on a spot node?
+
+The driver holds the application's state: the plan, the scheduler and the location of every shuffle block. Spark on Kubernetes sets the restart policy of driver and executor pods to `Never`, because Spark assumes they never restart, and deleting the driver pod cleans up the whole application, including its executors.<Ref name="k8s" /> Losing the driver therefore fails the application, and decommissioning does not help.
+
+One layout keeps the driver on on-demand nodes and the executors on spot nodes. Spark on Kubernetes has separate node selectors for this: `spark.kubernetes.driver.node.selector.[labelKey]` and `spark.kubernetes.executor.node.selector.[labelKey]` (both since Spark 3.3.0), next to `spark.kubernetes.node.selector.[labelKey]`, which applies to both.<Ref name="k8s" /> With Karpenter, the label to select on is `karpenter.sh/capacity-type`, whose values include `spot` and `on-demand`.<Ref name="kp-np" url="https://karpenter.sh/docs/concepts/nodepools/" title="NodePools" publisher="Karpenter (Kubernetes SIG Autoscaling)" accessDate="2026-12-08" /> A [pod template](/wiki/Spark_Kubernetes_pod_template) can add tolerations or affinities that node selectors cannot express.
+
+```text
+spark.kubernetes.driver.node.selector.karpenter.sh/capacity-type    on-demand
+spark.kubernetes.executor.node.selector.karpenter.sh/capacity-type  spot
+spark.decommission.enabled                                          true
+spark.storage.decommission.enabled                                  true
+spark.storage.decommission.fallbackStorage.path                     s3a://bucket/spark-fallback/
+```
+
+## How does Flink recover from a lost TaskManager?
+
+[Apache Flink](/wiki/Apache_Flink) recovers stream jobs from **checkpoints**, which let it restore operator state and positions in the input streams after a failure. Checkpointing is off by default and is turned on with `execution.checkpointing.interval`. By default checkpoints are kept in the JobManager's memory, and the Flink documentation strongly encourages a highly available file system for production.<Ref name="flink-cp" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/fault-tolerance/checkpointing/" title="Checkpointing (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> On spot capacity that means object storage, not a node's disk.
+
+The **restart strategy** decides whether and when a failed job restarts. With checkpointing on, the default is `exponential-delay`, starting at 1 second, multiplying by 1.5 and capping at 1 minute; with checkpointing off, the default is not to restart. The **failover strategy** decides how much restarts: `region` restarts only the tasks the failure could affect, `full` restarts all tasks.<Ref name="flink-rec" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/task_failure_recovery/" title="Task Failure Recovery (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> `region` is the default value of `jobmanager.execution.failover-strategy`.<Ref name="flink-jm" url="https://github.com/apache/flink/blob/release-2.3/docs/layouts/shortcodes/generated/job_manager_configuration.html" title="JobManager configuration options (Apache Flink release-2.3 branch)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+A TaskManager that is killed without a clean shutdown is detected by heartbeat timeout; `heartbeat.timeout` defaults to 50 seconds.<Ref name="flink-hb" url="https://github.com/apache/flink/blob/release-2.3/docs/layouts/shortcodes/generated/heartbeat_manager_configuration.html" title="Heartbeat manager configuration options (Apache Flink release-2.3 branch)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The **adaptive scheduler** (`jobmanager.scheduler: adaptive`, not the default for streaming jobs) instead lowers the job's parallelism to fit the slots it has and scales back up when resources return. **Reactive mode** (`scheduler-mode: reactive`) goes further and always uses every available TaskManager, restarting from the latest completed checkpoint on each change; it supports standalone application clusters, Docker and standalone Kubernetes application clusters, but not native Kubernetes or YARN.<Ref name="flink-scale" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/elastic_scaling/" title="Elastic Scaling (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="flink-jm" />
+
+The JobManager is Flink's equivalent of the Spark driver. Without high availability it is a single point of failure, and running programs fail when it crashes; ZooKeeper or Kubernetes HA services let a new JobManager take over.<Ref name="flink-ha" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/ha/overview/" title="High Availability (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## How does Karpenter handle spot interruptions?
+
+[Karpenter](/wiki/Cluster_autoscaling), a Kubernetes node autoscaler, can act on the AWS warning instead of waiting for the node to vanish. It needs an SQS queue fed by EventBridge rules, named with the `--interruption-queue` argument. On a Spot interruption warning it taints, drains and terminates the node, and it starts a replacement node at once so that the replacement can become ready while the old node drains. Rebalance recommendations only produce Kubernetes events.<Ref name="kp-dis" url="https://karpenter.sh/docs/concepts/disruption/" title="Disruption" publisher="Karpenter (Kubernetes SIG Autoscaling)" accessDate="2026-12-08" /> The drain evicts the executor pods, which runs Spark's decommission hook.
+
+Interruption is a forceful disruption method in Karpenter, so the `karpenter.sh/do-not-disrupt` annotation does not stop it; the annotation only blocks voluntary disruption such as consolidation.<Ref name="kp-dis" /> When Karpenter may choose spot or on-demand for a NodePool, it prefers `reserved` capacity, then `spot`, and launches `on-demand` when no spot offering is available.<Ref name="kp-np" />
+
+## Spark and Flink compared on spot capacity
+
+|  | Apache Spark (batch) | Apache Flink (streaming) |
+|---|---|---|
+| **Coordinator** | Driver; its loss fails the application<Ref name="k8s" /> | JobManager; HA services allow failover<Ref name="flink-ha" /> |
+| **Lost on a worker** | Running tasks, shuffle files, cached blocks<Ref name="jobsched" /> | Running tasks and in-flight state since the last checkpoint<Ref name="flink-cp" /> |
+| **Main mitigation** | Task and stage retries; executor decommissioning with block migration and fallback storage<Ref name="config" /> | Checkpoints on durable storage, restart and failover strategies<Ref name="flink-rec" /> |
+| **Scaling with fewer nodes** | [Dynamic allocation](/wiki/Dynamic_allocation) requests and releases executors | Adaptive scheduler or reactive mode lowers parallelism<Ref name="flink-scale" /> |
+
+## See also
+
+- [Executor decommissioning](/wiki/Executor_decommissioning)
+- [Cluster autoscaling](/wiki/Cluster_autoscaling)
+- [Kubernetes for data workloads](/wiki/Kubernetes_for_data_workloads)
+- [Spark on Kubernetes](/wiki/Spark_on_Kubernetes)
+- [Dynamic allocation](/wiki/Dynamic_allocation)
+- [Spark Kubernetes shuffle storage](/wiki/Spark_Kubernetes_shuffle_storage)
+
+## References
+
+<References />
