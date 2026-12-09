@@ -1,0 +1,60 @@
+---
+title: Tombstone
+description: In data pipelines, a tombstone is a marker that records a deleted row or key so that the deletion reaches readers and compaction; Kafka, Debezium and Delta Lake use the word for different records.
+categories: [Concepts, Glossary terms, Table formats, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Apache Kafka 4.4.0 design documentation (log compaction), the Debezium stable reference documentation for the PostgreSQL connector and the event flattening transformation, the Apache Flink 2.3 Upsert Kafka documentation, the Delta Lake PROTOCOL.md and utility documentation at v4.4.1, and the Apache Iceberg 1.12.0 table spec
+infobox:
+  type: concept
+  also_known_as: Delete marker, deletion marker
+  field: Stream processing, log compaction, table maintenance
+  key_parts: A key with a null value (Kafka, Debezium, Flink); a remove action kept until it expires (Delta Lake)
+  implementations: "[Apache Kafka](/wiki/Apache_Kafka), [Debezium](/wiki/Debezium), [Apache Flink](/wiki/Apache_Flink), [Delta Lake](/wiki/Delta_Lake)"
+  related: "[Upsert](/wiki/Upsert), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read), [Deletion vector](/wiki/Deletion_vector), [Stream processing](/wiki/Stream_processing)"
+navbox: true
+---
+
+A **tombstone** is a marker that records that a row or key has been deleted, so that the deletion can be passed on to readers and applied during compaction. In the systems below the marker is kept only for a limited time. The word is used in several systems, and each one uses it for a different record, so this page treats each meaning separately.
+
+## In Kafka log compaction
+
+In an Apache Kafka topic with log compaction, a message with a key and a null payload is a delete for that key. The Kafka design documentation says that such a record is sometimes called a tombstone, and that it removes any earlier message with the same key. The delete marker itself is cleaned out of the log later, to free space.<Ref name="kafka-design" url="https://github.com/apache/kafka/blob/4.4.0/docs/design/design.md" title="Design, Log Compaction (Apache Kafka 4.4.0 documentation source)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The default retention of delete markers is 24 hours, in the `delete.retention.ms` topic setting.<Ref name="kafka-design" />
+
+A tombstone is not a copy of the deleted row. It carries only the key and the null value.
+
+## In Debezium change events
+
+Debezium represents a database `DELETE` as two Kafka records. One has `op` set to `d` and holds the row before the change. The other is a tombstone with the same key and a null value, which tells Kafka that compaction can remove the earlier records with that key.<Ref name="debezium-smt" url="https://debezium.io/documentation/reference/stable/transformations/event-flattening.html" title="Event flattening (Debezium stable reference)" publisher="Debezium project" accessDate="2026-12-08" /> The PostgreSQL connector follows a delete event with a tombstone.<Ref name="debezium-pg" url="https://debezium.io/documentation/reference/stable/connectors/postgresql.html" title="PostgreSQL connector (Debezium stable reference)" publisher="Debezium project" accessDate="2026-12-08" />
+
+When a primary key changes, Debezium sends a delete event and a tombstone with the old key, followed by an event with the new key.<Ref name="debezium-pg" /> The event flattening transformation drops the delete event by default, so a consumer that wants the before-image must configure it to keep that record.<Ref name="debezium-smt" />
+
+## In Flink upsert tables
+
+The Flink Upsert Kafka connector writes a `DELETE` as a Kafka message with a null value, which marks a tombstone for that key. It partitions the messages by primary key so that the updates and deletes for one key stay in one partition.<Ref name="flink-upsert" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/table/upsert-kafka/" title="Upsert Kafka SQL Connector (Apache Flink 2.3 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## In Delta Lake
+
+In Delta Lake, a `remove` action in the transaction log is a tombstone for a data file. A file that was removed from the table is still referenced by its `remove` action until the action expires. Snapshot reads return only `add` actions, so a removed file is not read, but the tombstone lets the file be found later for cleanup.<Ref name="delta-protocol" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Protocol, Add File and Remove File (PROTOCOL.md at v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+The `VACUUM` command removes files that are no longer referenced by the table and are older than the retention threshold, which is seven days by default. After a `VACUUM`, time travel to a version older than the retention period is lost.<Ref name="delta-utility" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-utility/index.mdx" title="Delta Lake utility commands (Delta Lake 4.4.1 documentation source)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## In Apache Iceberg
+
+The Apache Iceberg spec does not use the word tombstone. An Iceberg delete is a delete file: a position delete names a data file and a row position, a deletion vector does the same in format version 3 and later, and an equality delete names column values.<Ref name="iceberg-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/site/docs/spec.md" title="Apache Iceberg Table Spec (1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+## What the term is not
+
+A tombstone is not a copy of a deleted row. A Kafka tombstone carries only a key and a null value, and a Delta `remove` action carries file metadata, not row values.
+
+## See also
+
+- [Upsert](/wiki/Upsert)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Stream processing](/wiki/Stream_processing)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+
+## References
+
+<References />

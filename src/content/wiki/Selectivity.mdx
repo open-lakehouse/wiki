@@ -1,0 +1,52 @@
+---
+title: Selectivity
+description: In query planning, selectivity is the fraction of input rows that a predicate keeps, a number between 0 and 1 that the optimizer estimates before it runs the query.
+categories: [Concepts, Glossary terms, Query engines, Apache Spark]
+verified:
+  date: "2026-12-08"
+  against: the Apache Spark 4.3.0 configuration page (spark.sql.statistics.histogram.enabled, spark.sql.cbo.enabled, spark.sql.cbo.joinReorder.enabled), the ANALYZE TABLE reference and performance tuning guide, and FilterEstimation.scala at tag v4.3.0
+infobox:
+  type: concept
+  also_known_as: Filter selectivity, predicate selectivity
+  field: Query optimization
+  key_parts: Predicate, input row count, distinct count or histogram of the column, estimated output rows
+  implementations: "Spark CBO ([Apache Spark](/wiki/Apache_Spark)) and other cost-based optimizers"
+  related: "[Cardinality](/wiki/Cardinality), [Predicate pushdown](/wiki/Predicate_pushdown), [Partition pruning](/wiki/Partition_pruning), [Cost-based optimizer (Spark)](</wiki/Cost-based_optimizer_(Spark)>)"
+navbox: true
+---
+
+In query planning, **selectivity** is the fraction of input rows that a predicate keeps, a number between 0 and 1 that the optimizer estimates before it runs the query. A predicate such as `region = 'EMEA'` that keeps one row in ten has a selectivity of 0.1. The optimizer uses the estimate to predict how many rows each operator will produce, and so to choose among plans. Selectivity is a fraction, while [cardinality](/wiki/Cardinality) is a count.
+
+## How the optimizer estimates it
+
+Estimates come from column statistics. In [Apache Spark](/wiki/Apache_Spark), the cost-based optimizer computes the selectivity of an equality predicate from the column's distinct count when the column has no histogram: the selectivity is `1.0 / distinctCount`.<Ref name="filter-src" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/FilterEstimation.scala" title="FilterEstimation.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> If the column has a histogram and min and max statistics, the estimate uses the histogram instead.<Ref name="filter-src" /> Spark then sets the filter's output row count to the input row count multiplied by the selectivity, rounded up, and capped at the input count.<Ref name="filter-src" />
+
+Spark gathers the statistics with `ANALYZE TABLE`. The `FOR COLUMNS` form collects per-column statistics, including the minimum, maximum, null count and distinct count.<Ref name="spark-analyze" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-aux-analyze-table.html" title="ANALYZE TABLE (Spark 4.3.0 Documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Histograms are opt-in
+
+A histogram records how values are spread across a column. In Spark, `spark.sql.statistics.histogram.enabled` controls whether column statistics include histograms. The default is `false`, and the property has been available since 2.3.0. The documentation says that histograms can give better estimation accuracy and that Spark supports only equi-height histograms.<Ref name="spark-config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0 Documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```sql
+SET spark.sql.statistics.histogram.enabled = true;
+ANALYZE TABLE sales COMPUTE STATISTICS FOR COLUMNS region, amount;
+EXPLAIN COST SELECT * FROM sales WHERE region = 'EMEA';
+```
+
+## What selectivity affects
+
+Selectivity does not decide whether a predicate is applied; [predicate pushdown](/wiki/Predicate_pushdown) and [partition pruning](/wiki/Partition_pruning) apply the filter at read time whatever the estimate says. Selectivity matters for the decisions that come after the scan. The estimate for each node feeds the plan choice, and in Spark the join order is chosen by the cost-based optimizer only when `spark.sql.cbo.joinReorder.enabled` is set; the default is `false`.<Ref name="spark-config" />
+
+Spark's guide names three sources of statistics: the data source, the catalog (updated by `ANALYZE TABLE`), and runtime statistics computed during adaptive execution.<Ref name="spark-tuning" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0 Documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Missing or inaccurate statistics make the estimate, and the plan chosen from it, less reliable.<Ref name="spark-tuning" />
+
+## See also
+
+- [Cardinality](/wiki/Cardinality)
+- [Predicate pushdown](/wiki/Predicate_pushdown)
+- [Partition pruning](/wiki/Partition_pruning)
+- [Cost-based optimizer (Spark)](</wiki/Cost-based_optimizer_(Spark)>)
+- [Data skew](/wiki/Data_skew)
+
+## References
+
+<References />

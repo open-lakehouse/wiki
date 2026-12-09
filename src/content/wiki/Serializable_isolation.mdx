@@ -1,0 +1,46 @@
+---
+title: Serializable isolation
+description: Serializable isolation is the strictest isolation level, in which concurrent transactions have the same effect as running them one at a time in some order; table formats offer it with different scope and defaults.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the PostgreSQL current documentation (transaction isolation), the Delta Lake isolationLevels.scala and DeltaConfig.scala at v4.4.1, the Apache Iceberg 1.12.0 IsolationLevel.java and TableProperties.java, and the Apache Hudi 1.2.1 timeline documentation
+infobox:
+  type: concept
+  also_known_as: SERIALIZABLE isolation level
+  field: "[ACID](/wiki/ACID) transactions"
+  key_parts: Equivalent to some one-at-a-time order; prevents write skew; conflicts cause retries
+  implementations: "[Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg)"
+  related: "[Snapshot isolation](/wiki/Snapshot_isolation), [ACID](/wiki/ACID), [Idempotent write](/wiki/Idempotent_write)"
+navbox: true
+---
+
+**Serializable isolation** is the strictest isolation level: any concurrent execution of a set of transactions is guaranteed to produce the same effect as running them one at a time in some order.<Ref name="pg-iso" url="https://www.postgresql.org/docs/current/transaction-iso.html" title="Transaction Isolation (PostgreSQL documentation)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" /> It prevents [write skew](/wiki/Snapshot_isolation#write-skew) and the other anomalies that [snapshot isolation](/wiki/Snapshot_isolation) allows. The cost is that more transactions are rejected and must be retried.
+
+## Serializable in table formats
+
+Each format defines the level by what it checks at commit time, so the same word can cover different sets of operations.
+
+- **Apache Iceberg** uses serializable isolation for `DELETE`, `UPDATE` and `MERGE` by default. The Iceberg code describes the serializable level as one in which an ongoing row-level operation fails if a concurrent transaction commits a new file that might contain rows matching its condition. The snapshot level is described as beneficial in environments with many concurrent writers.<Ref name="iceberg-isolation" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/IsolationLevel.java" title="IsolationLevel.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> To choose the snapshot level for `MERGE` on one table:
+
+```sql
+ALTER TABLE prod.db.events
+SET TBLPROPERTIES ('write.merge.isolation-level' = 'snapshot');
+```
+
+- **Delta Lake** sets serializable as the default for a table in v4.4.1, through the table property `delta.isolationLevel`. The source defines the level as serializability between all reads and writes. Delta's source also defines `WriteSerializable`, which guarantees a serial order only for the write operations, so a read may not fit into that order. The v4.4.1 validator for the table property accepts only `Serializable`, so `WriteSerializable` is not selectable as a table setting in that version.<Ref name="delta-isolation" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/isolationLevels.scala" title="isolationLevels.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /><Ref name="delta-config" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/DeltaConfig.scala" title="DeltaConfig.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+- **Apache Hudi** has no serializable setting in its documentation. Its timeline documentation says that the writes can be put in a serializable execution order by ordering the actions by their completed instant.<Ref name="hudi-timeline" url="https://hudi.apache.org/docs/timeline" title="Timeline (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+For the matrix that compares the levels across the three formats, see [Snapshot isolation](/wiki/Snapshot_isolation#isolation-levels-in-iceberg-delta-lake-and-hudi).
+
+## See also
+
+- [Snapshot isolation](/wiki/Snapshot_isolation)
+- [ACID](/wiki/ACID)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />

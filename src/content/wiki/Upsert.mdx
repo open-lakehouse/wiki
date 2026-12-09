@@ -1,0 +1,63 @@
+---
+title: Upsert
+description: An upsert updates a row when a row with the same key exists and inserts it otherwise; engines express it as MERGE or as an INSERT with a conflict clause, and they differ on what happens when several source rows match one target row.
+categories: [Concepts, Glossary terms, Table formats, Query engines]
+verified:
+  date: "2026-12-08"
+  against: the Delta Lake delta-update.mdx and concurrency control documentation at v4.4.1, the Apache Iceberg 1.12.0 spark-writes.md, the Apache Hudi 1.2.1 SQL DML and configuration documentation, the Trino 484 MERGE documentation, the Apache Flink 2.3 table overview and Upsert Kafka documentation, the DuckDB 2.0 MERGE INTO and INSERT documentation, and the PostgreSQL current MERGE and INSERT documentation
+infobox:
+  type: concept
+  also_known_as: Merge, insert or update, insert on conflict
+  field: Data manipulation language, table formats, query engines
+  key_parts: A match condition or key; an update action for matched rows; an insert action for unmatched rows; a rule for several matches
+  implementations: "[Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg), [Apache Hudi](/wiki/Apache_Hudi), [Trino](/wiki/Trino), [Apache Flink](/wiki/Apache_Flink), [DuckDB](/wiki/DuckDB)"
+  related: "[Idempotent write](/wiki/Idempotent_write), [Tombstone](/wiki/Tombstone), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)"
+navbox: true
+---
+
+An **upsert** updates a row when a row with the same key already exists and inserts the row otherwise. Engines express it as a `MERGE` statement or as an `INSERT` with a conflict clause. The statements look alike, but they differ on the rule that matters most in practice: what happens when more than one source row matches the same target row.
+
+## Statements by engine
+
+| Engine and statement | Match condition | When several source rows match one target row |
+|---|---|---|
+| Spark SQL `MERGE INTO` on Delta Lake | Any condition | The merge can fail with `DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE`, because the update is ambiguous<Ref name="delta-update" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-update.mdx" title="Upsert into a table using merge (Delta Lake 4.4.1 documentation source)" publisher="Delta Lake project" accessDate="2026-12-08" /> |
+| Spark SQL `MERGE INTO` on Iceberg | Any condition; Iceberg needs its Spark SQL extensions for this statement | Only one source record may update a target row; otherwise an error is thrown<Ref name="iceberg-spark-writes" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-writes.md" title="Spark Writes (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Spark SQL `MERGE INTO` on Hudi | For a table with user-configured keys, the join condition is expected to contain the primary key<Ref name="hudi-sqldml" url="https://hudi.apache.org/docs/sql_dml" title="SQL DML (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Not described on the SQL DML page |
+| Trino `MERGE` | Any search condition | The query fails if a single target row matches more than one source row<Ref name="trino-merge" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/merge.md" title="MERGE (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> |
+| Flink SQL upsert sink | The table declares a primary key, which Flink does not enforce; the user must keep the key unique<Ref name="flink-overview" url="https://github.com/apache/flink/blob/release-2.3.1/docs/content/docs/connectors/table/overview.md" title="Table API Connectors, Primary Key (Apache Flink release-2.3.1 documentation source)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | With Upsert Kafka, a later record with the same key is an update of the earlier one, so the last value wins<Ref name="flink-upsert" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/table/upsert-kafka/" title="Upsert Kafka SQL Connector (Apache Flink 2.3 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| DuckDB `MERGE INTO` | Any condition | The statement fails with an error that it cannot affect the same target row more than once<Ref name="duckdb-merge" url="https://duckdb.org/docs/2.0/sql/statements/merge_into" title="MERGE INTO Statement (DuckDB 2.0 documentation)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> |
+| DuckDB `INSERT ... ON CONFLICT DO UPDATE` | A unique or primary key | Only one update is applied per conflicting key, and the docs say the winning row is not guaranteed to be the last one<Ref name="duckdb-insert" url="https://duckdb.org/docs/2.0/sql/statements/insert" title="INSERT Statement (DuckDB 2.0 documentation)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> |
+| PostgreSQL `MERGE` | Any condition | A repeated `UPDATE` or `DELETE` on the same row raises a cardinality violation<Ref name="pg-merge" url="https://www.postgresql.org/docs/current/sql-merge.html" title="MERGE (PostgreSQL documentation)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" /> |
+| PostgreSQL `INSERT ... ON CONFLICT DO UPDATE` | A unique index or constraint | The command raises a cardinality violation error when it would affect one row more than once<Ref name="pg-insert" url="https://www.postgresql.org/docs/current/sql-insert.html" title="INSERT (PostgreSQL documentation)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" /> |
+
+## Example
+
+In Spark SQL, with Delta Lake, Iceberg or Hudi as the target, a typical upsert is:
+
+```sql
+MERGE INTO prod.db.accounts AS t
+USING account_updates AS s
+ON t.customer_id = s.customer_id
+WHEN MATCHED THEN UPDATE SET t.balance = s.balance
+WHEN NOT MATCHED THEN INSERT (customer_id, balance) VALUES (s.customer_id, s.balance);
+```
+
+If the source may contain several rows for one customer, the statement fails on Trino, on Iceberg, and on Delta Lake when the update is ambiguous. The usual fix is to keep one row per key in the source before the merge, for example with a window function that picks the latest row.
+
+## Why the duplicate rule matters
+
+A change feed often has several changes for one key in one batch. An engine that fails on such a batch stops the pipeline until the input is cleaned. An engine that keeps one of the rows can pick a row that is not the last change: the DuckDB documentation warns that for `INSERT ... ON CONFLICT` the winning row is not guaranteed to be the last one. The Hudi SQL DML page lists a write setting that reduces records with the same key to the one with the largest value in the ordering field; the page does not say whether that setting applies to the source rows of `MERGE INTO`.<Ref name="hudi-sqldml" />
+
+## See also
+
+- [Idempotent write](/wiki/Idempotent_write)
+- [Tombstone](/wiki/Tombstone)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />

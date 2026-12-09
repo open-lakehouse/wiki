@@ -1,0 +1,62 @@
+---
+title: ACID
+description: ACID is the set of four properties that a database transaction guarantees; open table formats provide the atomicity part for files on object storage by making each commit a single metadata step.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the PostgreSQL current documentation (glossary), the Delta Lake PROTOCOL.md and storage documentation at v4.4.1, the Apache Iceberg 1.12.0 table spec (site/docs/spec.md), and the Apache Hudi 1.2.1 concurrency control and timeline documentation
+infobox:
+  type: concept
+  also_known_as: ACID transactions, ACID properties
+  field: Transaction processing, open table formats
+  key_parts: Atomicity, consistency, isolation, durability
+  implementations: "[Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg), [Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Snapshot isolation](/wiki/Snapshot_isolation), [Serializable isolation](/wiki/Serializable_isolation), [Open table format](/wiki/Open_table_format), [Idempotent write](/wiki/Idempotent_write)"
+navbox: true
+---
+
+**ACID** is the set of four properties that a database transaction guarantees: atomicity, consistency, isolation and durability.<Ref name="pg-glossary" url="https://www.postgresql.org/docs/current/glossary.html" title="Glossary (PostgreSQL documentation)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" /> In an [open table format](/wiki/Open_table_format), ACID describes a table whose writes become visible as one unit at a single commit, and whose readers always see a consistent state of the table.
+
+This page covers the single-table case. The property set is defined for database transactions; the table formats apply it to files that live on object storage.
+
+## The four properties
+
+The PostgreSQL glossary describes atomicity as the property that a transaction's operations "complete as a single unit or none do", and says that after a system failure no partial results are visible.<Ref name="pg-glossary" /> Isolation, the rule for what a transaction sees while other transactions run, is covered by [Snapshot isolation](/wiki/Snapshot_isolation) and [Serializable isolation](/wiki/Serializable_isolation).
+
+## Why files on object storage need a commit step
+
+A write to a table on object storage creates new files: data files, and in most formats new metadata files that describe them. These files are not part of the table until a commit makes them so. Readers use the table metadata, not a directory listing, so the commit is the point where a set of new files becomes visible.
+
+- In Delta Lake, writers first write new data files, then commit by adding a new entry to the transaction log, which creates the next atomic version of the table.<Ref name="delta-protocol" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+- In Apache Iceberg, every change to table state creates a new metadata file, and an atomic swap replaces the old metadata with it.<Ref name="iceberg-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/site/docs/spec.md" title="Apache Iceberg Table Spec (1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- In Apache Hudi, commits are published atomically to the timeline, each stamped with an instant time.<Ref name="hudi-cc" url="https://hudi.apache.org/docs/concurrency_control" title="Concurrency Control (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## What the storage must provide
+
+An atomic commit needs storage that can accept one writer's new version and reject another writer's attempt to create the same version. Object stores have not always offered this, and the three formats handle it differently.
+
+- Delta Lake requires that writers never overwrite an existing log entry, and that they use the atomic primitives of the file system where possible.<Ref name="delta-protocol" /> The Delta 4.4.1 storage documentation says that the default log store needs atomic visibility and renames that do not overwrite, and that in single-cluster S3 mode concurrent writes must come from one Spark driver, because S3 "currently does not provide mutual exclusion".<Ref name="delta-storage" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-storage.mdx" title="Storage configuration (Delta Lake 4.4.1 documentation source)" publisher="Delta Lake project" accessDate="2026-12-08" />
+- The Iceberg spec marks the commit by atomic rename of a metadata file as deprecated and unsafe on object stores. Its metastore scheme instead uses a check-and-put on a pointer kept in a metastore or database.<Ref name="iceberg-spec" />
+- Hudi offers a storage-based lock provider that uses conditional writes on a lock file in S3, GCS and Azure storage, so that no external lock service is needed.<Ref name="hudi-cc" />
+
+## Cleanup
+
+A commit does not delete the files it replaces. Files that no retained table version refers to stay in storage until a maintenance step removes them. In Delta Lake this is the `VACUUM` command, which by default removes such files once they are older than seven days.<Ref name="delta-utility" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-utility/index.mdx" title="Delta Lake utility commands (Delta Lake 4.4.1 documentation source)" publisher="Delta Lake project" accessDate="2026-12-08" /> Running `VACUUM` also ends time travel to versions older than the retention period.
+
+## What the term is not
+
+Storing Parquet files in a folder does not make a table ACID. The guarantee comes from the commit protocol in the table format, not from the data file format.
+
+## See also
+
+- [Snapshot isolation](/wiki/Snapshot_isolation)
+- [Serializable isolation](/wiki/Serializable_isolation)
+- [Idempotent write](/wiki/Idempotent_write)
+- [Open table format](/wiki/Open_table_format)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />

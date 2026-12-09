@@ -1,0 +1,58 @@
+---
+title: Surrogate key
+description: A surrogate key is a unique identifier that the system generates for a row or entity, instead of deriving it from application data.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Delta Lake 4.x table batch documentation (identity columns, Delta Lake 3.3 and above), the Apache Spark 4.3.0 built-in SQL functions reference (monotonically_increasing_id, uuid, row_number, md5, sha2, xxhash64), the Apache Iceberg v3 specification (Row Lineage), and the Wikipedia articles on surrogate keys and natural keys (secondary; the Kimball Group articles on surrogate keys could not be fetched)
+infobox:
+  type: concept
+  also_known_as: Synthetic key, technical key, pseudokey
+  field: Relational database design
+  key_parts: System-generated value; no meaning outside the table; stable when business attributes change
+  implementations: "[Delta Lake](/wiki/Delta_Lake) identity columns, [Apache Spark](/wiki/Apache_Spark) SQL functions, [Apache Iceberg](/wiki/Apache_Iceberg) row lineage"
+  related: "[Natural key](/wiki/Natural_key), [Data vault](/wiki/Data_vault), [Star schema](/wiki/Star_schema), [Late-arriving dimension](/wiki/Late-arriving_dimension)"
+navbox: true
+---
+
+A **surrogate key** is a unique identifier that the system generates for a row or entity, and it is not derived from application data.<Ref name="wp-sk" url="https://en.wikipedia.org/wiki/Surrogate_key" title="Surrogate key" publisher="Wikipedia" accessDate="2026-12-08" /> In a data warehouse, a surrogate key is usually the key of a dimension table, and fact rows refer to it instead of to the [natural key](/wiki/Natural_key) of the entity. The value has no meaning outside the table, so it does not change when a business attribute of the entity changes.
+
+## How surrogate keys are generated
+
+Most engines offer a counter or a function that produces the value on insert. Each approach has a different trade-off.
+
+- **Identity columns.** [Delta Lake](/wiki/Delta_Lake) identity columns are supported in Delta Lake 3.3 and above. Values are unique and increase in the direction of the step, but they are not guaranteed to be contiguous, and a `LongType` column can hold them.<Ref name="delta-batch" url="https://docs.delta.io/latest/delta-batch.html" title="Table batch reads and writes (Delta Lake)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Declaring an identity column disables concurrent transactions on the table.<Ref name="delta-batch" />
+- **Monotonically increasing IDs.** The Spark function `monotonically_increasing_id()` returns 64-bit integers that are unique and increasing but not consecutive, because the partition ID is part of each value.<Ref name="spark-fn" url="https://spark.apache.org/docs/4.3.0/sql-ref-functions-builtin.html" title="Built-in Functions (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Window numbering.** `row_number()` over an ordered window assigns 1, 2, 3 and so on within each partition of the window.<Ref name="spark-fn" /> It gives consecutive values, but the numbers depend on the sort order of the whole input, so the job must also start above the highest key already in the table on each incremental load.
+- **Hash keys.** Spark provides `md5`, `sha2` and `xxhash64` functions.<Ref name="spark-fn" /> A hash of the natural key is the same on every run, so no counter state is needed. Two different inputs can produce the same hash, and the hash width sets the collision risk.
+- **UUIDs.** The function `uuid()` returns a canonical 36-character UUID string.<Ref name="spark-fn" /> UUIDs need no coordination between writers and are wider than a 64-bit integer.
+
+[Apache Iceberg](/wiki/Apache_Iceberg) format version 3 adds a `_row_id` field, a unique long for every row, assigned by inheritance when the row is first written.<Ref name="iceberg-spec" url="https://iceberg.apache.org/spec/" title="Apache Iceberg Table Spec, Row Lineage (version 3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> It is row lineage metadata that the engine maintains, not a key the table designer chooses, so it is not a substitute for a dimension key.
+
+## Example
+
+Delta Lake 3.3 and above, Python API:
+
+```python
+from delta.tables import DeltaTable, IdentityGenerator
+from pyspark.sql.types import LongType, StringType
+
+(DeltaTable.create(spark)
+    .tableName("main.sales.dim_customer")
+    .addColumn("customer_sk", dataType=LongType(),
+               generatedAlwaysAs=IdentityGenerator())
+    .addColumn("customer_email", dataType=StringType())
+    .addColumn("customer_name", dataType=StringType())
+    .execute())
+```
+
+## See also
+
+- [Natural key](/wiki/Natural_key)
+- [Data vault](/wiki/Data_vault)
+- [Late-arriving dimension](/wiki/Late-arriving_dimension)
+- [Delta Lake](/wiki/Delta_Lake)
+
+## References
+
+<References />

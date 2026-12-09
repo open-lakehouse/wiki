@@ -1,0 +1,60 @@
+---
+title: Idempotent write
+description: An idempotent write leaves a table in the same state whether it is applied once or retried after a failure, so that a retry does not add the same rows twice.
+categories: [Concepts, Glossary terms, Table formats, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Delta Lake PROTOCOL.md (transaction identifiers), the Delta Lake streaming and batch documentation at v4.4.1, the Apache Iceberg 1.12.0 SparkWrite.java (v4.1 Spark module) and spark-writes.md, and the Apache Hudi 1.2.1 concurrency control and SQL DML documentation
+infobox:
+  type: concept
+  also_known_as: Idempotent operation, idempotent sink
+  field: "[Stream processing](/wiki/Stream_processing), data pipelines"
+  key_parts: A record of progress committed with the data; a check before each retry; a key that identifies the rows
+  implementations: "[Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg), [Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Exactly-once semantics](/wiki/Exactly-once_semantics), [Upsert](/wiki/Upsert), [ACID](/wiki/ACID), [Streaming checkpoint](/wiki/Streaming_checkpoint)"
+navbox: true
+---
+
+An **idempotent write** is a write that leaves a table in the same state whether it is applied once or retried after a failure, so that a retry does not add the same rows twice. A writer can fail after its commit has succeeded but before it reports success, and the engine will then run the write again. Without a way to recognise the retry, the rows are duplicated.
+
+The Delta Lake documentation states the problem for `foreachBatch`: the function does not make writes idempotent, because the write does not know whether the batch is being run again, so rerunning a failed batch can duplicate data.<Ref name="delta-streaming" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-streaming/index.mdx" title="Delta Lake streaming (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## How the table formats do it
+
+**Delta Lake** records a progress marker in the same commit as the data. The transaction identifier is an `appId` and a `version` pair, which the protocol says is recorded atomically with the table changes. A writer checks the version recorded for its `appId` before writing and skips a batch that is already in the table.<Ref name="delta-protocol" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Protocol, Transaction Identifiers (PROTOCOL.md at v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> In Spark the two values are the writer options `txnAppId` and `txnVersion`. The version must be higher than the last version written for that application.<Ref name="delta-batch" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-batch.mdx" title="Batch reads and writes, Idempotent writes (Delta Lake 4.4.1 documentation source)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+```python
+(batch_df.write.format("delta")
+    .option("txnAppId", "orders-loader")
+    .option("txnVersion", batch_id)
+    .mode("append")
+    .save("/data/orders"))
+```
+
+**Apache Iceberg** does the same for Spark Structured Streaming. Each commit stores the query ID and the epoch ID in the snapshot summary. Before a commit, the writer looks for the last snapshot with the same query ID and skips the epoch if it is not newer than that one.<Ref name="iceberg-sparkwrite" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkWrite.java" title="SparkWrite.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+**Apache Hudi** has no progress marker in the pages checked here. Its concurrency control page states the guarantees of upserts and inserts under optimistic concurrency control: an upsert never shows duplicate keys, while an insert may contain duplicates even with deduplication enabled.<Ref name="hudi-cc" url="https://hudi.apache.org/docs/concurrency_control" title="Concurrency Control (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The configuration `write.insert.drop.duplicates` is false by default, so a plain insert accepts duplicates.<Ref name="hudi-sqldml" url="https://hudi.apache.org/docs/sql_dml" title="SQL DML (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## MERGE and INSERT OVERWRITE
+
+A `MERGE` keyed on a unique key is safe to repeat when its update sets absolute values, because a second run finds the same rows matched and sets them to the same values. It is not safe when the update is relative. Iceberg's documentation gives `UPDATE SET t.count = t.count + 1` as an example of an update that changes its result on each run.<Ref name="iceberg-spark-writes" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-writes.md" title="Spark Writes (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Iceberg states that overwrites are atomic operations. With dynamic overwrite mode, the partitions replaced are the ones the query produces rows for, so rerunning the same query replaces the same partitions. The result is the same only when the query gives the same rows each time.<Ref name="iceberg-spark-writes" /> The Iceberg documentation recommends `MERGE INTO` instead of `INSERT OVERWRITE`, because `MERGE` can replace only the affected data files.
+
+## Relation to exactly-once
+
+An idempotent write is one way to reach [exactly-once semantics](/wiki/Exactly-once_semantics) in a pipeline that retries. The source system may still deliver a record twice, so the sink must tell the retried write apart from new data. The mechanisms on this page do that with a stored marker or with a key.
+
+## See also
+
+- [Exactly-once semantics](/wiki/Exactly-once_semantics)
+- [Upsert](/wiki/Upsert)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [ACID](/wiki/ACID)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />

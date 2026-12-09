@@ -1,0 +1,53 @@
+---
+title: Data vault
+description: Data vault is a data modeling method that splits each business entity into hubs for business keys, links for relationships between them and satellites for descriptive attributes and their history.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Wikipedia article on data vault modeling (secondary; the Dan Linstedt and Data Vault Alliance sites could not be fetched, so the Data Vault 2.0 specifics are not covered), the Delta Lake 4.x table batch documentation (append writes), and the Apache Iceberg v3 specification (data and metadata files are immutable once written)
+infobox:
+  type: concept
+  also_known_as: Data Vault modeling
+  field: Data warehouse modeling
+  introduced: Conceived by Dan Linstedt in the 1990s; published in 2000 as a public domain method
+  key_parts: Hubs (business keys), links (relationships between hubs), satellites (descriptive attributes and history)
+  implementations: "Any relational database or table format, such as [Delta Lake](/wiki/Delta_Lake) or [Apache Iceberg](/wiki/Apache_Iceberg) tables"
+  related: "[Surrogate key](/wiki/Surrogate_key), [Natural key](/wiki/Natural_key), [Star schema](/wiki/Star_schema), [Schema-on-read and schema-on-write](/wiki/Schema-on-read_and_schema-on-write)"
+navbox: true
+---
+
+**Data vault** is a data modeling method that splits each business entity into hubs for business keys, links for relationships between hubs and satellites for descriptive attributes and their history.<Ref name="wp-dv" url="https://en.wikipedia.org/wiki/Data_vault_modeling" title="Data vault modeling" publisher="Wikipedia" accessDate="2026-12-08" /> Dan Linstedt conceived the method in the 1990s and released it in 2000 as a public domain modeling method.<Ref name="wp-dv" /> The model keeps the historical storage area separate from the reporting layer, so that cleansing happens in the data marts built on top of it.<Ref name="wp-dv" /> A [star schema](/wiki/Star_schema) is a common form for those marts.
+
+## Hubs, links and satellites
+
+- A **hub** stores one unique business key for a core business concept, with minimal metadata for lineage and audit. A hub also holds a [surrogate key](/wiki/Surrogate_key) for each item, which the other structures use to refer to it.<Ref name="wp-dv" />
+- A **link** captures the relationship, often many-to-many, between hubs. The keys of the participating hubs define the grain of the relationship.<Ref name="wp-dv" />
+- A **satellite** contains the descriptive attributes and their history for a hub or link. Satellites are append-only, so every change is preserved, comparable to Type 2 history in dimensional models.<Ref name="wp-dv" />
+
+Because a satellite keeps every change, a load adds rows and does not update existing ones. Table formats accept such a load as an append: [Delta Lake](/wiki/Delta_Lake) supports append writes to a table,<Ref name="delta-batch" url="https://docs.delta.io/latest/delta-batch.html" title="Table batch reads and writes (Delta Lake)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> and the [Apache Iceberg](/wiki/Apache_Iceberg) specification states that data and metadata files are immutable once they are written, so new versions are written as new files.<Ref name="iceberg-spec" url="https://iceberg.apache.org/spec/" title="Apache Iceberg Table Spec" publisher="Apache Software Foundation" accessDate="2026-12-08" /> An insert-only load therefore needs no row-level update or delete.
+
+## Data vault and dimensional models
+
+Data vault is often contrasted with the dimensional approach of Ralph Kimball, which models a warehouse with conformed dimensions and an enterprise data bus.<Ref name="wp-dv" /> In data vault, the historical layer is kept free of cleansing rules, and dimensional tables are formed in the marts built on it.<Ref name="wp-dv" />
+
+## Example
+
+A sketch of the three structures for customers and orders:
+
+```text
+hub_customer     customer_hk, customer_id, load_ts, record_source
+hub_order        order_hk, order_id, load_ts, record_source
+link_customer_order  link_hk, customer_hk, order_hk, load_ts, record_source
+sat_customer_details customer_hk, load_ts, name, email, record_source
+```
+
+## See also
+
+- [Surrogate key](/wiki/Surrogate_key)
+- [Natural key](/wiki/Natural_key)
+- [Star schema](/wiki/Star_schema)
+- [Medallion architecture](/wiki/Medallion_architecture)
+
+## References
+
+<References />

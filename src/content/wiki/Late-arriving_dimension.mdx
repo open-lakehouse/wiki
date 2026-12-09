@@ -1,0 +1,68 @@
+---
+title: Late-arriving dimension
+description: A late-arriving dimension is a dimension row that reaches the warehouse after the fact rows that refer to it, so a fact load can find a key with no matching dimension row yet.
+categories: [Concepts, Glossary terms, Table formats, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Microsoft SQL Server Integration Services Slowly Changing Dimension transformation documentation (inferred members), the Delta Lake 4.x table update documentation (MERGE, and the slowly changing data Type 2 example), the Delta Lake 4.x table batch documentation (identity columns, SQL API not yet supported) and the Apache Spark 4.3.0 Structured Streaming guide (handling late data and watermarking); the Kimball Group site could not be fetched
+infobox:
+  type: concept
+  also_known_as: Early-arriving fact (the same gap seen from the fact side)
+  field: Data warehouse loading
+  key_parts: Placeholder dimension row; surrogate key; later MERGE that fills in the attributes
+  implementations: "[MERGE](/wiki/Upsert) in [Delta Lake](/wiki/Delta_Lake) and other table formats"
+  related: "[Surrogate key](/wiki/Surrogate_key), [Natural key](/wiki/Natural_key), [Upsert](/wiki/Upsert), [Watermark](/wiki/Watermark)"
+navbox: true
+---
+
+A **late-arriving dimension** is a dimension row that reaches the warehouse after the fact rows that refer to it, so a fact load can find a key with no matching dimension row yet. The term describes the load order, not the data's event time. A common way to handle it is an **inferred member**: a minimal placeholder dimension row, created when a fact references a dimension member that is not yet loaded, and updated in place when the dimension data arrives.<Ref name="ssis" url="https://learn.microsoft.com/en-us/sql/integration-services/data-flow/transformations/slowly-changing-dimension-transformation" title="Slowly Changing Dimension Transformation" publisher="Microsoft (SQL Server Integration Services documentation)" accessDate="2026-12-08" /> The placeholder carries a new [surrogate key](/wiki/Surrogate_key) and the [natural key](/wiki/Natural_key) from the fact, so later facts and the real dimension row can find it.
+
+## Pattern in a batch pipeline
+
+1. The fact load looks up each fact's natural key in the dimension table.
+2. If there is no match, the load inserts a placeholder (inferred member) row with a new surrogate key and marks it as not yet loaded. The fact row takes that surrogate key.
+3. When the dimension row arrives, a `MERGE` matches it on the natural key and updates the placeholder's attributes, instead of inserting a second row.
+
+In [Delta Lake](/wiki/Delta_Lake), `MERGE` updates the matched rows and inserts the rest, using a join condition on the key.<Ref name="delta-update" url="https://docs.delta.io/latest/delta-update.html" title="Table deletes, updates, and merges (Delta Lake)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> The placeholder's surrogate key can come from an identity column, which Delta Lake 3.3 and above supports.<Ref name="delta-batch" url="https://docs.delta.io/latest/delta-batch.html" title="Table batch reads and writes (Delta Lake)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+```sql
+-- dim_customer has an identity column customer_sk (see the Python example in the Surrogate key article);
+-- the placeholder insert leaves it out, so the table assigns the surrogate key.
+
+-- 1. Placeholder rows for fact keys that have no dimension row yet
+MERGE INTO main.sales.dim_customer AS t
+USING (SELECT DISTINCT customer_id FROM main.sales.staging_orders) AS s
+ON t.customer_id = s.customer_id
+WHEN NOT MATCHED THEN INSERT (customer_id, customer_name, is_placeholder)
+  VALUES (s.customer_id, 'Unknown', true);
+
+-- 2. The real dimension row arrives later and fills in the placeholder
+MERGE INTO main.sales.dim_customer AS t
+USING customer_updates AS s
+ON t.customer_id = s.customer_id
+WHEN MATCHED THEN UPDATE SET t.customer_name = s.customer_name, t.is_placeholder = false
+WHEN NOT MATCHED THEN INSERT (customer_id, customer_name, is_placeholder)
+  VALUES (s.customer_id, s.customer_name, false);
+```
+
+The statements assume the dimension table has an `is_placeholder` column. The Delta Lake documentation states that SQL APIs for identity columns are not supported yet,<Ref name="delta-batch" /> so the table would be created with the builder shown in the [Surrogate key](/wiki/Surrogate_key) article.
+
+When the change history must be kept, the Delta documentation shows a Type 2 pattern: the current row is closed and a new row is inserted, which is a different operation from filling in a placeholder.<Ref name="delta-update" />
+
+## Late-arriving dimension and late data in streams
+
+A late event in a [streaming](/wiki/Stream_processing) query is a record whose event time is earlier than the latest data the engine has seen. [Structured Streaming](/wiki/Structured_Streaming) handles it with a [watermark](/wiki/Watermark): late data within the threshold still updates the aggregate of its old window, and state older than the threshold is dropped.<Ref name="ss-late" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html" title="Structured Streaming Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+That is a different problem. A late-arriving dimension is about the order in which two tables are loaded; the fix is a merge into a dimension table. A late event is about the event time of a record in a stream; the fix is a watermark, which decides how long the engine keeps state for old windows.
+
+## See also
+
+- [Surrogate key](/wiki/Surrogate_key)
+- [Natural key](/wiki/Natural_key)
+- [Upsert](/wiki/Upsert)
+- [Watermark](/wiki/Watermark)
+- [Data vault](/wiki/Data_vault)
+
+## References
+
+<References />

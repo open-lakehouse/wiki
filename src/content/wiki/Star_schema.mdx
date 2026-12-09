@@ -1,0 +1,59 @@
+---
+title: Star schema
+description: A star schema is a dimensional data model in which a central fact table of measurements references a set of dimension tables that describe those measurements.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the Wikipedia article on star schemas (secondary, for the fact and dimension definitions; the Kimball Group site could not be fetched), StarSchemaDetection.scala and SQLConf.scala at the v4.3.0 tag of apache/spark, SPARK-17791 and the Spark 4.3.0 ANALYZE TABLE reference
+infobox:
+  type: concept
+  also_known_as: Star model, star join schema
+  field: Data warehousing, dimensional modeling
+  key_parts: Fact table, dimension tables, foreign keys, surrogate keys
+  related: "[Denormalization](/wiki/Denormalization), [Surrogate key](/wiki/Surrogate_key), [One big table](/wiki/One_big_table), [Data vault](/wiki/Data_vault), [Dynamic partition pruning](/wiki/Dynamic_partition_pruning)"
+navbox: true
+---
+
+A **star schema** is a dimensional data model in which a central fact table of measurements references a set of dimension tables that describe those measurements.<Ref name="wp" url="https://en.wikipedia.org/wiki/Star_schema" title="Star schema" publisher="Wikipedia" accessDate="2026-12-08" /> Drawn as a diagram, the fact table sits in the middle and the dimension tables surround it, which gives the model its name. In a lakehouse, a star schema is usually built from tables in an [open table format](/wiki/Open_table_format), often as the gold layer of a [medallion architecture](/wiki/Medallion_architecture).
+
+## Facts and dimensions
+
+A **fact table** records measurements of a business event, such as a sale: numeric values (quantity, price) and foreign keys to the dimensions. Each fact table has a grain, the level of detail one row represents, and it grows with every event.<Ref name="wp" />
+
+A **dimension table** holds the descriptive attributes used to filter and group facts, such as product, customer, store or date. Dimension tables usually have far fewer rows than fact tables but many columns. Each dimension row is usually identified by a [surrogate key](/wiki/Surrogate_key), mapped to the [natural key](/wiki/Natural_key) of the source system.<Ref name="wp" />
+
+## Star schema and snowflake schema
+
+In a star schema each dimension is one table, so its attributes are [denormalized](/wiki/Denormalization): a product dimension repeats the category name on every product row. A **snowflake schema** normalizes dimensions into further tables (product to category to department), which removes that repetition but adds joins to every query.<Ref name="wp" />
+
+## Example
+
+```sql
+SELECT d.year, p.category, SUM(f.amount) AS revenue
+FROM sales_fact f
+JOIN date_dim    d ON f.date_key    = d.date_key
+JOIN product_dim p ON f.product_key = p.product_key
+WHERE d.year = 2026
+GROUP BY d.year, p.category;
+```
+
+A query like this, which joins one large fact table to several small, filtered dimension tables, is called a star join.
+
+## Star joins in query engines
+
+Engines have optimizations aimed at star joins. In [Apache Spark](/wiki/Apache_Spark), [dynamic partition pruning](/wiki/Dynamic_partition_pruning) uses the filter on a dimension table to skip partitions of the fact table at run time.
+
+Spark's cost-based optimizer can also reorder joins after detecting a star schema, an option added in Spark 2.2.0 (SPARK-17791).<Ref name="jira" url="https://issues.apache.org/jira/browse/SPARK-17791" title="SPARK-17791: Join reordering using star schema detection" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The detection treats the table with the most rows as the fact table and treats a table as a dimension when its join column looks unique, which it infers by comparing the column's distinct count with the table's row count. It therefore needs table and column statistics, collected with `ANALYZE TABLE`, and returns no star join when they are missing.<Ref name="ssd" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/StarSchemaDetection.scala" title="StarSchemaDetection.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="analyze" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-aux-analyze-table.html" title="ANALYZE TABLE (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> `spark.sql.cbo.starSchemaDetection` and `spark.sql.cbo.enabled` both default to `false` in Spark 4.3.0.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Denormalization](/wiki/Denormalization)
+- [One big table](/wiki/One_big_table)
+- [Data vault](/wiki/Data_vault)
+- [Surrogate key](/wiki/Surrogate_key)
+- [Late-arriving dimension](/wiki/Late-arriving_dimension)
+- [Dynamic partition pruning](/wiki/Dynamic_partition_pruning)
+
+## References
+
+<References />
