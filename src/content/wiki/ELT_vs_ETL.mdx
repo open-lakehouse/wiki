@@ -1,0 +1,70 @@
+---
+title: ELT vs ETL
+description: ETL (extract, transform, load) and ELT (extract, load, transform) are two orders for the steps of a data integration pipeline; in ETL data is transformed before it reaches the target store, and in ELT it is loaded raw and transformed inside the target.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the CIDR 2021 Lakehouse paper (Armbrust, Ghodsi, Xin, Zaharia), the Spark 4.3.0 Declarative Pipelines programming guide, the dbt introduction page, the dbt Labs ELT article and the AWS ETL and ELT comparison page
+infobox:
+  type: concept
+  also_known_as: Extract, transform, load; extract, load, transform
+  field: Data engineering, data integration
+  key_parts: Extract from sources, load into a target store, transform with business rules
+  implementations: "[dbt](/wiki/dbt), [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Apache Spark](/wiki/Apache_Spark)"
+  related: "[Data ingestion](/wiki/Data_ingestion), [Reverse ETL](/wiki/Reverse_ETL), [Medallion architecture](/wiki/Medallion_architecture)"
+navbox: true
+---
+
+**ETL** (extract, transform, load) and **ELT** (extract, load, transform) are two orders for the steps of a data integration pipeline; in ETL data is transformed before it reaches the target store, and in ELT it is loaded raw and transformed inside the target.<Ref name="aws" url="https://aws.amazon.com/compare/the-difference-between-etl-and-elt/" title="What's the Difference Between ETL and ELT?" publisher="Amazon Web Services" accessDate="2026-12-08" /> Both terms name the same three steps. The difference is where the transform runs, and therefore whether the raw data is kept in the target. In an [open lakehouse](/wiki/Open_lakehouse) the distinction is weaker than it was for data warehouses, and the two terms are often used together or interchangeably.
+
+## The three steps
+
+- **Extract** reads data from source systems, such as operational databases, files, event streams or software-as-a-service APIs. See [Data ingestion](/wiki/Data_ingestion).
+- **Transform** cleans, joins, aggregates and reshapes the data according to business rules.
+- **Load** writes the data into the target store, such as a data warehouse or lakehouse tables.
+
+In ETL, the transform runs on a separate processing system before loading, and only the transformed result reaches the target. In ELT, the raw data is loaded into the target first, and the target's own engine runs the transformations.<Ref name="aws" />
+
+## History
+
+ETL dates from the 1970s and became common with the rise of data warehouses, which needed custom ETL processes for each data source.<Ref name="aws" /><Ref name="dbtblog" url="https://www.getdbt.com/blog/extract-load-transform" title="Understanding ELT: Extract, Load, Transform" author="Daniel Poppy" publisher="dbt Labs" date="2023-09-06" accessDate="2026-12-08" /> As data volumes grew, on-premises ETL systems had difficulty keeping up.<Ref name="dbtblog" />
+
+ELT became practical with cloud data platforms, whose storage and compute scale on demand. Keeping large volumes of raw data in the target and transforming it there with the target's parallel engine became practical, and reduced the need for separate on-premises ETL tools and servers.<Ref name="aws" /><Ref name="dbtblog" /> Transformation tools such as [dbt](/wiki/dbt) follow this model: users write SQL `SELECT` statements or Python DataFrame code, and dbt turns them into tables and views inside the data platform, while separate ingestion tools handle extract and load.<Ref name="dbt" url="https://docs.getdbt.com/docs/introduction" title="What is dbt?" publisher="dbt Labs" accessDate="2026-12-08" />
+
+## ETL and ELT in the lakehouse
+
+The 2021 paper that described the lakehouse architecture described the earlier two-tier pattern this way: data was first loaded into a data lake and then copied by further ETL steps into a data warehouse for business intelligence. The authors argued that each ETL step adds cost, data staleness and the risk of bugs, and that users paid twice for storage of data copied into the warehouse.<Ref name="cidr" url="https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf" title="Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics" author="Michael Armbrust, Ali Ghodsi, Reynold Xin, Matei Zaharia" publisher="Conference on Innovative Data Systems Research (CIDR 2021)" accessDate="2026-12-08" />
+
+A lakehouse stores raw data in open formats on object storage, like a data lake, and supports the ETL and ELT processes that curate it, with transactions on the tables. The paper's authors note that organizations still have to write the transformation logic, but with fewer copy steps, and analysts can still query the raw tables.<Ref name="cidr" /> In practice this is an ELT shape: raw data lands in tables, and engines such as [Apache Spark](/wiki/Apache_Spark) or [Trino](/wiki/Trino) transform it in place into further tables, often arranged as a [medallion architecture](/wiki/Medallion_architecture) with a raw bronze layer.
+
+## Present meaning
+
+Today "ETL" is often used for any data pipeline, whatever the order of its steps. The [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) guide, for example, says that SDP "simplifies ETL development", although SDP pipelines read from tables and streams and transform them inside Spark.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Lakehouse paper writes "ETL/ELT" throughout for the same reason.<Ref name="cidr" /> When the order matters, the precise question is whether the raw data is kept in the target store and whether the transform runs in the target's engine or before it.
+
+ETL in the strict sense is still used where data must be changed before it lands, for example to mask personal data before it reaches a shared store, and in industries with strict data governance rules.<Ref name="aws" /><Ref name="dbtblog" />
+
+## Comparison
+
+|  | ETL | ELT |
+|---|---|---|
+| **Order** | Extract, transform, load | Extract, load, transform |
+| **Where the transform runs** | A separate processing system before the target<Ref name="aws" /> | The target's own engine<Ref name="aws" /> |
+| **What the target holds** | Only transformed data | Raw data and the transformed results |
+| **Data types** | Best suited to structured data<Ref name="aws" /> | Structured, semi-structured and unstructured data<Ref name="aws" /> |
+| **Changing the logic later** | The source data must be extracted again | The raw data can be transformed again in the target |
+| **Storage in the target** | Lower | Higher, since raw data is kept<Ref name="dbtblog" /> |
+| **Handling sensitive data** | Can mask or drop it before it lands<Ref name="aws" /> | Relies on the target's access controls<Ref name="aws" /> |
+| **Typical tools** | Standalone integration engines | Ingestion tools plus in-platform transformation, such as [dbt](/wiki/dbt) or Spark |
+
+## See also
+
+- [Data ingestion](/wiki/Data_ingestion)
+- [Reverse ETL](/wiki/Reverse_ETL)
+- [Medallion architecture](/wiki/Medallion_architecture)
+- [dbt](/wiki/dbt)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />

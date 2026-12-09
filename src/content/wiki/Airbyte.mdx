@@ -1,0 +1,85 @@
+---
+title: Airbyte
+description: Airbyte is a data integration platform that copies data from sources such as databases, APIs and files into destinations such as warehouses and data lakes, using connectors that speak a common protocol; the platform and most connectors are source-available under the Elastic License 2.0.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the airbytehq/airbyte and airbytehq/airbyte-platform repositories (LICENSE files and connector metadata.yaml license fields at tags v0.50.0 and v2.0.0 and on master, GitHub releases), the Airbyte docs in the airbyte repository (Airbyte Protocol, sync modes, CDC, Connector Builder, low-code CDK, abctl, License FAQ, S3 Data Lake destination, self-managed release notes 2.0 and 2.6), and the GitHub records of the airbyte-python-cdk, airbyte-protocol and abctl repositories
+infobox:
+  type: software
+  developer: Airbyte, Inc.
+  initial_release: "2020"
+  latest_release: "2.6"
+  latest_release_date: "2026-11-25"
+  written_in: Kotlin, Java, Python, TypeScript
+  type_of: Data integration (ELT) platform
+  license: Elastic License 2.0 (platform and most connectors); MIT (protocol, Python CDK, abctl)
+  website: "[airbyte.com](https://airbyte.com)"
+  repo: "[github.com/airbytehq/airbyte](https://github.com/airbytehq/airbyte)"
+  related: "[Data ingestion](/wiki/Data_ingestion), [ELT vs ETL](/wiki/ELT_vs_ETL), [Change data capture](/wiki/Change_data_capture)"
+navbox: true
+---
+
+**Airbyte** is a data integration platform that copies data from sources such as databases, APIs and files into destinations such as warehouses and data lakes, using connectors that speak a common protocol; the platform and most connectors are source-available under the Elastic License 2.0.<Ref name="platform-readme" url="https://github.com/airbytehq/airbyte-platform/blob/v2.0.0/README.md" title="airbyte-platform README (tag v2.0.0)" publisher="Airbyte on GitHub" accessDate="2026-12-08" /><Ref name="protocol" url="https://github.com/airbytehq/airbyte/blob/master/docs/platform/understanding-airbyte/airbyte-protocol.md" title="Airbyte Protocol" publisher="Airbyte on GitHub" accessDate="2026-12-08" /> Airbyte describes itself as a platform for [ELT](/wiki/ELT_vs_ETL) pipelines: it extracts and loads data, and transformation happens afterwards in the destination. In an [open lakehouse](/wiki/Open_lakehouse) it is one of the tools used for [data ingestion](/wiki/Data_ingestion), including into [Apache Iceberg](/wiki/Apache_Iceberg) tables.
+
+## Sources, destinations and connections
+
+The Airbyte Protocol has two kinds of actor. A **source** extracts data from a data store, such as a database or an API, and a **destination** loads data into one. A source describes its data as a **catalog** of **streams**; each stream has a schema made of **fields**, which correspond to the columns of a table or the fields of a JSON object.<Ref name="protocol" /> A **connection** links a configured source to a configured destination, and sets which streams to replicate and how often; each run is a sync.<Ref name="concepts" url="https://github.com/airbytehq/airbyte/blob/master/docs/platform/using-airbyte/core-concepts/readme.md" title="Core Concepts" publisher="Airbyte on GitHub" accessDate="2026-12-08" />
+
+Every connector implements the same small interface:<Ref name="protocol" />
+
+| Command | Run on | What it does |
+|---|---|---|
+| `spec` | Sources and destinations | Returns the connector's configuration specification. |
+| `check` | Sources and destinations | Tests that a configuration can connect and reach the resources it needs. |
+| `discover` | Sources | Returns the catalog of streams the source can read. |
+| `read` | Sources | Emits records and state messages for the configured streams, starting from saved state. |
+| `write` | Destinations | Reads messages from standard input, writes records, and emits a state message once the records before it are written. |
+
+Airbyte implements the protocol as Docker images, one per connector,<Ref url="https://github.com/airbytehq/airbyte/blob/master/docs/platform/understanding-airbyte/airbyte-protocol-docker.md" title="Airbyte Protocol Docker Interface" publisher="Airbyte on GitHub" accessDate="2026-12-08" /> and every message is wrapped in an `AirbyteMessage` envelope. In the original mode, records pass as JSON lines through standard input and output and through the platform's orchestrator. A newer socket mode sends records directly from source to destination over Unix domain sockets, serialized with Protocol Buffers, while logs and state go through a separate control channel.<Ref name="protocol" /> A destination emits a state message only after every record before it has been written, so the saved state marks how far a sync has safely got.<Ref name="protocol" />
+
+## Sync modes
+
+An Airbyte sync mode has two parts: how the source reads (**full refresh** reads everything; **incremental** reads only records added since the last sync, using a cursor field or [change data capture](/wiki/Change_data_capture)) and how the destination writes (**overwrite**, **append**, **append deduped** or **overwrite deduped**, where the deduplicated modes use a primary key).<Ref url="https://github.com/airbytehq/airbyte/blob/master/docs/platform/using-airbyte/core-concepts/sync-modes/README.md" title="Sync Modes" publisher="Airbyte on GitHub" accessDate="2026-12-08" />
+
+CDC is supported for some database sources, including PostgreSQL, MySQL, Microsoft SQL Server and MongoDB. Airbyte does not treat these sources as infinite streams: each sync reads the database log from the last saved position up to the start of the sync, so the schedule must run often enough to read the log before the database discards it. CDC records carry metadata columns whose names begin with `_ab_cdc_`, such as `_ab_cdc_deleted_at` for deletes.<Ref url="https://github.com/airbytehq/airbyte/blob/master/docs/platform/understanding-airbyte/cdc.md" title="Change Data Capture (CDC)" publisher="Airbyte on GitHub" accessDate="2026-12-08" />
+
+## Building connectors
+
+Airbyte offers three ways to build a connector:
+
+- The **Connector Builder** is a no-code tool in the Airbyte web interface. It produces a YAML manifest and builds source connectors only, not destinations.<Ref url="https://github.com/airbytehq/airbyte/blob/master/docs/platform/connector-development/connector-builder-ui/overview.md" title="Connector Builder" publisher="Airbyte on GitHub" accessDate="2026-12-08" />
+- The **low-code CDK** is the part of the Python Connector Development Kit (CDK) that maps a YAML manifest to connector behaviour, for REST API sources that need authentication, pagination and rate-limit handling.<Ref url="https://github.com/airbytehq/airbyte/blob/master/docs/platform/connector-development/config-based/low-code-cdk-overview.md" title="Low-code connector development" publisher="Airbyte on GitHub" accessDate="2026-12-08" />
+- The **Python CDK** can be used directly to write a connector in code.<Ref url="https://github.com/airbytehq/airbyte/blob/master/docs/platform/connector-development/cdk-python/README.md" title="Connector Development Kit (Python)" publisher="Airbyte on GitHub" accessDate="2026-12-08" />
+
+## Deployment
+
+The Airbyte platform runs on Kubernetes. For a machine that has Docker but no Kubernetes cluster, the `abctl` command line tool uses kind to create a Kubernetes cluster inside a Docker container and installs Airbyte with Helm; on an existing cluster, Airbyte is installed with its Helm chart instead.<Ref url="https://github.com/airbytehq/airbyte/blob/master/docs/platform/deploying-airbyte/abctl/index.md" title="abctl" publisher="Airbyte on GitHub" accessDate="2026-12-08" /> The earlier Docker Compose deployment is no longer supported.<Ref url="https://github.com/airbytehq/airbyte/blob/master/docs/platform/deploying-airbyte/migrating-from-docker-compose.md" title="Migrating from Docker Compose" publisher="Airbyte on GitHub" accessDate="2026-12-08" /> Airbyte, Inc. also sells a managed service, Airbyte Cloud.<Ref name="faq" url="https://github.com/airbytehq/airbyte/blob/master/docs/community/licenses/license-faq.md" title="License FAQ" publisher="Airbyte on GitHub" accessDate="2026-12-08" />
+
+## License
+
+Airbyte's licensing differs between parts of the project, and has changed over time.
+
+- **Platform.** The `LICENSE` files of both the `airbyte` and `airbyte-platform` repositories are the Elastic License 2.0 (ELv2).<Ref name="lic" url="https://github.com/airbytehq/airbyte/blob/v2.0.0/LICENSE" title="LICENSE (airbytehq/airbyte, tag v2.0.0)" publisher="Airbyte on GitHub" accessDate="2026-12-08" /><Ref url="https://github.com/airbytehq/airbyte-platform/blob/v2.0.0/LICENSE" title="LICENSE (airbytehq/airbyte-platform, tag v2.0.0)" publisher="Airbyte on GitHub" accessDate="2026-12-08" /> ELv2 allows use, copying, distribution and derivative works, but forbids providing the software to others as a hosted or managed service and forbids circumventing license-key functionality.<Ref name="lic" /> According to Airbyte's License FAQ, ELv2 has applied since 27 September 2021 and version 0.30.0.<Ref name="faq" />
+- **Connectors.** Each connector declares its license in its `metadata.yaml`. At tag v0.50.0 (June 2023) the connectors in the repository declared MIT. At tag v2.0.0 (October 2025), 657 connectors declared ELv2 and 6 declared MIT, counting the connectors that are still in the repository in December 2026.<Ref url="https://github.com/airbytehq/airbyte/blob/v2.0.0/airbyte-integrations/connectors/source-postgres/metadata.yaml" title="source-postgres metadata.yaml (tag v2.0.0)" publisher="Airbyte on GitHub" accessDate="2026-12-08" /><Ref url="https://github.com/airbytehq/airbyte/blob/v0.50.0/airbyte-integrations/connectors/source-postgres/metadata.yaml" title="source-postgres metadata.yaml (tag v0.50.0)" publisher="Airbyte on GitHub" accessDate="2026-12-08" />
+- **Protocol and tools.** The `airbyte-protocol`, `airbyte-python-cdk` and `abctl` repositories are under the MIT License.<Ref url="https://github.com/airbytehq/airbyte-python-cdk" title="airbytehq/airbyte-python-cdk" publisher="Airbyte on GitHub" accessDate="2026-12-08" /><Ref url="https://github.com/airbytehq/airbyte-protocol" title="airbytehq/airbyte-protocol" publisher="Airbyte on GitHub" accessDate="2026-12-08" /><Ref url="https://github.com/airbytehq/abctl" title="airbytehq/abctl" publisher="Airbyte on GitHub" accessDate="2026-12-08" />
+
+## Use in an open lakehouse
+
+Airbyte's S3 Data Lake destination writes Iceberg tables to S3 or S3-compatible storage through an Iceberg catalog; it supports REST, AWS Glue, [Project Nessie](/wiki/Project_Nessie) and [Apache Polaris](/wiki/Apache_Polaris) catalogs.<Ref url="https://github.com/airbytehq/airbyte/blob/master/docs/integrations/destinations/s3-data-lake.md" title="S3 Data Lake" publisher="Airbyte on GitHub" accessDate="2026-12-08" /> Engines such as [Apache Spark](/wiki/Apache_Spark) or [Trino](/wiki/Trino) then transform the loaded tables. Other ingestion tools with overlapping scope include [dlt](</wiki/Dlt_(data_load_tool)>), a Python library rather than a platform; [Apache SeaTunnel](/wiki/Apache_SeaTunnel), an Apache-licensed integration engine; [Apache NiFi](/wiki/Apache_NiFi), a continuous dataflow system; and [Debezium](/wiki/Debezium) for CDC.
+
+## History
+
+The `airbytehq/airbyte` repository was created in July 2020.<Ref name="repo" url="https://github.com/airbytehq/airbyte" title="airbytehq/airbyte" publisher="GitHub" accessDate="2026-12-08" /> The platform code is in a separate `airbyte-platform` repository, created in January 2023; connectors and documentation are in `airbyte`.<Ref url="https://github.com/airbytehq/airbyte-platform" title="airbytehq/airbyte-platform" publisher="GitHub" accessDate="2026-12-08" /> Airbyte 1.0.0 was released on GitHub on 23 September 2024 and Airbyte 2.0 on 14 October 2025.<Ref url="https://github.com/airbytehq/airbyte-platform/releases" title="airbyte-platform releases" publisher="Airbyte on GitHub" accessDate="2026-12-08" /><Ref url="https://github.com/airbytehq/airbyte/blob/master/docs/release_notes/self-managed/v-2.0.md" title="Airbyte 2.0 release notes" publisher="Airbyte on GitHub" accessDate="2026-12-08" /> The latest self-managed version on 8 December 2026 is Airbyte 2.6, released on 25 November 2026.<Ref url="https://github.com/airbytehq/airbyte/blob/master/docs/release_notes/self-managed/v-2.6.md" title="Airbyte 2.6 release notes" publisher="Airbyte on GitHub" accessDate="2026-12-08" />
+
+## See also
+
+- [Data ingestion](/wiki/Data_ingestion)
+- [ELT vs ETL](/wiki/ELT_vs_ETL)
+- [Change data capture](/wiki/Change_data_capture)
+- [dlt (data load tool)](</wiki/Dlt_(data_load_tool)>)
+- [Apache NiFi](/wiki/Apache_NiFi)
+
+## References
+
+<References />

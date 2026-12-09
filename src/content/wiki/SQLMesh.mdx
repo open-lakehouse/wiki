@@ -1,0 +1,105 @@
+---
+title: SQLMesh
+description: SQLMesh is an open source data transformation framework in which a project is a set of SQL or Python models; SQLMesh parses the models to infer their dependencies and uses plans and virtual environments to change and promote them without recomputing unchanged data.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the SQLMesh docs and CLI reference at tag v0.236.4 (concepts/plans.md, concepts/environments.md, concepts/glossary.md, concepts/models), the GitHub releases list, GOVERNANCE.md and PR 5725, pyproject.toml at v0.236.4 and setup.py at v0.1.0
+infobox:
+  type: software
+  developer: SQLMesh contributors (a Linux Foundation project); created by Tobiko Data
+  initial_release: 0.1.0 (2023-02-20)
+  latest_release: "0.236.4"
+  latest_release_date: "2026-10-22"
+  written_in: Python
+  type_of: Data transformation framework
+  license: Apache License 2.0
+  website: "[sqlmesh.readthedocs.io](https://sqlmesh.readthedocs.io)"
+  repo: "[github.com/SQLMesh/sqlmesh](https://github.com/SQLMesh/sqlmesh)"
+  related: "[dbt](/wiki/dbt), [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines), [Dry run (pipelines)](</wiki/Dry_run_(pipelines)>)"
+navbox: true
+---
+
+**SQLMesh** is an open source data transformation framework in which a project is a set of SQL or Python models; SQLMesh parses the models to infer their dependencies and uses plans and virtual environments to change and promote them without recomputing unchanged data.<Ref name="readme" url="https://github.com/SQLMesh/sqlmesh/blob/v0.236.4/README.md" title="SQLMesh README (v0.236.4)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" /><Ref name="models" url="https://sqlmesh.readthedocs.io/en/stable/concepts/models/overview/" title="Models overview" publisher="SQLMesh documentation" accessDate="2026-12-08" /> It fills the same place in a pipeline as [dbt](/wiki/dbt): it does not move data between systems, but runs SQL inside an engine to build tables from other tables. SQLMesh can also run existing dbt projects through its dbt adapter.<Ref name="dbt" url="https://sqlmesh.readthedocs.io/en/stable/integrations/dbt/" title="dbt integration" publisher="SQLMesh documentation" accessDate="2026-12-08" />
+
+## Models
+
+A SQLMesh **model** is a query, in SQL or Python, with a `MODEL` block that names it and sets its kind, schedule and other properties. SQLMesh determines the relationships between models by parsing their SQL, so dependencies do not need to be declared; a `depends_on` property adds dependencies the parser cannot see.<Ref name="models" /> The parsing is done with SQLGlot, a SQL parser and transpiler, which lets SQLMesh validate a query and translate it into other SQL dialects.<Ref name="glossary" url="https://sqlmesh.readthedocs.io/en/stable/concepts/glossary/" title="Glossary" publisher="SQLMesh documentation" accessDate="2026-12-08" /> The same parsing gives SQLMesh column-level lineage, which its browser user interface displays.<Ref url="https://sqlmesh.readthedocs.io/en/stable/guides/ui/" title="Browser UI guide" publisher="SQLMesh documentation" accessDate="2026-12-08" />
+
+The **kind** of a model decides how its results are stored and refreshed. Among the kinds are:<Ref name="kinds" url="https://sqlmesh.readthedocs.io/en/stable/concepts/models/model_kinds/" title="Model kinds" publisher="SQLMesh documentation" accessDate="2026-12-08" />
+
+| Kind | What a run does |
+|---|---|
+| `FULL` | Rebuilds the whole table. |
+| `VIEW` | Creates a view; no data is stored. |
+| `INCREMENTAL_BY_TIME_RANGE` | Processes only time intervals that have not been processed yet, filtering input with the `@start_ds` and `@end_ds` macros. |
+| `INCREMENTAL_BY_UNIQUE_KEY` | Inserts new keys and updates existing ones. |
+| `INCREMENTAL_BY_PARTITION` | Replaces all rows for each partition key that has new data. |
+| `SCD_TYPE_2_BY_TIME`, `SCD_TYPE_2_BY_COLUMN` | Keep the history of each record as a [slowly changing dimension](/wiki/Slowly_changing_dimension). |
+| `SEED` | Loads a static CSV file. |
+
+Because SQLMesh records which intervals of an incremental model have been processed, `sqlmesh run` evaluates only the missing intervals for the target environment.<Ref name="cli" url="https://github.com/SQLMesh/sqlmesh/blob/v0.236.4/docs/reference/cli.md" title="CLI reference (v0.236.4)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" /> This makes [backfills](/wiki/Backfill) a matter of the time range given to a plan.
+
+A model can carry **audits**, SQL queries that must return zero rows, which SQLMesh runs when a plan is applied. **Tests** are unit tests for a single model: they give fixed input rows and compare the model's output with the expected rows.<Ref name="overview" url="https://sqlmesh.readthedocs.io/en/stable/concepts/overview/" title="Overview" publisher="SQLMesh documentation" accessDate="2026-12-08" /> See [data pipeline testing](/wiki/Data_pipeline_testing).
+
+## Plans
+
+Changes to models take effect in an environment only through a **plan**. `sqlmesh plan [environment]` compares the local project with the target environment (`prod` by default) and lists added, removed, directly modified and indirectly modified models, with a diff of each change and the data intervals that would need to be computed. The plan is reviewed and then applied.<Ref name="plans" url="https://sqlmesh.readthedocs.io/en/stable/concepts/plans/" title="Plans" publisher="SQLMesh documentation" accessDate="2026-12-08" />
+
+Each change is put in a category that decides how much is recomputed:<Ref name="plans" />
+
+| Category | What is backfilled |
+|---|---|
+| Breaking | The changed model and every model downstream of it. |
+| Non-breaking | Only the changed model, for example when a column is added. |
+| Forward-only | Nothing; the change reuses the existing production table. |
+
+A plan that needs no new data, only new references, is a **virtual update**, which the documentation describes as having no extra runtime cost.<Ref name="plans" /> The `plan` command's `--dry-run` flag is an alias of `--skip-backfill`: it skips the backfill step and creates only a virtual update, so it is not a no-op. `--explain` explains the plan instead of applying it.<Ref name="cli" /> See [dry run (pipelines)](</wiki/Dry_run_(pipelines)>).
+
+## Virtual environments
+
+SQLMesh separates a **physical layer** of tables, where data is stored, from a **virtual layer** of views that expose those tables.<Ref name="glossary" /> Each version of a model is a **snapshot** with a fingerprint computed from its definition and the fingerprints of its upstream models, and each snapshot has its own physical table. An environment is a set of references to snapshots.<Ref name="env" url="https://sqlmesh.readthedocs.io/en/stable/concepts/environments/" title="Environments" publisher="SQLMesh documentation" accessDate="2026-12-08" />
+
+Only the environment named `prod` uses the models' own names; in a development environment such as `my_dev`, the model `db.model_a` is queried as `db__my_dev.model_a`. When a model in a new environment has the same fingerprint as one already built, SQLMesh reuses its table, so only changed models and the intervals they affect are computed.<Ref name="env" /> Promoting changes to production then repoints views instead of copying or recomputing data.<Ref name="overview" /> The `virtual_environment_mode` setting can limit this to development environments (`dev_only`), in which case production models are written under their own names.<Ref url="https://github.com/SQLMesh/sqlmesh/blob/v0.236.4/docs/reference/configuration.md" title="Configuration reference (v0.236.4)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" />
+
+## Example
+
+A daily incremental model over a raw events table:
+
+```sql
+MODEL (
+  name analytics.daily_events,
+  kind INCREMENTAL_BY_TIME_RANGE (time_column event_date),
+  cron '@daily',
+  audits (NOT_NULL(columns = (event_date)))
+);
+
+SELECT
+  event_date,
+  COUNT(*) AS events
+FROM raw.events
+WHERE event_date BETWEEN @start_ds AND @end_ds
+GROUP BY event_date
+```
+
+`sqlmesh plan dev` builds the model in a development environment; `sqlmesh plan` then promotes it to `prod`.
+
+## Engines
+
+SQLMesh runs models on an execution engine; the list at v0.236.4 includes [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB), Databricks, Snowflake, BigQuery, PostgreSQL and others. It also integrates with dbt, [dlt](</wiki/Dlt_(data_load_tool)>) and GitHub Actions.<Ref url="https://github.com/SQLMesh/sqlmesh/blob/v0.236.4/docs/integrations/overview.md" title="Integrations overview (v0.236.4)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" />
+
+## History
+
+SQLMesh was created by Tobiko Data, which is named as the author in the package metadata of the first release.<Ref url="https://github.com/SQLMesh/sqlmesh/blob/v0.1.0/setup.py" title="setup.py (v0.1.0)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" /> Release 0.1.0 was published on GitHub on 20 February 2023.<Ref name="releases" url="https://github.com/SQLMesh/sqlmesh/releases" title="SQLMesh releases" publisher="SQLMesh on GitHub" accessDate="2026-12-08" /> In March 2026 the project added Linux Foundation governance: it is a Series of LF Projects, LLC, overseen by a Technical Steering Committee under a technical charter.<Ref url="https://github.com/SQLMesh/sqlmesh/pull/5725" title="Initial Linux Foundation project config (PR 5725)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" /><Ref url="https://github.com/SQLMesh/sqlmesh/blob/v0.236.4/GOVERNANCE.md" title="SQLMesh Project Governance (v0.236.4)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" /> The repository moved from `github.com/TobikoData/sqlmesh`, which now redirects, to `github.com/SQLMesh/sqlmesh`,<Ref url="https://github.com/TobikoData/sqlmesh" title="TobikoData/sqlmesh (redirects to SQLMesh/sqlmesh)" publisher="GitHub" accessDate="2026-12-08" /> and the package metadata now names "SQLMesh Contributors" as the author.<Ref url="https://github.com/SQLMesh/sqlmesh/blob/v0.236.4/pyproject.toml" title="pyproject.toml (v0.236.4)" publisher="SQLMesh on GitHub" accessDate="2026-12-08" /> The latest release on 8 December 2026 is 0.236.4, published on 22 October 2026.<Ref name="releases" />
+
+## See also
+
+- [dbt](/wiki/dbt)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)
+- [Backfill](/wiki/Backfill)
+- [Data lineage](/wiki/Data_lineage)
+
+## References
+
+<References />
