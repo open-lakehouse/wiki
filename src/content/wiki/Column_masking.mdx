@@ -1,0 +1,107 @@
+---
+title: Column masking
+description: Column masking is an access control technique in which a data platform returns a hidden or transformed value for a column, such as a redacted, partial, hashed or null value, instead of the stored value, depending on who runs the query.
+categories: [Concepts, Glossary terms, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: the SQL Server dynamic data masking documentation, the Snowflake Dynamic Data Masking and BigQuery data masking documentation, the Apache Ranger wiki page on row filtering and column masking in Hive, the Trino 484 file-based, Open Policy Agent and Ranger access control pages, the Databricks Unity Catalog row filter, column mask and ABAC pages, and the Apache Polaris 1.9.1 access control page
+infobox:
+  type: concept
+  also_known_as: Data masking, dynamic data masking (DDM)
+  field: Data security, access control
+  key_parts: Masked column, mask expression or function, the principals it applies to, an exemption (unmask) rule
+  implementations: "SQL Server and Azure SQL (`MASKED WITH`), Snowflake masking policies, BigQuery data policies, [Apache Ranger](/wiki/Apache_Ranger) masking policies, [Trino](/wiki/Trino) access control plugins, [Unity Catalog](/wiki/Unity_Catalog) column masks"
+  related: "[Row-level security](/wiki/Row-level_security), [Fine-grained access control](/wiki/Fine-grained_access_control), [Attribute-based access control](/wiki/Attribute-based_access_control), [Role-based access control](/wiki/Role-based_access_control)"
+navbox: true
+---
+
+**Column masking** is an access control technique in which a data platform returns a hidden or transformed value for a column, such as a redacted, partial, hashed or null value, instead of the stored value, depending on who runs the query. It lets users who may query a table see that a sensitive column exists, and use the rest of the row, without seeing the column's plain-text values. Column masking is one half of [fine-grained access control](/wiki/Fine-grained_access_control); the other half, which hides whole rows, is [row-level security](/wiki/Row-level_security).
+
+## Dynamic and static masking
+
+**Dynamic masking** is applied when a query runs; the stored data does not change. SQL Server's documentation states that with dynamic data masking the data in the database is not changed and the masking rules are applied in the query results.<Ref name="ss" url="https://learn.microsoft.com/en-us/sql/relational-databases/security/dynamic-data-masking" title="Dynamic Data Masking (SQL Server)" publisher="Microsoft" accessDate="2026-12-08" /> Snowflake describes its masking policies the same way: they mask plain-text data in table and view columns at query time, and the policy is applied wherever the column appears in the query.<Ref name="sf" url="https://docs.snowflake.com/en/user-guide/security-column-ddm-intro" title="Understanding Dynamic Data Masking" publisher="Snowflake" accessDate="2026-12-08" /> BigQuery applies a data masking rule to a column at query runtime, based on the role of the user running the query.<Ref name="bq" url="https://cloud.google.com/bigquery/docs/column-data-masking-intro" title="Introduction to data masking (BigQuery)" publisher="Google Cloud" accessDate="2026-12-08" />
+
+**Static masking** writes a masked copy of the data, so that the copy never holds the original values. A pipeline can do this on purpose. It can also happen by accident: SQL Server notes that when a user without the `UNMASK` permission copies a masked column with `SELECT INTO` or `INSERT INTO`, or exports the database, the target holds masked values.<Ref name="ss" />
+
+Because dynamic masking happens in the engine that runs the query, the rest of this page is about where that engine sits and what it can and cannot protect.
+
+## Common masking functions
+
+Most implementations offer a few built-in masks plus a custom expression. The names differ by platform:
+
+| Mask | SQL Server<Ref name="ss" /> | BigQuery<Ref name="bq" /> |
+|---|---|---|
+| Replace with a type default | `default()` | Default masking value |
+| Return null | Not offered | Nullify |
+| Show part of a string | `partial(prefix, padding, suffix)` | First four characters, last four characters |
+| Hash | Not offered | Hash (SHA-256) |
+| Email | `email()` (`aXXX@XXXX.com`) | Email mask |
+| Dates | `datetime("Y")` and other parts (SQL Server 2022) | Date year mask |
+| Random number | `random(start, end)` for numeric types | Not offered |
+| Custom | Not offered | Custom masking routine |
+
+Apache Ranger's masking policies for Hive include showing only the last four digits, showing only the year of a date, returning null, and a custom expression in which the token `{col}` stands for the masked column.<Ref name="ranger" url="https://cwiki.apache.org/confluence/display/RANGER/Row-level+filtering+and+column-masking+using+Apache+Ranger+policies+in+Apache+Hive" title="Row-level filtering and column-masking using Apache Ranger policies in Apache Hive" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+BigQuery warns that SHA-256 is deterministic, so the same input always gives the same hash.<Ref name="bq" /> A deterministic mask keeps joins and `GROUP BY` working on the masked column, but it also lets a user who can guess candidate values hash them and compare.
+
+## Where masking is enforced
+
+A mask only protects data that is read through the component that applies it. In a lakehouse, where several engines can read the same files, that component can be in one of three places.
+
+| Enforcement point | How it works | Examples |
+|---|---|---|
+| The database or warehouse | The system that stores the data also defines and applies the mask. | SQL Server and Azure SQL Database<Ref name="ss" />; Snowflake masking policies, which are schema-level objects<Ref name="sf" />; BigQuery data policies attached to policy tags or columns<Ref name="bq" /> |
+| A query engine plugin with an external policy store | The engine asks a policy service which mask applies to the user and column, then rewrites the query. | Apache Ranger's Hive plugin, added in Ranger 0.6 for Hive 2.1 and later<Ref name="ranger" />; Trino's file-based access control, which takes a `mask` expression per column<Ref name="trino-file" url="https://trino.io/docs/484/security/file-system-access-control.html" title="File-based access control (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" />, and its Open Policy Agent and Ranger plugins<Ref name="trino-opa" url="https://trino.io/docs/484/security/opa-access-control.html" title="Open Policy Agent access control (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /><Ref name="trino-ranger" url="https://trino.io/docs/484/security/ranger-access-control.html" title="Ranger access control (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> |
+| The catalog, evaluated by engines that trust it | The mask is stored with the table in the [data catalog](/wiki/Data_catalog), and compute that the catalog trusts applies it. | Databricks Unity Catalog column masks (SQL user-defined functions bound with `ALTER COLUMN ... SET MASK`)<Ref name="uc-rcf" url="https://docs.databricks.com/aws/en/tables/row-and-column-filters" title="Row filters and column masks" publisher="Databricks" accessDate="2026-12-08" /> and tag-based column mask policies<Ref name="uc-abac" url="https://docs.databricks.com/aws/en/data-governance/unity-catalog/abac/core-concepts" title="Core concepts for attribute-based access control (ABAC)" publisher="Databricks" accessDate="2026-12-08" /> |
+
+The third row matters most for an [open lakehouse](/wiki/Open_lakehouse). A catalog that hands an engine credentials for a table's data files cannot mask a column inside those files; the engine reads the raw values. In [Apache Polaris](/wiki/Apache_Polaris) 1.9.1, for example, the `TABLE_READ_DATA` privilege works by giving the caller short-lived read-only storage credentials, and the privilege list has no column-level privilege.<Ref name="polaris" url="https://polaris.apache.org/releases/1.9.1/managing-security/access-control/" title="Role-Based Access Control (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Databricks documents the same boundary from the other side: path-based access to the files of a table with row filters or column masks is not supported.<Ref name="uc-rcf" /> Masking that has to hold across engines therefore needs every engine to enforce the same policy, or needs readers to go through one engine that does.
+
+## Example
+
+A Trino file-based access control rule that lets every user read tables in the `hr` schema, hides the `address` column and shows only the last four characters of `ssn`. Rules are read from top to bottom and the first match applies.<Ref name="trino-file" />
+
+```json
+{
+  "tables": [
+    {
+      "role": "hr_admin",
+      "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP"]
+    },
+    {
+      "catalog": "lakehouse",
+      "schema": "hr",
+      "privileges": ["SELECT"],
+      "columns": [
+        { "name": "address", "allow": false },
+        { "name": "ssn", "mask": "concat('XXX-XX-', substring(ssn, -4))" }
+      ]
+    }
+  ]
+}
+```
+
+Members of `hr_admin` match the first rule and see unmasked values. Trino's `substring` treats a negative start position as relative to the end of the string.<Ref url="https://trino.io/docs/484/functions/string.html" title="String functions and operators (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> The mask can also contain `IF` or `CASE` for conditional masking.<Ref name="trino-file" />
+
+## Limitations
+
+- **Inference.** SQL Server's documentation warns that users who can run ad hoc queries can infer masked values, for example with a `WHERE` clause that narrows the range of a masked salary, and recommends auditing when such access is granted.<Ref name="ss" /> Masking hides values from the result set; it does not stop the engine from filtering or joining on them.
+- **Writes.** In Apache Ranger's Hive plugin, insert, update, delete and export are denied to users for whom a row filter or column mask applies.<Ref name="ranger" />
+- **Derived values.** In SQL Server, an expression that references a masked column is masked too, always with the `default()` function.<Ref name="ss" />
+- **Type.** In Unity Catalog the mask function must return the column's type, or a type that can be cast to it.<Ref name="uc-rcf" />
+- **One mask per column.** Unity Catalog allows one mask on a column, though the mask function can read other columns.<Ref name="uc-rcf" />
+
+## Column masking and access control models
+
+A mask decides what a user sees based on some property of the user. With [role-based access control](/wiki/Role-based_access_control), that property is a role or group: SQL Server shows plain text to users granted `UNMASK`, and Ranger evaluates mask policy items for users and groups in order.<Ref name="ss" /><Ref name="ranger" /> With [attribute-based access control](/wiki/Attribute-based_access_control), the platform picks which columns to mask from tags on the data. BigQuery attaches data policies to policy tags, and Unity Catalog ABAC policies match columns by governed tags, so that one policy masks every column tagged, for example, as an email address.<Ref name="bq" /><Ref name="uc-abac" />
+
+## See also
+
+- [Row-level security](/wiki/Row-level_security)
+- [Fine-grained access control](/wiki/Fine-grained_access_control)
+- [Attribute-based access control](/wiki/Attribute-based_access_control)
+- [Role-based access control](/wiki/Role-based_access_control)
+- [Data catalog](/wiki/Data_catalog)
+
+## References
+
+<References />

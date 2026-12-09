@@ -99,7 +99,23 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Credential vending",
       "Remote signing",
       "Fine-grained access control",
+      "Role-based access control",
+      "Attribute-based access control",
       "Row-level security",
+      "Column masking",
+      "Data lineage",
+      "OpenLineage",
+      "Marquez",
+    ],
+  },
+  {
+    group: "Data quality",
+    links: [
+      "Data quality checks",
+      ["Expectations (Spark Declarative Pipelines)", "Expectations"],
+      "Great Expectations",
+      "Data contract",
+      "Data observability",
     ],
   },
   {

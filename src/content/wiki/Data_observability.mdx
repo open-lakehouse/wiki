@@ -1,0 +1,91 @@
+---
+title: Data observability
+description: Data observability is the practice of continuously collecting metrics and metadata about datasets and pipelines, such as freshness, row counts, schema and value distributions, so that problems in the data are detected when they happen.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the dbt freshness reference page, the Soda v4 contract language reference (freshness, row count and schema checks), the Great Expectations core expectations directory at tag 1.25.0, the Elementary docs (volume, freshness, column and schema-change tests, how anomaly detection works) and the elementary-data/dbt-data-reliability and elementary-data/elementary repositories, the OpenLineage spec facets at tag 1.55.0, and the Apache Iceberg Spark queries page (snapshots metadata table)
+infobox:
+  type: concept
+  field: Data engineering, data operations
+  key_parts: Freshness, volume, schema and distribution monitors; baselines from metric history; alerts; lineage for impact analysis
+  implementations: "dbt freshness, Soda Core, [Great Expectations](/wiki/Great_Expectations), Elementary, [OpenLineage](/wiki/OpenLineage) facets"
+  related: "[Data quality checks](/wiki/Data_quality_checks), [Data contract](/wiki/Data_contract), [Data lineage](/wiki/Data_lineage)"
+navbox: true
+---
+
+**Data observability** is the practice of continuously collecting metrics and metadata about datasets and pipelines, such as when a table last changed, how many rows it gained, what its schema is and how its values are distributed, so that problems in the data are detected when they happen instead of when a consumer notices them. Data observability tools compare the collected metrics with fixed thresholds or with a baseline learned from history, raise alerts, and use [data lineage](/wiki/Data_lineage) to show which downstream tables and reports a problem reaches.
+
+## What is monitored
+
+The tools below monitor four kinds of signal:
+
+| Signal | Question it answers | Typical metric | Examples |
+|---|---|---|---|
+| **Freshness** | Did the data arrive on time? | Time since the latest timestamp in a column, or since the table last changed | dbt `freshness`; Soda freshness check; Elementary `freshness_anomalies`<Ref name="dbt" url="https://docs.getdbt.com/reference/resource-properties/freshness" title="freshness" publisher="dbt Labs" accessDate="2026-12-08" /><Ref name="soda" url="https://docs.soda.io/soda-v4/reference/contract-language-reference" title="Contract language reference (Soda v4)" publisher="Soda" accessDate="2026-12-08" /><Ref name="el-fresh" url="https://docs.elementary-data.com/data-tests/anomaly-detection-tests/freshness-anomalies" title="freshness_anomalies" publisher="Elementary" accessDate="2026-12-08" /> |
+| **Volume** | Did the expected amount of data arrive? | Row count per load or per time bucket | Soda row count check; Great Expectations `expect_table_row_count_to_be_between`; Elementary `volume_anomalies`<Ref name="soda" /><Ref name="gx" url="https://github.com/great-expectations/great_expectations/tree/1.25.0/great_expectations/expectations/core" title="great_expectations/expectations/core (tag 1.25.0)" publisher="Great Expectations on GitHub" accessDate="2026-12-08" /><Ref name="el-vol" url="https://docs.elementary-data.com/data-tests/anomaly-detection-tests/volume-anomalies" title="volume_anomalies" publisher="Elementary" accessDate="2026-12-08" /> |
+| **Schema** | Did the structure change? | Added, removed or retyped columns | Soda schema check; Great Expectations `expect_table_columns_to_match_ordered_list`; Elementary `schema_changes`<Ref name="soda" /><Ref name="gx" /><Ref name="el-schema" url="https://docs.elementary-data.com/data-tests/schema-tests/schema-changes" title="schema_changes" publisher="Elementary" accessDate="2026-12-08" /> |
+| **Distribution** | Do the values still look the way they used to? | Null rate, mean, min and max, quantiles, divergence from a reference distribution | Great Expectations `expect_column_mean_to_be_between`, `expect_column_quantile_values_to_be_between`, `expect_column_kl_divergence_to_be_less_than`; Elementary `column_anomalies`<Ref name="gx" /><Ref name="el-col" url="https://docs.elementary-data.com/data-tests/anomaly-detection-tests/column-anomalies" title="column_anomalies" publisher="Elementary" accessDate="2026-12-08" /> |
+
+### Freshness
+
+A freshness monitor measures the age of the newest data. dbt runs `select max(<loaded_at_field>)` on a source or model and compares the result with `warn_after` and `error_after` thresholds, each a count of minutes, hours or days; if no `loaded_at_field` is set, it uses the warehouse's metadata tables where it can. The command is `dbt freshness`; the older `dbt source freshness` checks sources only and is kept for backward compatibility.<Ref name="dbt" /> Soda's freshness check measures the period between the current time and the most recent timestamp in a given column.<Ref name="soda" />
+
+```yaml
+sources:
+  - name: shop
+    config:
+      freshness:
+        warn_after: {count: 6, period: hour}
+        error_after: {count: 12, period: hour}
+      loaded_at_field: _loaded_at
+    tables:
+      - name: orders
+```
+
+### Volume
+
+A volume monitor counts rows. A fixed rule checks a range: Soda's row count check by default requires at least one row.<Ref name="soda" /> An anomaly monitor checks a trend: Elementary's `volume_anomalies` splits the data into time buckets (daily by default), counts rows per bucket over a training period (14 days by default) and flags buckets in the detection period (the last 2 days by default) whose count falls outside the expected range.<Ref name="el-vol" /> A drop can mean that an upstream load failed partway; a rise can mean that a load ran twice.
+
+### Schema
+
+A schema monitor compares the current columns and types with an expected list or with the previous run. Elementary's `schema_changes` test alerts on a deleted table, added or deleted columns, and a changed column data type.<Ref name="el-schema" /> A [data contract](/wiki/Data_contract) gives the expected schema an owner and a version, so a schema monitor can tell a planned change from an accidental one.
+
+### Distribution
+
+A distribution monitor looks at the values inside columns. Elementary's column monitors include null count and percent, minimum, maximum and average for numeric columns, string lengths, and missing and zero counts, each compared with its own history.<Ref name="el-col" /> Great Expectations compares a column with a fixed range or, with `expect_column_kl_divergence_to_be_less_than`, with a reference distribution.<Ref name="gx" />
+
+## How anomaly detection works
+
+Fixed thresholds need someone to know the right limits in advance. Anomaly monitors learn them instead. Elementary's documentation describes the method: the monitor computes a metric for each time bucket, uses the buckets of a training period to calculate an expected range, and flags as an anomaly any data point in the detection period that is outside that range.<Ref name="el-how" url="https://docs.elementary-data.com/data-tests/how-anomaly-detection-works" title="How anomaly detection works" publisher="Elementary" accessDate="2026-12-08" /> The trade-off is between missed problems and false alerts: a wide expected range stays quiet through real incidents, and a narrow one fires on normal variation such as weekends.
+
+## Data observability and data quality checks
+
+[Data quality checks](/wiki/Data_quality_checks) and data observability use many of the same metrics; they differ in who writes the rule. A data quality check states a rule about known requirements, such as "`order_id` is never null", usually in the pipeline or in a [data contract](/wiki/Data_contract), and is evaluated on each run. Data observability adds monitors that run on a schedule across many tables, often with learned baselines, to catch problems nobody wrote a rule for. In pipelines, rules can stop bad data before it is written, as [pipeline expectations](</wiki/Expectations_(Spark_Declarative_Pipelines)>) in Databricks declarative pipelines and dbt model contracts do; observability monitors usually look at data after it has landed.
+
+## Metadata sources in an open lakehouse
+
+Monitors need metrics, and an [open lakehouse](/wiki/Open_lakehouse) records many of them as a side effect of commits. In [Apache Iceberg](/wiki/Apache_Iceberg), the `snapshots` metadata table lists each snapshot with its commit time, its operation (such as `append`) and a summary of counts such as `added-records` and `total-records`, which is enough for a freshness and volume monitor without scanning data files.<Ref name="iceberg" url="https://iceberg.apache.org/docs/latest/spark-queries/" title="Spark Queries: Inspecting tables (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Pipelines can also report metrics as they run. The [OpenLineage](/wiki/OpenLineage) specification defines dataset facets for this: `OutputStatisticsOutputDatasetFacet` carries the rows, bytes and files written; `DataQualityMetricsInputDatasetFacet` carries the row count and per-column metrics such as null count of an input; `DataQualityAssertionsDatasetFacet` lists the tests run on a dataset and whether each passed; and `SchemaDatasetFacet` records the schema.<Ref name="ol" url="https://github.com/OpenLineage/OpenLineage/tree/1.55.0/spec/facets" title="OpenLineage spec facets (tag 1.55.0)" publisher="OpenLineage on GitHub" accessDate="2026-12-08" /> Because the same events carry lineage, a backend that collects them, such as [Marquez](/wiki/Marquez), can connect an anomaly in one table to the jobs and tables downstream of it.
+
+## Tools
+
+| Tool | License | Approach |
+|---|---|---|
+| dbt (freshness) | Apache License 2.0 (dbt Core) | Declared freshness thresholds per source or model<Ref name="dbt" /> |
+| Soda Core | Elastic License 2.0 | YAML contracts with freshness, row count, schema and column checks; anomaly detection monitoring is in Soda Cloud<Ref name="soda-core" url="https://github.com/sodadata/soda-core/blob/main/README.md" title="Soda Core README" publisher="Soda on GitHub" accessDate="2026-12-08" /><Ref name="soda-lic" url="https://github.com/sodadata/soda-core/blob/main/LICENSE" title="soda-core LICENSE" publisher="Soda on GitHub" accessDate="2026-12-08" /> |
+| [Great Expectations](/wiki/Great_Expectations) | Apache License 2.0 | Expectations with fixed ranges, including distribution expectations<Ref name="gx" /> |
+| Elementary | Apache License 2.0 | A dbt package with anomaly tests for volume, freshness, column distributions and schema changes, plus a CLI and report<Ref name="el-repo" url="https://github.com/elementary-data/dbt-data-reliability" title="elementary-data/dbt-data-reliability" publisher="Elementary on GitHub" accessDate="2026-12-08" /><Ref name="el-cli" url="https://github.com/elementary-data/elementary" title="elementary-data/elementary" publisher="Elementary on GitHub" accessDate="2026-12-08" /> |
+
+## See also
+
+- [Data quality checks](/wiki/Data_quality_checks)
+- [Data contract](/wiki/Data_contract)
+- [Data lineage](/wiki/Data_lineage)
+- [OpenLineage](/wiki/OpenLineage)
+- [Great Expectations](/wiki/Great_Expectations)
+
+## References
+
+<References />

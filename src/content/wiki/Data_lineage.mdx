@@ -1,0 +1,95 @@
+---
+title: Data lineage
+description: "Data lineage is the record of where data comes from and how it moves: which jobs read which datasets, which datasets they wrote, and, at column level, which input columns each output column was computed from."
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the OpenLineage spec (`spec/OpenLineage.md`, `OpenLineage.json` 2-0-2 and `ColumnLineageDatasetFacet.json` 1-2-0 on GitHub), the OpenLineage Spark integration docs (main concepts, column-level lineage) in the OpenLineage/docs repository, the OpenLineage 1.55.0 release, the apache-airflow-providers-openlineage 2.21.2 docs, the Marquez README and `spec/openapi.yml`, `sqlglot/lineage.py`, the dbt `ref` reference, and the Databricks Unity Catalog lineage docs
+infobox:
+  type: concept
+  also_known_as: Data provenance (for datasets)
+  field: Data governance, metadata management
+  key_parts: Jobs (processes), datasets, runs, table-level edges, column-level edges
+  implementations: "[OpenLineage](/wiki/OpenLineage) (standard), [Marquez](/wiki/Marquez) (backend), catalog-native lineage such as in Databricks [Unity Catalog](/wiki/Unity_Catalog), dbt's model graph, SQL parsers such as sqlglot"
+  related: "[Data catalog](/wiki/Data_catalog), [Data observability](/wiki/Data_observability), [Spark listener](/wiki/Spark_listener)"
+navbox: true
+---
+
+**Data lineage** is the record of where data comes from and how it moves: which jobs read which datasets, which datasets they wrote, and, at column level, which input columns each output column was computed from. Lineage turns a collection of tables and pipelines into a graph that can be followed upstream, to find the source of a wrong number, or downstream, to find everything a change to a table will affect. In a lakehouse, lineage is usually captured by instrumenting the engines and schedulers that run jobs, and stored in a [data catalog](/wiki/Data_catalog) or a dedicated lineage service.
+
+## What lineage records
+
+Most lineage models have three kinds of node. The [OpenLineage](/wiki/OpenLineage) specification, an open standard for lineage events, names them as follows:<Ref name="olspec" url="https://github.com/OpenLineage/OpenLineage/blob/main/spec/OpenLineage.md" title="OpenLineage Spec (spec/OpenLineage.md)" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" />
+
+| Entity | Meaning in the OpenLineage model |
+|---|---|
+| **Job** | A process definition that consumes and produces datasets, identified by a unique name within a namespace. |
+| **Run** | One execution of a job, with a start and an end, identified by a UUID. |
+| **Dataset** | An abstract representation of data, with a unique name derived from its physical location (for example a table in a database). |
+
+An edge in the graph says that a run of a job read a dataset, or wrote one. Linking the outputs of one job to the inputs of the next gives the lineage graph across a whole platform. Because runs are recorded, lineage is also a history: it shows which run produced which version of a dataset, not only which job usually writes it.<Ref name="olspec" />
+
+## Table-level and column-level lineage
+
+**Table-level** (or dataset-level) lineage records only that a job read tables A and B and wrote table C. It answers questions such as "what feeds this dashboard?" and "which jobs break if this table is dropped?".
+
+**Column-level** lineage records, for each output column, the input columns it depends on. OpenLineage expresses it in the `columnLineage` dataset facet, which maps each output field to a list of input fields (namespace, dataset name, field name), plus a separate list of input fields that affect the whole dataset, such as columns used in filters, joins, grouping, sorting or window functions.<Ref name="cll" url="https://github.com/OpenLineage/OpenLineage/blob/main/spec/facets/ColumnLineageDatasetFacet.json" title="ColumnLineageDatasetFacet.json (1-2-0)" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" /> Each dependency can carry a transformation type, `DIRECT` (the input value flows into the output) or `INDIRECT` (the input influences the output, as a filter or join key does), an optional subtype and a flag that says whether the transformation masks the data, as a hash of personal data does.<Ref name="cll" /><Ref name="sparkcll" url="https://github.com/OpenLineage/docs/blob/main/docs/integrations/spark/spark_column_lineage.md" title="Column-Level Lineage (OpenLineage Spark integration docs)" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" />
+
+Column-level lineage is what impact analysis and privacy reviews usually need: renaming one column, or tracing where an email address ends up, involves a few columns of many tables, not whole tables.
+
+### Example
+
+For this query, table-level lineage records `orders` and `customers` as inputs and `revenue_by_country` as the output:
+
+```sql
+INSERT INTO revenue_by_country
+SELECT c.country, SUM(o.amount) AS revenue
+FROM orders o JOIN customers c ON o.customer_id = c.id
+WHERE o.status = 'paid'
+GROUP BY c.country;
+```
+
+Column-level lineage adds that `revenue` comes from `orders.amount` (direct, an aggregation), that `country` comes from `customers.country` (direct, identity), and that `orders.customer_id`, `customers.id` and `orders.status` affect every output row indirectly, through the join and the filter.
+
+## How lineage is captured
+
+| Method | How it works | Examples |
+|---|---|---|
+| **Runtime instrumentation** | A plugin in the engine or scheduler observes each job as it runs and emits an event with its actual inputs and outputs. | The OpenLineage Spark integration, a [Spark listener](/wiki/Spark_listener) that analyzes query plans;<Ref name="sparkmain" url="https://github.com/OpenLineage/docs/blob/main/docs/integrations/spark/main_concept.md" title="Main Concepts (OpenLineage Spark integration docs)" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" /> the Apache Airflow OpenLineage provider<Ref name="afstruct" url="https://airflow.apache.org/docs/apache-airflow-providers-openlineage/stable/guides/structure.html" title="OpenLineage Airflow integration (apache-airflow-providers-openlineage 2.21.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Static SQL parsing** | A parser reads the SQL text and derives table and column dependencies without running it. | sqlglot's `lineage` function, which builds the lineage graph for an output column of a SQL query;<Ref name="sqlglot" url="https://github.com/tobymao/sqlglot/blob/main/sqlglot/lineage.py" title="sqlglot/lineage.py" publisher="sqlglot project on GitHub" accessDate="2026-12-08" /> the SQL parser in OpenLineage, which has Rust, Python and Java APIs<Ref name="ol155" url="https://github.com/OpenLineage/OpenLineage/releases/tag/1.55.0" title="OpenLineage 1.55.0 release notes" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" /> |
+| **Declared dependencies** | The pipeline tool knows its dependencies because the user declares them. | dbt's `ref()` function, which links models and lets dbt build the dependency graph between them<Ref name="dbtref" url="https://docs.getdbt.com/reference/dbt-jinja-functions/ref" title="About ref function" publisher="dbt Labs" accessDate="2026-12-08" /> |
+| **Catalog-native capture** | The catalog that authorizes every query records lineage as a side effect. | Databricks Unity Catalog records lineage for queries run on Databricks, down to the column level<Ref name="dbxlineage" url="https://docs.databricks.com/aws/en/data-governance/unity-catalog/data-lineage" title="Data lineage in Unity Catalog" publisher="Databricks" accessDate="2026-12-08" /> |
+
+Runtime capture sees what actually happened, including dynamic SQL and paths computed at run time, but only for jobs that run on an instrumented engine. Static parsing works on any SQL text but misses logic in non-SQL code and cannot see which branch ran. Many platforms combine methods. The OpenLineage Spark integration, for example, uses a SQL parser for queries pushed down to JDBC sources, and its documentation notes that this path records table and field names but not transformation types.<Ref name="sparkcll" />
+
+## Lineage across tools
+
+A pipeline often spans several systems: a scheduler starts a Spark job, which reads files written by an ingestion tool. To connect their lineage, each system has to name the same dataset the same way and link runs together. OpenLineage handles the first with naming conventions for dataset namespaces and names, and the second with a `parent` run facet; for example, an Airflow task that submits a Spark job passes its own job and run as the parent of the Spark run.<Ref name="olspec" /><Ref name="afspark" url="https://airflow.apache.org/docs/apache-airflow-providers-openlineage/stable/spark.html" title="Spark Integration (apache-airflow-providers-openlineage 2.21.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Inside Spark, the integration maps each Spark job to an OpenLineage job whose parent is the run of the whole application.<Ref name="sparkmain" />
+
+Lineage events from several producers are collected by a backend that merges them into one graph. [Marquez](/wiki/Marquez), the reference implementation of the OpenLineage API, stores the events and serves both a table-level and a column-level lineage graph over HTTP.<Ref name="marquezapi" url="https://github.com/MarquezProject/marquez/blob/main/spec/openapi.yml" title="Marquez OpenAPI spec (spec/openapi.yml)" publisher="Marquez project on GitHub" accessDate="2026-12-08" />
+
+## Uses
+
+- **Impact analysis:** before a column or table is changed or dropped, find every downstream dataset, job and report.
+- **Root-cause analysis:** when a number is wrong, walk upstream to the run and input that introduced the error. Lineage with run history is a building block of [data observability](/wiki/Data_observability).
+- **Compliance and privacy:** show where regulated data originates and which assets it reaches, and check that columns derived from personal data are masked.
+- **Cleanup:** find datasets that no job reads.
+
+## Limitations
+
+- Lineage is only as complete as its coverage. A job on an engine without instrumentation, or a file copied by hand, leaves a gap in the graph.
+- Column-level lineage through user-defined functions, Python code or opaque stored procedures often cannot be derived and is recorded as a whole-dataset dependency or not at all.
+- The OpenLineage Spark integration supports column-level lineage only on Spark 3 and later.<Ref name="sparkcll" />
+- Matching dataset names across tools fails if one tool records a table by its catalog name and another by its storage path, unless the producer records both (OpenLineage has a `symlinks` dataset facet for alternative names).<Ref name="symlinks" url="https://github.com/OpenLineage/OpenLineage/blob/main/spec/facets/SymlinksDatasetFacet.json" title="SymlinksDatasetFacet.json" publisher="OpenLineage project on GitHub" accessDate="2026-12-08" />
+
+## See also
+
+- [OpenLineage](/wiki/OpenLineage)
+- [Marquez](/wiki/Marquez)
+- [Data catalog](/wiki/Data_catalog)
+- [Data observability](/wiki/Data_observability)
+- [Spark listener](/wiki/Spark_listener)
+
+## References
+
+<References />
