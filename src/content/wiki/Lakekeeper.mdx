@@ -1,0 +1,93 @@
+---
+title: Lakekeeper
+description: Lakekeeper is an open source implementation of the Apache Iceberg REST catalog specification, written in Rust, that manages access to tables through vended credentials, S3 remote signing and a pluggable authorizer.
+categories: [Catalogs]
+verified:
+  date: "2026-12-08"
+  against: the lakekeeper/lakekeeper GitHub repository (license, releases, README and docs/docs/concepts.md, storage.md, authorization.md and opa.md at tag v0.15.1) and the README at tag v0.1.0
+infobox:
+  type: software
+  initial_release: 2024 (0.0.1)
+  latest_release: "0.15.1"
+  latest_release_date: "2026-11-15"
+  written_in: Rust
+  type_of: "[Iceberg REST catalog](/wiki/Iceberg_REST_catalog) server"
+  license: Apache License 2.0
+  website: "[docs.lakekeeper.io](https://docs.lakekeeper.io)"
+  repo: "[github.com/lakekeeper/lakekeeper](https://github.com/lakekeeper/lakekeeper)"
+  related: "[Apache Iceberg](/wiki/Apache_Iceberg), [Apache Polaris](/wiki/Apache_Polaris), [Apache Gravitino](/wiki/Apache_Gravitino), [Credential vending](/wiki/Credential_vending)"
+navbox: true
+---
+
+**Lakekeeper** is an open source implementation of the [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) specification, written in Rust and built on the apache/iceberg-rust library.<Ref name="readme" url="https://github.com/lakekeeper/lakekeeper/blob/v0.15.1/README.md" title="Lakekeeper README (tag v0.15.1)" publisher="Lakekeeper" accessDate="2026-12-08" /> It stores catalog state in PostgreSQL, gives query engines access to table data through [vended credentials](/wiki/Credential_vending) or [remote signing](/wiki/Remote_signing), and checks each request against a pluggable authorizer, with OpenFGA as the open source default.<Ref name="readme" /><Ref name="concepts" url="https://github.com/lakekeeper/lakekeeper/blob/v0.15.1/docs/docs/concepts.md" title="Concepts (Lakekeeper docs, tag v0.15.1)" publisher="Lakekeeper" accessDate="2026-12-08" /> Lakekeeper is licensed under the Apache License 2.0.<Ref name="repo" url="https://github.com/lakekeeper/lakekeeper" title="lakekeeper/lakekeeper" publisher="GitHub" accessDate="2026-12-08" />
+
+## History
+
+The first release on GitHub, 0.0.1, is dated 15 June 2024, followed by 0.1.0 on 17 June 2024.<Ref name="releases" url="https://github.com/lakekeeper/lakekeeper/releases" title="Releases: lakekeeper/lakekeeper" publisher="GitHub" accessDate="2026-12-08" /> The README at the 0.1.0 tag calls the project TIP ("The Iceberg Protocol") and links to the `hansetag/iceberg-catalog` repository; it says the implementation was started because existing Iceberg catalogs lacked customizability and support for on-premises deployments.<Ref name="readme010" url="https://github.com/lakekeeper/lakekeeper/blob/v0.1.0/README.md" title="Iceberg Catalog: The TIP of the Iceberg (README, tag v0.1.0)" publisher="Lakekeeper" accessDate="2026-12-08" /> The repository now lives at `lakekeeper/lakekeeper`.<Ref name="repo" />
+
+The latest release as of December 2026 is 0.15.1, published on 15 November 2026.<Ref name="releases" />
+
+## Architecture
+
+Lakekeeper ships as a single binary with no Java virtual machine or Python environment, and keeps no local state, so several instances can run behind one endpoint.<Ref name="readme" /> It depends on these systems:<Ref name="concepts" />
+
+- **Persistence backend** (required): PostgreSQL, version 15 or later.<Ref name="readme" />
+- **Warehouse storage** (required): an object store location for each warehouse.
+- **Secret store** (required): by default the PostgreSQL database, with secrets encrypted; HashiCorp Vault-compatible stores can be used instead.
+- **Identity provider** (optional): any OpenID Connect provider, and Kubernetes service accounts.
+- **Authorization system** (optional): see below.
+- **Event store** (optional): change events in the CloudEvents format, sent to NATS or Apache Kafka.
+
+Lakekeeper serves two APIs. The Iceberg REST API is under `/catalog`, and an S3 remote signing endpoint is under `/<warehouse-id>/v1/aws/s3/sign`. The Lakekeeper Management API, under `/management`, configures the server and manages entities that the Iceberg specification does not define, such as permissions.<Ref name="concepts" />
+
+## Entity hierarchy
+
+Lakekeeper adds entities above the Iceberg namespace. A **server** is one instance or cluster sharing a database. A server holds **projects**, which serve as tenants; a single default project is created unless that is turned off. Each project holds **warehouses**, and engines connect by naming a warehouse. Each warehouse has its own storage location and storage profile, and its UUID appears as the `{prefix}` in Iceberg REST URLs. Inside a warehouse, **namespaces** can be nested and hold tables and views.<Ref name="concepts" />
+
+All entity names are case-insensitive but case-preserving. The documentation explains this with a table of how engines treat identifier case: Spark, Trino and DuckDB lower-case unquoted identifiers, Snowflake upper-cases them, and PyIceberg sends names exactly as given, so a case-sensitive catalog can show one table under several names.<Ref name="concepts" />
+
+## Storage access
+
+A warehouse's storage profile decides which access methods it offers. Clients choose with the `X-Iceberg-Access-Delegation` header, using the specification's `vended-credentials` and `remote-signing` values or Lakekeeper's own `client-managed`, which returns neither. With both values or no header, Lakekeeper vends credentials if the profile allows it and falls back to remote signing otherwise.<Ref name="storage" url="https://github.com/lakekeeper/lakekeeper/blob/v0.15.1/docs/docs/storage.md" title="Storage (Lakekeeper docs, tag v0.15.1)" publisher="Lakekeeper" accessDate="2026-12-08" />
+
+| Storage | Vended credentials | Remote signing |
+|---|---|---|
+| Amazon S3 and S3-compatible stores, Cloudflare R2, Alibaba Cloud OSS | STS, where the store offers it | Yes |
+| STACKIT Object Storage | STS on a credentials group | Yes |
+| Azure Data Lake Storage Gen2 | SAS tokens | No |
+| OneLake (Microsoft Fabric) | User-delegated SAS tokens | No |
+| Google Cloud Storage | Downscoped STS tokens | No |
+
+Table source: Lakekeeper storage documentation at v0.15.1.<Ref name="storage" />
+
+Vended credentials are scoped to the table's location, and Lakekeeper ensures that table locations in a warehouse do not overlap. A client that may only read a table gets read-only credentials; a client that may not read gets none, even if it may write, because write credentials can also read. With remote signing, Lakekeeper checks each signed request against the caller's read or write privilege.<Ref name="storage" />
+
+The documentation warns that remote signing keeps a client inside its table only if the object store validates every part of a signed request. It names MinIO, SeaweedFS and older or insecurely configured Ceph RGW versions as stores where a client can alter a signed request, and recommends vended credentials for them.<Ref name="storage" />
+
+## Authorization
+
+Authorization requires authentication to be enabled. Lakekeeper sends every access decision to one configured authorizer:<Ref name="authz" url="https://github.com/lakekeeper/lakekeeper/blob/v0.15.1/docs/docs/authorization.md" title="Authorization (Lakekeeper docs, tag v0.15.1)" publisher="Lakekeeper" accessDate="2026-12-08" />
+
+- **OpenFGA**, open source, which stores permissions as relationships between principals and objects and lets admins and object owners change them at runtime. It needs a separate OpenFGA deployment.
+- **Cedar**, available in the Lakekeeper Plus edition, which evaluates authored policies and can use conditions on attributes such as tags or time.
+- **AllowAll**, for development and testing, which enforces nothing.
+- **Custom**, an implementation of the `Authorizer` trait.
+
+Neither OpenFGA nor Cedar expresses row filters or column masks: Lakekeeper decides whether a principal may act on an object, not which rows or columns within it the principal sees.<Ref name="authz" /> For engines that enforce permissions themselves, an Open Policy Agent (OPA) bridge exposes Lakekeeper's permissions through OPA, with a translation layer for [Trino](/wiki/Trino)'s OPA access control.<Ref name="opa" url="https://github.com/lakekeeper/lakekeeper/blob/v0.15.1/docs/docs/opa.md" title="Open Policy Agent (OPA) (Lakekeeper docs, tag v0.15.1)" publisher="Lakekeeper" accessDate="2026-12-08" />
+
+## Engines
+
+The README states that Lakekeeper is integration-tested with [Apache Spark](/wiki/Apache_Spark), PyIceberg, Trino and StarRocks.<Ref name="readme" /> Because it implements the Iceberg REST specification, other Iceberg REST clients can connect to it as well; [DuckDB](/wiki/DuckDB) can read through vended credentials but does not support remote signing.<Ref name="storage" />
+
+## See also
+
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Apache Polaris](/wiki/Apache_Polaris)
+- [Apache Gravitino](/wiki/Apache_Gravitino)
+- [Credential vending](/wiki/Credential_vending)
+- [Remote signing](/wiki/Remote_signing)
+- [Data catalog](/wiki/Data_catalog)
+
+## References
+
+<References />

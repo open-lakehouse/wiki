@@ -1,0 +1,94 @@
+---
+title: Fine-grained access control
+description: Fine-grained access control (FGAC) is access control on data below the level of a whole table or file, most often row filters that hide rows and column masks that hide or transform values, decided per user at query time.
+categories: [Concepts, Glossary terms, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: rest-catalog-open-api.yaml at tag apache-iceberg-1.12.0 and apache/iceberg PR 13879; Trino 484 security docs and SystemAccessControl.java at tag 484; RangerPolicy.java and ranger-servicedef-hive.json at release-ranger-2.9.0 and RANGER-873, RANGER-908; the Apache Kyuubi Spark AuthZ docs; the Apache Polaris 1.9.1 access control docs; the Databricks row filters and column masks docs
+infobox:
+  type: concept
+  also_known_as: FGAC, row- and column-level security
+  field: Data governance
+  key_parts: Row filters, column masks, column-level grants, a policy store, an enforcement point
+  implementations: "[Trino](/wiki/Trino), Apache Ranger, [Unity Catalog](/wiki/Unity_Catalog), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) read restrictions"
+  related: "[Row-level security](/wiki/Row-level_security), [Column masking](/wiki/Column_masking), [Credential vending](/wiki/Credential_vending), [Data catalog](/wiki/Data_catalog)"
+navbox: true
+---
+
+**Fine-grained access control** (FGAC) is access control on data below the level of a whole table or file, most often row filters that hide rows and column masks that hide or transform values, decided per user at query time. Coarse-grained control answers "may this user read this table?"; fine-grained control answers "which rows of it, and which values in each column?". In an [open lakehouse](/wiki/Open_lakehouse), where several engines read the same files, the hard question is not how to write such a rule but where it is enforced.
+
+## Row filters and column masks
+
+A **row filter** is a boolean expression evaluated against each row; rows for which it is false are left out of the result. A **column mask** is an expression that replaces a column's value in the result, for example with `NULL`, a hash, or the last four characters of the original. Both are usually written in terms of the querying user or the user's groups, so two users running the same query see different results. Row filters are the mechanism behind [row-level security](/wiki/Row-level_security); column masks are covered in [column masking](/wiki/Column_masking).
+
+Implementations use the same two primitives:
+
+- **Trino** defines them in its security plugin interface. `SystemAccessControl.getRowFilters` returns boolean SQL expressions over the table's columns, and `getColumnMasks` returns, per column, an expression of a type coercible to that column's type.<Ref name="trinospi" url="https://github.com/trinodb/trino/blob/484/core/trino-spi/src/main/java/io/trino/spi/security/SystemAccessControl.java" title="SystemAccessControl.java (tag 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> Trino's file-based access control exposes them as a per-table `filter` and a per-column `mask` in its rules file.<Ref name="trinofile" url="https://trino.io/docs/current/security/file-system-access-control.html" title="File-based access control (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+- **Apache Ranger** has separate policy types for access, data masking and row filtering (`POLICY_TYPE_ACCESS`, `POLICY_TYPE_DATAMASK`, `POLICY_TYPE_ROWFILTER`).<Ref name="rangerpolicy" url="https://github.com/apache/ranger/blob/release-ranger-2.9.0/agents-common/src/main/java/org/apache/ranger/plugin/model/RangerPolicy.java" title="RangerPolicy.java (release-ranger-2.9.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Masking and row filtering were added to the policy model in Ranger 0.6.0.<Ref name="ranger873" url="https://issues.apache.org/jira/browse/RANGER-873" title="RANGER-873: Ranger Policy model to support data masking" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="ranger908" url="https://issues.apache.org/jira/browse/RANGER-908" title="RANGER-908: Ranger policy model to support row-filtering" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Unity Catalog on Databricks** binds a SQL user-defined function to a table as a row filter with `ALTER TABLE ... SET ROW FILTER`, and to a column as a mask with `ALTER TABLE ... ALTER COLUMN ... SET MASK`.<Ref name="dbx" url="https://docs.databricks.com/aws/en/tables/row-and-column-filters" title="Row filters and column masks" publisher="Databricks" accessDate="2026-12-08" />
+
+## Where the rules are enforced
+
+A fine-grained rule needs an **enforcement point**: a component that sees the rows, applies the rule, and cannot be bypassed by the user it restricts. In a lakehouse there are three candidates.
+
+### In the engine
+
+Most implementations enforce rules inside the query engine. The engine asks a policy service which filters and masks apply to the current user, then rewrites the query plan to include them. Trino's Apache Ranger plugin supports column masking and row filtering from Ranger policies; Ranger 2.5.0 and later include the Trino service definition it needs.<Ref name="trinoranger" url="https://trino.io/docs/current/security/ranger-access-control.html" title="Ranger access control (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> Trino's Open Policy Agent plugin fetches row filters and column masks from separate OPA endpoints; if those endpoints are not configured, no filtering or masking is applied.<Ref name="trinoopa" url="https://trino.io/docs/current/security/opa-access-control.html" title="Open Policy Agent access control (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+For [Apache Spark](/wiki/Apache_Spark), the Apache Kyuubi Spark AuthZ plugin adds column-level authorization, row-level filtering and data masking using Ranger policies, as a Spark SQL extension.<Ref name="kyuubi" url="https://kyuubi.readthedocs.io/en/master/security/authorization/spark/overview.html" title="Kyuubi AuthZ Plugin For Spark SQL" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Engine-side enforcement assumes a **trusted engine**: one whose configuration the restricted user cannot change, and which is the only path to the data. The Kyuubi documentation notes that end users can disable its plugin by changing Spark's configuration unless those settings are restricted.<Ref name="kyuubi" /> Databricks applies the same idea by running the filtering on serverless compute when a table with row filters or column masks is queried from dedicated access mode compute, and runtimes that cannot enforce the rules return no data rather than unfiltered data.<Ref name="dbx" />
+
+### In the catalog
+
+A catalog can hand the engine the rules together with the table. Since Apache Iceberg 1.12.0, the [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) specification lets a load-table response carry `read-restrictions`: a `required-row-filter` expression and a list of `required-column-projections`, which are masking actions such as `show-last-4`, `replace-with-null`, `truncate-to-year` or `sha-256-global` on given field IDs.<Ref name="irc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="Apache Iceberg REST Catalog API (rest-catalog-open-api.yaml, tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="pr13879" url="https://github.com/apache/iceberg/pull/13879" title="Spec: Add finer grained read restrictions as part of loadTable (#13879)" publisher="GitHub" date="2026-09-03" accessDate="2026-12-08" /> The reader evaluates the row filter on the original values first, then applies the projections. A reader that supports read restrictions must fail the query if it cannot apply any returned restriction, and must not silently return raw, partial or empty results.<Ref name="irc" />
+
+The catalog decides the rules, but the engine still applies them, so this model also relies on trusted readers. What it adds is one policy definition that every compliant engine receives in the same form. The same specification also defines server-side scan planning (`planTableScan`), in which the catalog plans the scan and may return a residual filter for each file scan task.<Ref name="irc" />
+
+### In storage
+
+Object stores authorize whole objects or prefixes, not rows inside a [Parquet](/wiki/Apache_Parquet) file. A storage credential that can read a data file can read every row and column in it. Apache Polaris, for example, grants `TABLE_READ_DATA` by giving the client short-lived read-only storage credentials for the table, and defines its privileges on catalogs, namespaces, tables, views and policies.<Ref name="polaris" url="https://polaris.apache.org/releases/1.9.1/managing-security/access-control/" title="Access Control (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Kyuubi documentation describes file and directory ACLs as storage-based authorization that offers only database, table and partition-level coarse-grained control.<Ref name="kyuubi" />
+
+This is why [credential vending](/wiki/Credential_vending) and fine-grained rules interact. If a catalog vends credentials for a table that has a row filter, any client holding those credentials can read the files directly and skip the filter. Databricks documents that tables with row filters or column masks cannot be accessed through its Iceberg REST catalog or Unity REST APIs, except for reads from external engines through what it calls cross-engine ABAC.<Ref name="dbx" />
+
+## Comparison of enforcement points
+
+|  | Engine | Catalog (REST read restrictions) | Storage |
+|---|---|---|---|
+| **Granularity** | Rows and column values | Rows and column values | Objects or prefixes (files, partitions) |
+| **Who evaluates the rule** | The engine, after asking a policy service<Ref name="trinoranger" /> | The engine, using rules returned by the catalog<Ref name="irc" /> | The object store |
+| **Trust assumption** | The user cannot reconfigure the engine<Ref name="kyuubi" /> | The reader supports and honours read restrictions<Ref name="irc" /> | None beyond the store's own access control |
+| **Can direct file access bypass it?** | Yes, if the user also holds storage credentials | Yes, for the same reason | Not applicable; it controls file access itself |
+
+## Example
+
+A Trino file-based rule that lets every user read `hr.employees`, shows each user only their own row, and masks one column:
+
+```json
+{
+  "tables": [
+    {
+      "catalog": "default",
+      "schema": "hr",
+      "table": "employees",
+      "privileges": ["SELECT"],
+      "filter": "user = current_user",
+      "columns": [{ "name": "ssn", "mask": "'XXX-XX-' || substr(ssn, -4)" }]
+    }
+  ]
+}
+```
+
+The keys `filter`, `columns`, `name` and `mask` are those of Trino's table rules.<Ref name="trinofile" /> `substr` with a negative start counts from the end of the string, so the mask keeps the last four characters.<Ref url="https://trino.io/docs/current/functions/string.html" title="String functions and operators (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Row-level security](/wiki/Row-level_security)
+- [Column masking](/wiki/Column_masking)
+- [Credential vending](/wiki/Credential_vending)
+- [Data catalog](/wiki/Data_catalog)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+
+## References
+
+<References />
