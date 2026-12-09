@@ -1,0 +1,97 @@
+---
+title: dbt
+description: dbt is a tool for transforming data inside a data platform with SQL, in which each transformation is a model, a SELECT statement that dbt builds as a table or view and links to other models.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the dbt-labs/dbt README, the v2.0.0, v2.0.15 and v1.12.8 GitHub releases, the LICENSE of tags v2.0.15 and the core/LICENSE of tag v1.12.8, the dbt-labs/dbt-fusion README and LICENSES.md, the Fusion beta blog post on docs.getdbt.com, and the docs.getdbt.com pages for materializations, ref, source, incremental models, data tests, snapshots, seeds and packages
+infobox:
+  type: software
+  developer: dbt Labs
+  latest_release: "2.0.15 (dbt v2); 1.12.8 (dbt Core v1)"
+  latest_release_date: "2026-12-03 (v2.0.15); 2026-12-02 (v1.12.8)"
+  written_in: "Rust (v2); Python (dbt Core v1)"
+  type_of: SQL transformation tool
+  license: "Apache License 2.0 for the source repository; the distributed dbt binary is also covered by a dbt product license"
+  website: "[getdbt.com](https://www.getdbt.com)"
+  repo: "[github.com/dbt-labs/dbt](https://github.com/dbt-labs/dbt)"
+  related: "[dbt adapter](/wiki/Dbt_adapter), [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB), [DAG (orchestration)](</wiki/DAG_(orchestration)>)"
+navbox: true
+---
+
+**dbt** is a tool for transforming data inside a data platform with SQL. Analysts write `SELECT` statements, and dbt turns each one into a table or view in the warehouse or lakehouse, in the order that the dependencies between them require.<Ref name="readme" url="https://github.com/dbt-labs/dbt" title="dbt (README)" publisher="GitHub" accessDate="2026-12-08" /> The SQL runs on the platform that dbt is connected to through an [adapter](/wiki/Dbt_adapter).
+
+## Models and the model graph
+
+A **model** is a single `.sql` file that holds one `SELECT` statement. The materialization of a model decides what dbt creates from it. Models refer to each other with the `ref()` function, which returns the relation of another model, seed or snapshot and records the dependency; `dbt run` then builds the models in an order that respects these dependencies.<Ref name="ref" url="https://docs.getdbt.com/reference/dbt-jinja-functions/ref" title="ref" publisher="dbt Labs" accessDate="2026-12-08" /> The resulting dependency graph is a [DAG](</wiki/DAG_(orchestration)>) of models.
+
+Raw tables that are not built by dbt are declared as sources in YAML, and the `source()` function refers to them. It returns the relation of a declared source table and creates a dependency between the source and the current model, which is used for documentation and node selection.<Ref name="source" url="https://docs.getdbt.com/reference/dbt-jinja-functions/source" title="source" publisher="dbt Labs" accessDate="2026-12-08" />
+
+## Materializations
+
+A materialization is the strategy that dbt uses to build a model. The built-in materializations are `table`, `view`, `incremental`, `ephemeral` and `materialized_view`.<Ref name="mat" url="https://docs.getdbt.com/docs/build/materializations" title="Materializations" publisher="dbt Labs" accessDate="2026-12-08" /> An `ephemeral` model is not built in the database; dbt includes its code in dependent models as a common table expression. A `materialized_view` creates and maintains a materialized view, which the platform usually refreshes by itself rather than by dbt runs.<Ref name="mat" />
+
+An incremental model is built as a table. The first run transforms all rows, and later runs transform only the rows selected by the `is_incremental()` block and write them into the existing table. The `incremental_strategy` config sets how the new rows are written, for example `append`, `delete+insert`, `merge` or `insert_overwrite`, and which strategies are available depends on the adapter.<Ref name="incr" url="https://docs.getdbt.com/docs/build/incremental-models" title="Incremental models" publisher="dbt Labs" accessDate="2026-12-08" />
+
+```sql
+-- models/marts/orders_daily.sql
+{{ config(
+    materialized='incremental',
+    unique_key='order_date',
+    incremental_strategy='merge'
+) }}
+
+select
+    cast(ordered_at as date) as order_date,
+    count(*) as order_count
+from {{ ref('stg_orders') }}
+{% if is_incremental() %}
+where cast(ordered_at as date) >= (select max(order_date) from {{ this }})
+{% endif %}
+group by 1
+```
+
+The example uses the `merge` strategy. Not every adapter supports it: on Apache Spark it is limited to Delta Lake, Iceberg and Hudi tables (see [dbt adapter](/wiki/Dbt_adapter)).
+
+## Tests, seeds and snapshots
+
+A **data test** is an assertion about a model or another resource. A singular test is a SQL query that returns the failing rows and is saved in a `.sql` file in the test directory. A generic test is a parameterized query that accepts arguments.<Ref name="tests" url="https://docs.getdbt.com/docs/build/data-tests" title="Data tests" publisher="dbt Labs" accessDate="2026-12-08" />
+
+A **seed** is a CSV file in the project that `dbt seed` loads into the warehouse. The dbt documentation says seeds suit static data that changes infrequently, and that they are not a way to load large raw exports.<Ref name="seeds" url="https://docs.getdbt.com/docs/build/seeds" title="Seeds" publisher="dbt Labs" accessDate="2026-12-08" />
+
+A **snapshot** records changes to a mutable table over time, so that earlier states can be queried. Since dbt v1.9, snapshots are configured in YAML files.<Ref name="snap" url="https://docs.getdbt.com/docs/build/snapshots" title="Snapshots" publisher="dbt Labs" accessDate="2026-12-08" />
+
+## Jinja and macros
+
+dbt models are SQL with Jinja templating, so that `{{ ref('model_name') }}` and `{% if is_incremental() %}` run when the project compiles. A **macro** is a reusable piece of Jinja code, stored by default in the `macros` directory, and it works like a function in other languages.<Ref name="macros" url="https://docs.getdbt.com/docs/build/jinja-macros" title="Jinja and macros" publisher="dbt Labs" accessDate="2026-12-08" /> Adapters use the same mechanism to supply platform-specific SQL; see [dbt adapter](/wiki/Dbt_adapter).
+
+## Packages
+
+A **package** is a standalone dbt project with models, macros and other resources that address one problem area. Packages are declared in a `packages.yml` or `dependencies.yml` file next to `dbt_project.yml`, and `dbt deps` installs them into the `dbt_packages` directory by default.<Ref name="packages" url="https://docs.getdbt.com/docs/build/packages" title="Packages" publisher="dbt Labs" accessDate="2026-12-08" />
+
+## Editions and versions
+
+dbt is published in two generations, and their names are easy to confuse.
+
+- **dbt Core, v1.** The Python implementation of the framework. Its development is on the `1.latest` branch of the repository, while the main branch holds the v2.0 source.<Ref name="readme" /> The latest v1 release is 1.12.8, published on 2 December 2026.<Ref name="v1rel" url="https://github.com/dbt-labs/dbt/releases/tag/v1.12.8" title="Release v1.12.8" publisher="GitHub" accessDate="2026-12-08" /> The source is under the Apache License 2.0.<Ref name="v1lic" url="https://github.com/dbt-labs/dbt/blob/v1.12.8/core/LICENSE" title="core/LICENSE (tag v1.12.8)" publisher="GitHub" accessDate="2026-12-08" />
+- **dbt v2.** A ground-up rewrite in Rust, distributed as a single self-contained binary with no Python runtime.<Ref name="readme" /> The v2.0.0 release was published on 14 September 2026, and the latest release is v2.0.15, published on 3 December 2026.<Ref name="v2rel" url="https://github.com/dbt-labs/dbt/releases/tag/v2.0.15" title="Release v2.0.15" publisher="GitHub" accessDate="2026-12-08" /> The source in the repository is under the Apache License 2.0, and the README says that the dbt distribution adds customizations under a dbt product license.<Ref name="v2lic" url="https://github.com/dbt-labs/dbt/blob/v2.0.15/LICENSE" title="LICENSE (tag v2.0.15)" publisher="GitHub" accessDate="2026-12-08" />
+
+The engine that became dbt v2 was first announced as the dbt Fusion engine. Its beta launched on 28 May 2025, with adapter support limited at launch.<Ref name="fusion" url="https://docs.getdbt.com/blog/dbt-fusion-engine-path-to-ga" title="The dbt Fusion engine: the path to GA" publisher="dbt Labs" accessDate="2026-12-08" /> The `dbt-labs/dbt-fusion` repository describes its components as licensed under the Elastic License 2.0, except for folders that it lists as Apache 2.0.<Ref name="fusionlic" url="https://github.com/dbt-labs/dbt-fusion/blob/main/LICENSES.md" title="LICENSES.md" publisher="GitHub" accessDate="2026-12-08" /> Its README says that issues for the engine are now tracked in `dbt-labs/dbt`. The v2.0.0 release notes rename the command-line branding from Fusion and dbt-core to dbt (proprietary) and dbt-oss (open source).<Ref name="v2rel0" url="https://github.com/dbt-labs/dbt/releases/tag/v2.0.0" title="Release v2.0.0" publisher="GitHub" accessDate="2026-12-08" />
+
+The dbt platform is a hosted product from dbt Labs. This page does not describe its features.
+
+## History
+
+dbt Core 1.0.0 was released on 3 December 2021.<Ref name="v1.0" url="https://github.com/dbt-labs/dbt/releases/tag/v1.0.0" title="Release v1.0.0" publisher="GitHub" accessDate="2026-12-08" /> The project has since moved through the v1 line to the v2 rewrite described above. The adapter base classes are published as a separate `dbt-adapters` package, whose changelog starts with version 1.0.0 on 1 April 2024.<Ref name="adapterspkg" url="https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-adapters/CHANGELOG.md" title="dbt-adapters changelog" publisher="dbt Labs" accessDate="2026-12-08" />
+
+## See also
+
+- [dbt adapter](/wiki/Dbt_adapter)
+- [DAG (orchestration)](</wiki/DAG_(orchestration)>)
+- [Apache Spark](/wiki/Apache_Spark)
+- [Trino](/wiki/Trino)
+- [DuckDB](/wiki/DuckDB)
+
+## References
+
+<References />

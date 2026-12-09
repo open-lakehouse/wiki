@@ -1,0 +1,132 @@
+---
+title: Temporal
+description: Temporal is an open source durable execution platform in which workflows and activities, written as code, keep running to completion across failures, with progress recorded in an event history.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: "the GitHub releases of temporalio/temporal (v1.32.3 server, v1.0.0) and temporalio/sdk-python (1.37.0), the LICENSE files at tags v1.32.3 and 1.37.0, the server README at tag v1.32.3 (Cadence origin), the Python SDK README at tag 1.37.0 (workflow, activity and worker examples), the Temporal documentation (workflow execution, event history, workflow definition, activities, task queues, workers, schedules, SDK list), and the Temporal blog post of 21 October 2020 on the company's founding"
+infobox:
+  type: software
+  developer: "[Temporal Technologies](https://temporal.io/about)"
+  initial_release: "2020-09-30 (v1.0.0)"
+  latest_release: "v1.32.3 (server)"
+  latest_release_date: "2026-12-07"
+  written_in: "Go (server); SDKs in several languages"
+  type_of: Durable execution platform
+  license: MIT License
+  website: "[temporal.io](https://temporal.io)"
+  repo: "[github.com/temporalio/temporal](https://github.com/temporalio/temporal)"
+  related: "[Apache Airflow](/wiki/Apache_Airflow), [Prefect](/wiki/Prefect), [Dagster](/wiki/Dagster), [Argo Workflows](/wiki/Argo_Workflows)"
+navbox: true
+---
+
+**Temporal** is an open source durable execution platform. Application code is written as workflows and activities in one of several SDK languages, and the Temporal Service records the progress of each workflow so that the workflow can run to completion after processes or machines fail.<Ref name="wex" url="https://docs.temporal.io/workflow-execution" title="Workflow Execution (Temporal documentation)" publisher="Temporal Technologies" accessDate="2026-12-08" /> The server is licensed under the MIT License.<Ref name="license" url="https://raw.githubusercontent.com/temporalio/temporal/v1.32.3/LICENSE" title="LICENSE (tag v1.32.3)" publisher="GitHub" accessDate="2026-12-08" />
+
+## History
+
+The server README states that Temporal "originated as a fork of Uber's Cadence", and that it is developed by Temporal Technologies, a startup by the creators of Cadence.<Ref name="readme" url="https://raw.githubusercontent.com/temporalio/temporal/v1.32.3/README.md" title="README.md (tag v1.32.3)" publisher="GitHub" accessDate="2026-12-08" /> The company's founders, Samar Abbas and Maxim Fateev, co-created Cadence at Uber. In October 2019 they left Uber to launch Temporal Technologies. By October 2020 they had released Temporal as open source software under the MIT License.<Ref name="founders" url="https://temporal.io/blog/samars-journey" title="A journey: Durable Task Framework, Uber, & open source magic" publisher="Temporal Technologies" date="2020-10-21" accessDate="2026-12-08" /><Ref name="about" url="https://temporal.io/about" title="About Temporal" publisher="Temporal Technologies" accessDate="2026-12-08" />
+
+The first 1.0 release of the server, v1.0.0, was published on GitHub on 30 September 2020. Earlier 0.x tags on the same repository date from February 2020.<Ref name="v100" url="https://github.com/temporalio/temporal/releases/tag/v1.0.0" title="Release v1.0.0" publisher="GitHub" accessDate="2026-12-08" />
+
+The latest server release on GitHub is v1.32.3, published on 7 December 2026.<Ref name="v1323" url="https://github.com/temporalio/temporal/releases/tag/v1.32.3" title="Release v1.32.3" publisher="GitHub" accessDate="2026-12-08" /> The Python SDK, which is in a separate repository, has version 1.37.0, published on 24 November 2026.<Ref name="sdkrel" url="https://github.com/temporalio/sdk-python/releases/tag/1.37.0" title="Release 1.37.0" publisher="GitHub" accessDate="2026-12-08" />
+
+## Concepts
+
+### Workflow Executions and Workflow Definitions
+
+A **Workflow Definition** is the code that defines a workflow. A **Workflow Execution** is created by running that code, and it is the main unit of execution in a Temporal application.<Ref name="wex" /> The Temporal Service appends events, such as the start or completion of a workflow, to the **Event History** of each execution.<Ref name="event" url="https://docs.temporal.io/workflow-execution/event" title="Events and Event History (Temporal documentation)" publisher="Temporal Technologies" accessDate="2026-12-08" />
+
+### Replay and determinism
+
+The Event History is what makes an execution durable. When the workflow's code replays, the commands it emits are compared with the events already in the history, and a matching event means that the execution continues without repeating the work that the event records.<Ref name="event" /> For that reason a Workflow Definition must be deterministic. Operations that are not deterministic, such as API calls, LLM invocations and database queries, belong in activities.<Ref name="wd" url="https://docs.temporal.io/workflow-definition" title="Workflow Definition (Temporal documentation)" publisher="Temporal Technologies" accessDate="2026-12-08" />
+
+The Python SDK lists the same kinds of constraint. Workflow code must not use randomness, threads, network I/O or global state mutation, and all of its code runs in the implicit asyncio event loop.<Ref name="sdkreadme" url="https://raw.githubusercontent.com/temporalio/sdk-python/1.37.0/README.md" title="README.md (tag 1.37.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+### Activities
+
+An **activity** is a function that does work outside the workflow, such as a call to an external system. Activity code can use any library and may be non-deterministic.<Ref name="act" url="https://docs.temporal.io/activities" title="Activities (Temporal documentation)" publisher="Temporal Technologies" accessDate="2026-12-08" /> Activities execute outside the replay path and are automatically retried. The documentation recommends that activities be idempotent, so that a retry does not duplicate side effects.<Ref name="wd" /><Ref name="act" />
+
+### Task queues and workers
+
+A **Task Queue** is a dynamically allocated queue that one or more worker entities poll for tasks. There are three types of task queue: activity task queues, workflow task queues and Nexus task queues.<Ref name="tq" url="https://docs.temporal.io/task-queue" title="Task Queue (Temporal documentation)" publisher="Temporal Technologies" accessDate="2026-12-08" /> A **worker entity** is the component inside a worker process that polls a single task queue. It contains a workflow worker, an activity worker, or both.<Ref name="workers" url="https://docs.temporal.io/workers" title="Workers (Temporal documentation)" publisher="Temporal Technologies" accessDate="2026-12-08" />
+
+### Schedules
+
+A Schedule contains instructions for starting a workflow execution at specific times. A Schedule has its own identity and is independent of any one workflow execution.<Ref name="sched" url="https://docs.temporal.io/schedule" title="Schedules (Temporal documentation)" publisher="Temporal Technologies" accessDate="2026-12-08" />
+
+## SDK languages
+
+Temporal publishes SDKs for Go, Java, .NET, PHP, Python, Ruby, Rust and TypeScript. The Python SDK is at version 1.37.0 in the documentation.<Ref name="sdks" url="https://docs.temporal.io/develop/" title="Develop durable applications with Temporal SDKs" publisher="Temporal Technologies" accessDate="2026-12-08" />
+
+## Example
+
+The following program follows the quick start in the Python SDK README. It defines an activity, a workflow that calls it and a worker on a task queue, and then starts one workflow execution. It assumes a Temporal server listening on `localhost:7233`.<Ref name="sdkreadme" />
+
+```python
+import asyncio
+import concurrent.futures
+from datetime import timedelta
+
+from temporalio import activity, workflow
+from temporalio.client import Client
+from temporalio.worker import Worker
+
+
+@activity.defn
+def say_hello(name: str) -> str:
+    return f"Hello, {name}!"
+
+
+@workflow.defn
+class SayHello:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        return await workflow.execute_activity(
+            say_hello, name, schedule_to_close_timeout=timedelta(seconds=5)
+        )
+
+
+async def main() -> None:
+    client = await Client.connect("localhost:7233")
+    # A synchronous activity needs an executor to run in.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=100) as activity_executor:
+        async with Worker(
+            client,
+            task_queue="my-task-queue",
+            workflows=[SayHello],
+            activities=[say_hello],
+            activity_executor=activity_executor,
+        ):
+            result = await client.execute_workflow(
+                SayHello.run, "my name", id="my-workflow-id", task_queue="my-task-queue"
+            )
+            print(result)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+## Use for data pipelines
+
+A workflow is a function that can run for a long time, wait for events and call activities in the order that its code expresses, including loops and branches. The workflow code, rather than a separate graph, determines the order of the steps.<Ref name="wd" /> Each step that touches an external system, such as a table format library, a query engine or a storage service, is written as an activity, which Temporal retries automatically.<Ref name="act" />
+
+Temporal does not process data by itself. The engines and libraries that do the processing are called from activities.
+
+## Comparison with a DAG scheduler such as Apache Airflow
+
+[Apache Airflow](/wiki/Apache_Airflow) describes a workflow as a Dag, a model that encapsulates everything needed to execute the workflow, including its schedule, its tasks and the dependencies between them.<Ref name="af" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/index.html" title="What is Airflow? (Airflow 3.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In Temporal, the unit of definition is the workflow function, and the dependencies between steps are the order of calls in its code. The state of a run is recorded in its event history.<Ref name="event" /><Ref name="wd" />
+
+Both models can run steps on a schedule.<Ref name="af" /><Ref name="sched" /> They differ in where the structure of the work is kept. An Airflow Dag is a declared model of tasks and their dependencies. A Temporal workflow is ordinary code whose progress is replayed from its event history, and that code has to be deterministic.<Ref name="wd" />
+
+## See also
+
+- [Prefect](/wiki/Prefect)
+- [Dagster](/wiki/Dagster)
+- [Apache Airflow](/wiki/Apache_Airflow)
+- [Argo Workflows](/wiki/Argo_Workflows)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />
