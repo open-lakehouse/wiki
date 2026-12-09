@@ -1,0 +1,73 @@
+---
+title: Apache Pinot
+description: Apache Pinot is an open source, distributed OLAP database for real-time analytics that ingests data from streams and batch sources and answers analytical SQL queries at low latency.
+categories: [Query engines]
+verified:
+  date: "2026-12-08"
+  against: the apache/pinot GitHub releases (1.0.0, 1.5.0, 1.5.1, 1.6.0) and repository metadata, the projects.apache.org release and committee data, the Apache Incubator Pinot status page and Pinot proposal, pinot.apache.org and the Pinot architecture documentation
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation); originally LinkedIn"
+  latest_release: "1.6.0"
+  latest_release_date: "2026-10-23"
+  written_in: Java
+  type_of: Real-time distributed OLAP database
+  license: Apache License 2.0
+  website: "[pinot.apache.org](https://pinot.apache.org)"
+  repo: "[github.com/apache/pinot](https://github.com/apache/pinot)"
+  related: "[Apache Druid](/wiki/Apache_Druid), [Apache Kafka](/wiki/Apache_Kafka), [MPP database](/wiki/MPP_database), [Trino](/wiki/Trino)"
+navbox: true
+---
+
+**Apache Pinot** is an open source, distributed online analytical processing (OLAP) database for real-time analytics. It ingests data from streams such as [Apache Kafka](/wiki/Apache_Kafka) and from batch sources, stores it in columnar segments, and answers SQL queries that filter and aggregate that data at low latency.<Ref name="home" url="https://pinot.apache.org/" title="Apache Pinot" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The project describes it as built for user-facing and agent-facing real-time analytics;<Ref name="home" /> in an [open lakehouse](/wiki/Open_lakehouse) it usually sits beside the lake as a serving layer for fresh data.
+
+## History
+
+Pinot was started by engineers at LinkedIn, which open sourced it on GitHub; by the time it entered the Apache Incubator it was used at LinkedIn and Uber, and the initial committers came mostly from those two companies.<Ref name="proposal" url="https://cwiki.apache.org/confluence/display/INCUBATOR/PinotProposal" title="Pinot Proposal" publisher="Apache Incubator wiki" accessDate="2026-12-08" />
+
+Pinot entered the Apache Incubator on 21 October 2018 and graduated as a top-level Apache project on 21 July 2021.<Ref name="incubator" url="https://incubator.apache.org/projects/pinot.html" title="Pinot Project Incubation Status" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Version 1.0.0 was published on 12 September 2023.<Ref name="r100" url="https://github.com/apache/pinot/releases/tag/release-1.0.0" title="Apache Pinot 1.0.0" publisher="GitHub" accessDate="2026-12-08" />
+
+## Releases
+
+The latest release is 1.6.0, published on GitHub on 23 October 2026. It followed 1.5.0 (April 2026) and 1.5.1 (June 2026).<Ref name="releases" url="https://github.com/apache/pinot/releases" title="Releases: apache/pinot" publisher="GitHub" accessDate="2026-12-08" /> Pinot is released under the Apache License 2.0.<Ref name="repo" url="https://github.com/apache/pinot" title="apache/pinot" publisher="GitHub" accessDate="2026-12-08" />
+
+## Architecture
+
+A Pinot cluster has four kinds of component:<Ref name="arch" url="https://docs.pinot.apache.org/basics/architecture" title="Architecture" publisher="Apache Pinot documentation" accessDate="2026-12-08" />
+
+| Component | Role |
+|---|---|
+| Controller | Assigns and reassigns segments and other resources when metadata changes or a node fails. |
+| Broker | Receives queries, routes them to the servers that hold the relevant segments, and merges their results. |
+| Server | Stores segments on local disk and runs queries against them. |
+| Minion | Optional; runs background tasks on table data. |
+
+Pinot uses Apache Helix for cluster management, and Helix keeps cluster state in Apache ZooKeeper. A table's data is split into **segments**, which are the units that servers host and that Helix assigns.<Ref name="arch" />
+
+For a query on the original single-stage engine, the broker picks a routing table for the table, sends the query to each server it selects, lets each server run it locally on its segments, and merges the responses into the final result.<Ref name="arch" /> The **multi-stage query engine** instead has the broker compute a plan that runs on several sets of servers, with the final stage on a single server.<Ref name="arch" /> The 1.0.0 release added window functions and set operations (`UNION`, `INTERSECT`, `MINUS`) to the multi-stage engine.<Ref name="r100" />
+
+## Tables and ingestion
+
+Pinot has **offline tables**, filled from batch files such as CSV, Avro or [Parquet](/wiki/Apache_Parquet), and **real-time tables**, filled from streams such as Apache Kafka, Apache Pulsar or Amazon Kinesis.<Ref name="arch" /> Batch data can be loaded from Hadoop, [Apache Spark](/wiki/Apache_Spark) or Amazon S3, and batch and streaming data can be combined in one table.<Ref name="home" />
+
+Pinot supports upserts, so that a query returns only the latest version of a record that was ingested more than once; upserts have been available since version 0.6.<Ref name="home" />
+
+## Indexes
+
+Pinot relies on indexes to keep query latency low. The project lists timestamp, inverted, star-tree, Bloom filter, range, text, JSON and geospatial indexes.<Ref name="home" /> The project describes typical latencies in the tens of milliseconds, while noting that results depend on hardware, schema design and query complexity.<Ref name="home" />
+
+## Use in an open lakehouse
+
+Pinot servers keep table data as Pinot segments on their own storage,<Ref name="arch" /> not as tables in an [open table format](/wiki/Open_table_format), so in a lakehouse Pinot holds a separate serving copy of the data. That copy can be filled from the same event stream that feeds the lake, or loaded in batch from files in object storage.<Ref name="home" /> Pinot then answers the low-latency queries, while engines such as [Trino](/wiki/Trino) and [Apache Spark](/wiki/Apache_Spark) scan the tables in the lake.
+
+## See also
+
+- [Apache Druid](/wiki/Apache_Druid)
+- [MPP database](/wiki/MPP_database)
+- [Columnar execution](/wiki/Columnar_execution)
+- [Stream processing](/wiki/Stream_processing)
+- [Query engine](/wiki/Query_engine)
+
+## References
+
+<References />

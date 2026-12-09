@@ -1,0 +1,91 @@
+---
+title: Daft
+description: Daft is an open source data engine for AI and multimodal workloads, with a Python DataFrame and SQL interface over a Rust engine, that runs on one machine or distributed on Ray.
+categories: [Query engines]
+verified:
+  date: "2026-12-08"
+  against: the Eventual-Inc/Daft GitHub repository (README, LICENSE, releases v0.1.0 to v0.7.26 and v0.8.0-rc.1), docs/architecture/index.md, docs/connectors/index.md and daft/dataframe/dataframe.py at the v0.7.26 tag, and the Daft documentation pages on running on Ray, the quickstart and Iceberg
+infobox:
+  type: software
+  developer: Eventual and contributors
+  latest_release: 0.7.26
+  latest_release_date: "2026-10-06"
+  written_in: Rust, Python
+  type_of: DataFrame and SQL query engine
+  license: Apache License 2.0
+  website: "[daft.ai](https://www.daft.ai)"
+  repo: "[github.com/Eventual-Inc/Daft](https://github.com/Eventual-Inc/Daft)"
+  related: "[Ray Data](/wiki/Ray_Data), [Apache Arrow](/wiki/Apache_Arrow), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake)"
+navbox: true
+---
+
+**Daft** is an open source data engine for AI and multimodal workloads: it processes images, audio, video and embeddings alongside structured data, through a Python [DataFrame](/wiki/DataFrame) API and a SQL interface, on an engine written in Rust.<Ref name="readme" url="https://github.com/Eventual-Inc/Daft" title="Eventual-Inc/Daft (README)" publisher="GitHub" accessDate="2026-12-08" /> The same program runs on one machine or on a cluster, where Daft distributes work with Ray.<Ref name="arch" url="https://github.com/Eventual-Inc/Daft/blob/v0.7.26/docs/architecture/index.md" title="Daft Architecture (docs/architecture/index.md at v0.7.26)" publisher="Eventual" accessDate="2026-12-08" /> Daft reads and writes [open table formats](/wiki/Open_table_format) such as [Apache Iceberg](/wiki/Apache_Iceberg) and [Delta Lake](/wiki/Delta_Lake), which places it among the engines of an [open lakehouse](/wiki/Open_lakehouse).<Ref name="connectors" url="https://github.com/Eventual-Inc/Daft/blob/v0.7.26/docs/connectors/index.md" title="Data Connectors (docs/connectors/index.md at v0.7.26)" publisher="Eventual" accessDate="2026-12-08" />
+
+## History and license
+
+Daft is developed in the `Eventual-Inc` organization on GitHub, whose profile names it Eventual and links to eventualcomputing.com, and is released under the Apache License 2.0.<Ref name="readme" /><Ref url="https://github.com/Eventual-Inc" title="Eventual (Eventual-Inc)" publisher="GitHub" accessDate="2026-12-08" /> The first GitHub release, v0.1.0, was published on 14 June 2023; earlier `v0.0.x` tags exist in the repository.<Ref url="https://github.com/Eventual-Inc/Daft/releases/tag/v0.1.0" title="Release v0.1.0" publisher="GitHub" accessDate="2026-12-08" />
+
+As of 8 December 2026, the latest stable release is 0.7.26, published on 6 October 2026, and a release candidate for 0.8.0 (v0.8.0-rc.1) was published on 4 November 2026.<Ref url="https://github.com/Eventual-Inc/Daft/releases" title="Releases: Eventual-Inc/Daft" publisher="GitHub" accessDate="2026-12-08" /> Daft installs with `pip install daft` and needs Python 3.10 or later.<Ref name="readme" />
+
+## How it works
+
+A Daft query passes through three stages: planning, optimization and execution.<Ref name="arch" />
+
+**Planning.** The DataFrame and SQL APIs are lazy: each operation adds to a `LogicalPlan`, a tree of operators such as `Source`, `Project`, `Filter`, `GroupBy` and `Join`, and no data is read until a result is requested.<Ref name="arch" /> This is [lazy evaluation](/wiki/Lazy_evaluation), as in [Apache Spark](/wiki/Apache_Spark) DataFrames.
+
+**Optimization.** When execution is requested, Daft runs a rule-based pass (filter, projection, limit and aggregation pushdowns, expression simplification, subquery unnesting and others) and then a cost-based pass that reorders joins using statistics from the sources.<Ref name="arch" /> Expensive multimodal steps, such as Python user-defined functions, model inference, URL downloads and image decoding, are put in their own plan nodes, kept out of scans and run as late as correctness allows, so that rows dropped by joins and aggregations are never processed by them.<Ref name="arch" />
+
+**Execution.** Materializing calls such as `collect()`, `show()`, `to_arrow()` and `write_parquet()` start execution.<Ref name="arch" /> The plan then runs on one of two runners:
+
+- The **native runner** (codenamed Swordfish) is the default. It is a streaming engine in Rust on the Tokio runtime: sources emit batches, intermediate operators transform each batch as it arrives, and blocking sinks such as aggregations and sorts emit only after all input is in.<Ref name="arch" /><Ref name="dist" url="https://docs.daft.ai/en/stable/distributed/" title="Distributed Computing" publisher="Eventual" accessDate="2026-12-08" />
+- The **Ray runner** (codenamed Flotilla) is distributed. Daft starts one Ray actor per worker node, each hosting a Swordfish engine, and a scheduler on the head node assigns one task per partition based on data locality and load. Task outputs go to Ray's object store and move between workers for global operations such as group-bys and joins.<Ref name="arch" />
+
+The Daft documentation describes the Rust core as providing vectorized execution and non-blocking I/O, with data held in [Apache Arrow](/wiki/Apache_Arrow) format so that Python functions can receive it without copying.<Ref name="docs" url="https://docs.daft.ai/en/stable/" title="Daft Documentation" publisher="Eventual" accessDate="2026-12-08" /> See [vectorized execution](/wiki/Vectorized_execution).
+
+## Running on Ray
+
+`daft.set_runner_ray()` switches a program to the Ray runner. Called with no arguments from a job on the head node, it connects to the local cluster; given an address such as `ray://<head_node_host>:10001`, it connects through Ray Client. The client and the cluster must run the same Daft version and Python minor version.<Ref name="ray" url="https://docs.daft.ai/en/stable/distributed/ray/" title="Running on Ray" publisher="Eventual" accessDate="2026-12-08" /> Daft can also retire idle Flotilla workers; this scale-in is off by default (`DAFT_AUTOSCALING_DOWNSCALE_ENABLED`, default false).<Ref name="ray" /> Daft also documents running on Kubernetes.<Ref name="dist" />
+
+## Use in an open lakehouse
+
+In Daft 0.7.26, the connector list includes reads and writes for Apache Iceberg (`read_iceberg`, `write_iceberg`), Delta Lake (`read_deltalake`, `write_deltalake`), [Apache Paimon](/wiki/Apache_Paimon) and Lance, and reads for [Apache Hudi](/wiki/Apache_Hudi) (`read_hudi`). It also lists catalog connectors, including [Unity Catalog](/wiki/Unity_Catalog), AWS Glue, Amazon S3 Tables and Apache Gravitino, and marks these catalog APIs as early in their development.<Ref name="connectors" />
+
+For Iceberg, Daft takes a table loaded with PyIceberg, uses hidden partitioning and file-level statistics to prune files for filters, and can read a branch, a tag or a snapshot ID.<Ref name="iceberg" url="https://docs.daft.ai/en/stable/connectors/iceberg/" title="Apache Iceberg" publisher="Eventual" accessDate="2026-12-08" /> Writes support append, full overwrite and static partition overwrite, not upserts. For deletes, Daft reads positional delete files but not equality deletes, which the documentation lists as on the roadmap.<Ref name="iceberg" />
+
+## Example
+
+A query that reads an Iceberg table and aggregates it. Nothing is read until `show()`; `explain(show_all=True)` prints the unoptimized and optimized logical plans and the physical plan.<Ref name="iceberg" /><Ref name="dfsrc" url="https://github.com/Eventual-Inc/Daft/blob/v0.7.26/daft/dataframe/dataframe.py" title="daft/dataframe/dataframe.py (v0.7.26)" publisher="Eventual" accessDate="2026-12-08" />
+
+```python
+import daft
+from pyiceberg.catalog import load_catalog
+
+table = load_catalog("my_iceberg_catalog").load_table("sales.orders")
+
+df = daft.read_iceberg(table)
+df = df.where(df["status"] == "shipped")
+df = df.groupby("region").agg(
+    df["amount"].sum().alias("total"),
+    df["order_id"].count().alias("orders"),
+)
+
+df.explain(show_all=True)
+df.show()
+```
+
+## Comparison with Ray Data
+
+Daft and [Ray Data](/wiki/Ray_Data) both run on Ray and both target data for machine learning, but they take different shapes. Daft is a query engine with a DataFrame and SQL front end and a cost-based optimizer; the Ray Data documentation describes Ray Data as handling many of the same batch workloads as Spark and Daft, with a streaming model aimed at GPU inference and no SQL interface.<Ref name="arch" /><Ref url="https://docs.ray.io/en/releases-2.61.0/data/comparisons.html" title="Comparing Ray Data to other systems (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-08" /> The two interoperate: `ray.data.from_daft()` runs a Daft query and wraps its Arrow output in a Ray Dataset.<Ref url="https://docs.ray.io/en/releases-2.61.0/data/loading-data.html" title="Loading Data (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-08" />
+
+## See also
+
+- [Ray Data](/wiki/Ray_Data)
+- [Dask](/wiki/Dask)
+- [Polars](/wiki/Polars)
+- [DuckDB](/wiki/DuckDB)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+- [Query engine](/wiki/Query_engine)
+
+## References
+
+<References />

@@ -1,0 +1,81 @@
+---
+title: Embedded analytics engine
+description: An embedded analytics engine is an analytical query engine that runs as a library inside the process of the application that uses it, instead of as a separate database server. DuckDB, Apache DataFusion and Polars are common examples.
+categories: [Concepts, Glossary terms, Query engines]
+verified:
+  date: "2026-12-08"
+  against: the "Why DuckDB" page, the DuckDB 2.0 client overview, core extensions and Python relational API pages; the DataFusion user guide introduction and DataFusion Python docs; the Polars user guide (home, lazy API, SQL) and Python I/O API reference; the chDB README at the v4.5.1 era; GitHub repository metadata (license, language) for duckdb/duckdb, apache/datafusion, pola-rs/polars and chdb-io/chdb; the delta-rs README; the CIDR 2020 program
+infobox:
+  type: concept
+  also_known_as: In-process analytical engine, embedded OLAP engine
+  field: Query processing
+  key_parts: A library linked into the host process, a query planner and optimizer, a vectorized executor, readers for files and table formats
+  implementations: "[DuckDB](/wiki/DuckDB), [Apache DataFusion](/wiki/Apache_DataFusion), [Polars](/wiki/Polars), chDB"
+  related: "[Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing), [Vectorized execution](/wiki/Vectorized_execution), [Query engine](/wiki/Query_engine)"
+navbox: true
+---
+
+An **embedded analytics engine** is an analytical query engine that runs as a library inside the process of the application that uses it, instead of as a separate database server. The application calls the engine through a language API, and data passes between them in memory. [DuckDB](/wiki/DuckDB), [Apache DataFusion](/wiki/Apache_DataFusion) and [Polars](/wiki/Polars) are common examples; each can read [Apache Parquet](/wiki/Apache_Parquet) files directly, and some read [open table formats](/wiki/Open_table_format), which makes them single-node engines for an [open lakehouse](/wiki/Open_lakehouse).
+
+## What it is
+
+An embedded engine has no server to install, start or maintain. DuckDB, for example, by default does not run as a separate process but is embedded in its host process, an idea it took from SQLite, the embedded transactional database. Running in the same process makes transfers between the engine and the application fast, and in some cases lets the engine read the application's data without copying it, such as a pandas DataFrame in Python.<Ref name="why" url="https://duckdb.org/why_duckdb" title="Why DuckDB" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+
+The engines in this class are analytical, not transactional. They are built for queries that scan and aggregate many rows, use a columnar, [vectorized](/wiki/Vectorized_execution) executor, and parallelize a query across the cores of one machine.<Ref name="why" /><Ref name="dfintro" url="https://datafusion.apache.org/user-guide/introduction.html" title="Introduction (Apache DataFusion user guide)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="polars" url="https://docs.pola.rs/" title="Polars user guide" publisher="Polars" accessDate="2026-12-08" /> They run on one machine; scaling out across machines is the job of a distributed engine such as [Apache Spark](/wiki/Apache_Spark) or [Trino](/wiki/Trino), or of a system built on top of the embedded engine. See [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing).
+
+The idea was argued for in the 2020 CIDR paper "Data Management for Data Science: Towards Embedded Analytics" by Mark Raasveldt and Hannes Mühleisen of CWI, the authors of DuckDB.<Ref url="https://www.cidrdb.org/cidr2020/program.html" title="CIDR 2020 program" publisher="Conference on Innovative Data Systems Research" accessDate="2026-12-08" /><Ref name="why" />
+
+## What it is not
+
+In business intelligence, "embedded analytics" usually means dashboards and reports placed inside another application's user interface. That is a product category, not an engine design; a BI tool can use an embedded engine, a remote data warehouse or both. This page uses the term in the engine sense.
+
+An embedded engine is also not the same as a lightweight server. Some embedded engines can be reached over a network as well: DuckDB can serve a database to other clients through its Quack protocol, while staying in-process by default.<Ref name="why" />
+
+## Comparison
+
+|  | DuckDB | Apache DataFusion | Polars | chDB |
+|---|---|---|---|---|
+| **What it is** | In-process SQL database system for analytics<Ref name="why" /> | Extensible query engine library for building data systems<Ref name="dfintro" /> | DataFrame library with a query engine<Ref name="polars" /> | In-process SQL OLAP engine powered by ClickHouse<Ref name="chdb" url="https://github.com/chdb-io/chdb" title="chDB README" publisher="chDB project (GitHub)" accessDate="2026-12-08" /> |
+| **Written in** | C++<Ref name="ghduck" url="https://github.com/duckdb/duckdb" title="duckdb/duckdb" publisher="GitHub" accessDate="2026-12-08" /> | Rust<Ref name="dfintro" /> | Rust<Ref name="polars" /> | The ClickHouse engine, packaged as a library<Ref name="chdb" /> |
+| **Language APIs** | C, CLI, Java (JDBC), Go, Node.js, ODBC, Python, R, Rust and WebAssembly as primary clients; ADBC, C# and C++ among others<Ref name="clients" url="https://duckdb.org/docs/2.0/clients/overview.html" title="Client Overview (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> | Rust crate; Python bindings (`datafusion` package)<Ref name="dfpy" url="https://datafusion.apache.org/python/" title="DataFusion in Python" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Python, R and Node.js, over a Rust core<Ref name="polars" /> | Python first; separate bindings for Node.js, Go, Rust, Java and others<Ref name="chdb" /> |
+| **Primary interface** | SQL; the Python relational API builds queries step by step<Ref name="rel" url="https://duckdb.org/docs/2.0/clients/python/relational_api.html" title="Relational API (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> | SQL and DataFrame APIs<Ref name="dfintro" /> | DataFrame expressions, eager or lazy; SQL is translated into the same expressions<Ref name="lazy" url="https://docs.pola.rs/user-guide/concepts/lazy-api/" title="Lazy API (Polars user guide)" publisher="Polars" accessDate="2026-12-08" /><Ref name="sql" url="https://docs.pola.rs/user-guide/sql/intro/" title="Introduction to SQL (Polars user guide)" publisher="Polars" accessDate="2026-12-08" /> | ClickHouse SQL; a pandas-compatible DataStore API<Ref name="chdb" /> |
+| **Arrow** | ADBC (Arrow Database Connectivity) client<Ref name="clients" /> | Uses Apache Arrow as its in-memory format<Ref name="dfintro" /> | Consumes and produces Arrow data, with its own compute and buffer implementation<Ref name="polars" /> | Reads and writes Arrow among other formats<Ref name="chdb" /> |
+| **Open table formats** | Core extensions for [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) and [DuckLake](/wiki/DuckLake)<Ref name="ext" url="https://duckdb.org/docs/2.0/core_extensions/overview.html" title="Core Extensions (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> | Not in the core; through table providers in other projects, such as delta-rs and a DuckLake client<Ref name="deltars" url="https://github.com/delta-io/delta-rs" title="delta-rs README" publisher="Delta Lake project (GitHub)" accessDate="2026-12-08" /><Ref name="dlfusion" url="https://ducklake.select/2026/07/29/bringing-ducklake-to-datafusion/" title="Bringing DuckLake to DataFusion" publisher="DuckDB Foundation" date="2026-07-29" accessDate="2026-12-08" /> | Reads and writes Delta Lake and Iceberg tables (`scan_delta`, `write_delta`, `scan_iceberg`, `write_iceberg`)<Ref name="pio" url="https://docs.pola.rs/api/python/stable/reference/io.html" title="Input/output (Polars Python API reference)" publisher="Polars" accessDate="2026-12-08" /> | Not checked |
+| **License** | MIT<Ref name="ghduck" /> | Apache License 2.0<Ref name="dfintro" /> | MIT<Ref url="https://github.com/pola-rs/polars" title="pola-rs/polars" publisher="GitHub" accessDate="2026-12-08" /> | Apache License 2.0<Ref name="chdb" /> |
+
+The engines differ most in what they are meant to be. DuckDB and chDB are complete database systems that an application embeds. Polars is a DataFrame library whose primary interface is its expression API.<Ref name="sql" /> DataFusion can be used unchanged as an embedded SQL engine, but it is also designed as a foundation for other systems, with extension points for functions, data sources, query languages, plan nodes and optimizer passes.<Ref name="dfintro" />
+
+## Engines built on embedded engines
+
+Because DataFusion is a library, other systems are built on it. Its documentation lists, among others, the distributed engine Ballista, Apache Auron as a native replacement for Spark's runtime, and engines for data in Iceberg catalogs.<Ref name="dfintro" /> [Apache DataFusion Comet](/wiki/Apache_DataFusion_Comet) is a Spark accelerator from the DataFusion project.<Ref url="https://github.com/apache/datafusion-comet" title="apache/datafusion-comet" publisher="GitHub" accessDate="2026-12-08" /> Hosted services also build on embedded engines; [MotherDuck](/wiki/MotherDuck) runs DuckDB in the cloud.<Ref url="https://motherduck.com/docs/concepts/architecture-and-capabilities/" title="Architecture and capabilities" publisher="MotherDuck" accessDate="2026-12-08" />
+
+## Example
+
+Querying a Parquet file from Python with DuckDB and with Polars, both in the same process as the script:
+
+```python
+import duckdb
+import polars as pl
+
+duckdb.sql("SELECT count(*) FROM 'events.parquet' WHERE country = 'NL'").show()
+
+print(
+    pl.scan_parquet("events.parquet")
+      .filter(pl.col("country") == "NL")
+      .select(pl.len())
+      .collect()
+)
+```
+
+## See also
+
+- [DuckDB](/wiki/DuckDB)
+- [Apache DataFusion](/wiki/Apache_DataFusion)
+- [Polars](/wiki/Polars)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+- [Vectorized execution](/wiki/Vectorized_execution)
+- [Velox](/wiki/Velox)
+
+## References
+
+<References />

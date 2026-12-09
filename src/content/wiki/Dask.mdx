@@ -1,0 +1,98 @@
+---
+title: Dask
+description: Dask is an open source Python library for parallel and distributed computing; its DataFrame splits a large table into many pandas DataFrames and runs pandas-style code on them across cores or a cluster.
+categories: [Query engines]
+verified:
+  date: "2026-12-08"
+  against: the dask/dask and dask/distributed GitHub releases (2026.11.0), README.rst, pyproject.toml and docs/source/changelog.rst at the 2026.11.0 tag (2024.3.0, 2024.11.2 and 2025.1.0 entries), the Dask documentation pages on DataFrame, the query optimizer, scheduling and the comparison to Spark, and the 2015 SciPy proceedings paper
+infobox:
+  type: software
+  developer: Dask contributors; maintainer listed as Matthew Rocklin
+  latest_release: 2026.11.0
+  latest_release_date: "2026-11-23"
+  written_in: Python
+  type_of: Parallel computing library; distributed DataFrame
+  license: BSD 3-Clause License
+  website: "[dask.org](https://dask.org)"
+  repo: "[github.com/dask/dask](https://github.com/dask/dask)"
+  related: "[DataFrame](/wiki/DataFrame), [Apache Spark](/wiki/Apache_Spark), [Ray Data](/wiki/Ray_Data), [Daft](/wiki/Daft)"
+navbox: true
+---
+
+**Dask** is an open source Python library for parallel and distributed computing.<Ref name="docs" url="https://docs.dask.org/en/stable/" title="Dask documentation" publisher="Dask" accessDate="2026-12-08" /> It parallelizes familiar Python libraries: Dask DataFrame parallelizes pandas, Dask Array parallelizes NumPy, Dask Bag provides parallel Python lists, and Dask Futures parallelize arbitrary Python code.<Ref name="docs" /> Dask runs on one machine or on a cluster, and Dask DataFrame is used for large tabular data such as [Apache Parquet](/wiki/Apache_Parquet) datasets, without a JVM.<Ref name="df" url="https://docs.dask.org/en/stable/dataframe.html" title="Dask DataFrame" publisher="Dask" accessDate="2026-12-08" />
+
+## History and license
+
+Dask was described by Matthew Rocklin in "Dask: Parallel Computation with Blocked algorithms and Task Scheduling", published in the SciPy 2015 proceedings, which presents Dask as enabling parallel and out-of-core computation.<Ref url="https://proceedings.scipy.org/articles/Majora-7b98e3ed-013" title="Dask: Parallel Computation with Blocked algorithms and Task Scheduling" author="Rocklin, Matthew" publisher="SciPy Proceedings" date="2015-07-06" accessDate="2026-12-08" /> The package metadata at the 2026.11.0 tag still lists Rocklin as maintainer.<Ref name="pyproject" url="https://github.com/dask/dask/blob/2026.11.0/pyproject.toml" title="pyproject.toml (dask 2026.11.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+Dask is released under the BSD 3-Clause ("New BSD") license.<Ref name="pyproject" /><Ref url="https://github.com/dask/dask/blob/2026.11.0/README.rst" title="README.rst (dask 2026.11.0)" publisher="GitHub" accessDate="2026-12-08" /> It uses calendar versioning; as of 8 December 2026 the latest release of both `dask` and `distributed` is 2026.11.0, published on 23 November 2026, with pandas 3.1, NumPy 3.6 and Bokeh 4 compatibility as its highlights.<Ref url="https://github.com/dask/dask/releases/tag/2026.11.0" title="Release 2026.11.0 (dask/dask)" publisher="GitHub" accessDate="2026-12-08" /><Ref name="changelog" url="https://github.com/dask/dask/blob/2026.11.0/docs/source/changelog.rst" title="Changelog (docs/source/changelog.rst at 2026.11.0)" publisher="Dask" accessDate="2026-12-08" /> Dask 2026.11.0 requires Python 3.10 or later, and its DataFrame extra requires pandas 2.0 or later.<Ref name="pyproject" />
+
+## Task graphs and schedulers
+
+Every Dask collection builds a graph of tasks, and a scheduler runs it. Dask has single-machine schedulers and a distributed one:<Ref name="sched" url="https://docs.dask.org/en/stable/scheduling.html" title="Scheduling" publisher="Dask" accessDate="2026-12-08" />
+
+| Scheduler | How to select it | Notes |
+|---|---|---|
+| Threaded | `scheduler='threads'` | Default for Dask Array, DataFrame and Delayed; suits work dominated by non-Python code such as NumPy and pandas |
+| Processes | `scheduler='processes'` | Default for Dask Bag; suits pure-Python work |
+| Synchronous | `scheduler='synchronous'` | Single thread, no parallelism; for debugging and profiling |
+| Distributed | `dask.distributed.Client()` | Runs locally or on a cluster; asynchronous API, diagnostic dashboard and better data locality |
+
+The Dask documentation recommends the distributed scheduler even on a single machine for multi-process workloads.<Ref name="sched" /> The distributed scheduler is developed in the separate `dask/distributed` repository and released with the same version numbers as `dask`.<Ref url="https://github.com/dask/distributed/releases/tag/2026.11.0" title="Release 2026.11.0 (dask/distributed)" publisher="GitHub" accessDate="2026-12-08" />
+
+## Dask DataFrame
+
+A Dask DataFrame is made of many pandas DataFrames, split along the index; the pieces can live on disk or on other machines. Operations are lazy, and `.compute()` returns an in-memory result while `.persist()` keeps the result in distributed memory.<Ref name="df" /> The documentation suggests Dask DataFrame when data is too big or computations too slow for pandas, and advises against it when data is small or when vectorized pandas methods would already be fast enough.<Ref name="df" />
+
+### Query planning
+
+Dask 2024.3.0, released on 11 March 2024, made query planning the default for `dask.dataframe`. It was a rewrite of the DataFrame on the `dask-expr` package, designed as a drop-in replacement, and it required pandas 2.0.<Ref name="changelog" /> Release 2024.11.2 deprecated the old implementation, and 2025.1.0 removed it, together with the `dataframe.query-planning` option that disabled the planner. In 2025.1.0, `dask-expr` was merged into the `dask` package and repository and no longer has to be installed separately.<Ref name="changelog" />
+
+The optimizer selects only the columns each step needs (projection pushdown), pushes filters and partition selections down, potentially into the I/O step, avoids shuffles where it can (two consecutive joins on the same columns need only one shuffle), and resizes partitions after a column subset is read. `df.optimize()` returns the optimized query, `df.pprint()` prints the plan as text and `df.explain()` draws it with Graphviz.<Ref name="opt" url="https://docs.dask.org/en/stable/dataframe-optimizer.html" title="Optimizer" publisher="Dask" accessDate="2026-12-08" /> See [predicate pushdown](/wiki/Predicate_pushdown) and [column pruning](/wiki/Column_pruning).
+
+## Comparison with Apache Spark
+
+The Dask documentation has a page comparing Dask with [Apache Spark](/wiki/Apache_Spark). Some of its statements predate query planning: it says that Dask DataFrame implements no query optimizer, while the changelog records that a query optimizer has been the default since 2024.3.0 and the only implementation since 2025.1.0.<Ref name="vsspark" url="https://docs.dask.org/en/stable/spark.html" title="Comparison to Spark" publisher="Dask" accessDate="2026-12-08" /><Ref name="changelog" />
+
+| | Dask | Apache Spark |
+|---|---|---|
+| **Language** | Written in Python and supports Python<Ref name="vsspark" /> | Written in Scala, with APIs in Java, Scala, Python and R<Ref name="vsspark" /><Ref url="https://spark.apache.org/docs/4.3.0/" title="Spark Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Ecosystem** | A component of the wider Python ecosystem<Ref name="vsspark" /> | An all-in-one project with its own ecosystem<Ref name="vsspark" /> |
+| **DataFrame** | Reuses the pandas API and memory model<Ref name="vsspark" /> | Its own API and memory model<Ref name="vsspark" /> |
+| **SQL** | Not part of Dask DataFrame<Ref name="vsspark" /> | Spark SQL, with a query optimizer ([Catalyst](/wiki/Catalyst_optimizer))<Ref name="vsspark" /> |
+| **Lower-level model** | Arbitrary task graphs; futures interface for real-time work<Ref name="vsspark" /> | Higher-level model with optimizations for uniformly applied computations; first-class [streaming](/wiki/Structured_Streaming)<Ref name="vsspark" /> |
+| **Graph processing** | No graph library<Ref name="vsspark" /> | [GraphX](/wiki/GraphX)<Ref name="vsspark" /> |
+
+The page suggests Spark for users who prefer Scala or SQL or want an all-in-one system, and Dask for users who prefer Python or native code, have large existing code bases, or have problems that do not fit Spark's computing model.<Ref name="vsspark" />
+
+[Ray Data](/wiki/Ray_Data) can take a Dask DataFrame as input with `ray.data.from_dask()`, which builds a Ray Dataset from its pandas partitions.<Ref url="https://docs.ray.io/en/releases-2.61.0/data/loading-data.html" title="Loading Data (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-08" />
+
+## Example
+
+Group a Parquet dataset on a local distributed cluster and print the optimized plan. Only the columns `account` and `value` are read, because the optimizer pushes the projection into the read.<Ref name="opt" /><Ref name="sched" />
+
+```python
+import dask.dataframe as dd
+from dask.distributed import Client
+
+client = Client()  # local cluster with the distributed scheduler
+
+df = dd.read_parquet("s3://bucket/transactions/")
+result = df[df["value"] > 0].groupby("account")["value"].mean()
+
+result.optimize().pprint()  # the plan after query planning
+print(result.compute())     # runs the graph and returns a pandas Series
+```
+
+## See also
+
+- [DataFrame](/wiki/DataFrame)
+- [Ray Data](/wiki/Ray_Data)
+- [Daft](/wiki/Daft)
+- [Apache Spark](/wiki/Apache_Spark)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+- [Lazy evaluation](/wiki/Lazy_evaluation)
+
+## References
+
+<References />
