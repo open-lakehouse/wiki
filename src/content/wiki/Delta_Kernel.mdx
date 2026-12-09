@@ -1,0 +1,88 @@
+---
+title: Delta Kernel
+description: Delta Kernel is a set of libraries for building Delta Lake connectors that read and write Delta tables without implementing the Delta protocol, in Java and in Rust (delta-kernel-rs).
+categories: [Table formats, Experimental]
+verified:
+  date: "2026-12-08"
+  against: the delta-kernel-rs v0.31.0 tag (README.md, docs/user-guide/src, kernel/src/table_features/mod.rs), the Delta Lake v4.4.1 tag (kernel/README.md, kernel/USER_GUIDE.md, build.sbt), the delta-rs rust-v1.1.5 release notes and Cargo.toml, and the Delta Sharing v1.5.0 PROTOCOL.md
+infobox:
+  type: software
+  developer: Delta Lake project
+  latest_release: "0.31.0 (Rust crate delta_kernel, tag v0.31.0)"
+  latest_release_date: "2026-12-04 (tag date)"
+  written_in: Rust (delta-kernel-rs); Java (in the Delta Lake repository)
+  type_of: Library for building Delta connectors
+  license: Apache License 2.0
+  repo: "[delta-io/delta-kernel-rs](https://github.com/delta-io/delta-kernel-rs), [kernel/ in delta-io/delta](https://github.com/delta-io/delta/tree/master/kernel)"
+  related: "[Delta Lake](/wiki/Delta_Lake), [delta-rs](/wiki/Delta-rs), [Delta Sharing](/wiki/Delta_Sharing)"
+navbox: true
+---
+
+<Status state="experimental">The Rust implementation is labeled experimental in its README, and the Java implementation is labeled preview in its README. Both projects say their APIs can change between releases.<Ref name="krs-readme" url="https://github.com/delta-io/delta-kernel-rs/blob/v0.31.0/README.md" title="delta-kernel-rs README (README.md at v0.31.0)" publisher="Delta Lake project" accessDate="2026-12-08" /><Ref name="java-readme" url="https://github.com/delta-io/delta/blob/v4.4.1/kernel/README.md" title="Delta Kernel README (kernel/README.md at v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /></Status>
+
+**Delta Kernel** is a set of libraries for building [Delta Lake](/wiki/Delta_Lake) connectors. A connector built on Kernel can read and write Delta tables without implementing the Delta protocol itself. The project has two implementations: a Java library in the Delta Lake repository, and delta-kernel-rs, a Rust library with a C and C++ binding layer.<Ref name="krs-readme" /><Ref name="java-readme" />
+
+## Design
+
+Kernel divides the work between two parts. Kernel decides what must happen, for example which data files make up a table version. The connector supplies an `Engine` implementation that decides how, for example which Parquet reader to use and how to list files in object storage.<Ref name="rust-intro" url="https://github.com/delta-io/delta-kernel-rs/blob/v0.31.0/docs/user-guide/src/introduction.md" title="Delta Kernel Rust User Guide: Introduction (v0.31.0)" publisher="Delta Lake project" accessDate="2026-12-08" /> Java Kernel exposes two groups of public interfaces: Table APIs (`Table`, `Snapshot`, `Transaction`) and Engine APIs (`Engine`).<Ref name="java-readme" />
+
+Both projects ship a default engine that connectors can use instead of writing one. The Java `delta-kernel-defaults` artifact provides a default engine built on Hadoop libraries.<Ref name="java-readme" /> The Rust `delta_kernel_default_engine` crate provides an asynchronous engine built on Arrow and Tokio.<Ref name="krs-readme" />
+
+## What Kernel does not do
+
+Kernel is not a query engine. The Rust guide describes Kernel as query-engine agnostic.<Ref name="rust-intro" /> The Java user guide has connector authors distribute file information to their own workers, so distribution stays with the connector.<Ref name="java-guide" url="https://github.com/delta-io/delta/blob/v4.4.1/kernel/USER_GUIDE.md" title="Delta Kernel User Guide (kernel/USER_GUIDE.md at v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+Tables that use the `catalogManaged` feature cannot be opened by path in Kernel. Path-based access is not supported, so such tables must be accessed through their catalog, and Kernel does not yet support inline commits.<Ref name="rust-catalog" url="https://github.com/delta-io/delta-kernel-rs/blob/v0.31.0/docs/user-guide/src/catalog_managed/overview.md" title="Catalog-managed tables overview (v0.31.0)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## Write support
+
+The Rust README says the write path supports only blind appends.<Ref name="krs-readme" /> The user guide says automatic conflict resolution is not yet supported, and that a blind append to a table with no concurrent writers always succeeds.<Ref name="rust-append" url="https://github.com/delta-io/delta-kernel-rs/blob/v0.31.0/docs/user-guide/src/writing/append.md" title="Appending data (v0.31.0)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+Other write limits in the Rust user guide include:
+
+- Schema changes through the alter-table API are limited to adding columns and making columns nullable.<Ref name="rust-alter" url="https://github.com/delta-io/delta-kernel-rs/blob/v0.31.0/docs/user-guide/src/writing/alter_table.md" title="Altering tables (v0.31.0)" publisher="Delta Lake project" accessDate="2026-12-08" />
+- On a table with change data feed enabled, a single transaction cannot both add and remove files, because Kernel does not yet write the change data files that such operations need.<Ref name="rust-removing" url="https://github.com/delta-io/delta-kernel-rs/blob/v0.31.0/docs/user-guide/src/writing/removing_files.md" title="Removing files (v0.31.0)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## Table features
+
+Each Delta table declares the table features it uses. The Rust crate defines an enumeration of the features it recognizes. The list includes `deletionVectors`, `columnMapping`, `rowTracking`, `domainMetadata`, `inCommitTimestamp`, `timestampNtz`, `typeWidening`, `variantType`, `clustering`, `catalogManaged` and the `icebergCompat` versions 1 to 3, along with several variants whose names end in `-preview`.<Ref name="rust-features" url="https://github.com/delta-io/delta-kernel-rs/blob/v0.31.0/kernel/src/table_features/mod.rs" title="kernel/src/table_features/mod.rs at v0.31.0" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+Recognizing a feature is not the same as supporting reads and writes for it. The user guide documents support feature by feature. The table below lists examples from that guide.
+
+| Feature | Status in the Rust user guide |
+|---|---|
+| Change data feed | Read through the `TableChanges` API.<Ref name="rust-cdf" url="https://github.com/delta-io/delta-kernel-rs/blob/v0.31.0/docs/user-guide/src/reading/change_data_feed.md" title="Reading change data feed (v0.31.0)" publisher="Delta Lake project" accessDate="2026-12-08" /> |
+| CHECK constraints (`checkConstraints`) | Experimental. Requires the `check-constraints-in-dev` Cargo feature.<Ref name="rust-check" url="https://github.com/delta-io/delta-kernel-rs/blob/v0.31.0/docs/user-guide/src/writing/check_constraints.md" title="Check constraints (v0.31.0)" publisher="Delta Lake project" accessDate="2026-12-08" /> |
+| Catalog-managed tables (`catalogManaged`) | Requires access through a catalog; inline commits are not supported.<Ref name="rust-catalog" /> |
+
+## Who uses Kernel
+
+- **delta-rs.** The 1.x release line of delta-rs stays on Kernel 0.28, which the release notes name as `buoyant_kernel` 0.28. The delta-rs manifest depends on that crate under that package name.<Ref name="drs-notes" url="https://github.com/delta-io/delta-rs/releases/tag/rust-v1.1.5" title="rust-v1.1.5" publisher="delta-rs project" accessDate="2026-12-08" /><Ref name="drs-cargo" url="https://github.com/delta-io/delta-rs/blob/rust-v1.1.5/Cargo.toml" title="Cargo.toml at rust-v1.1.5" publisher="delta-rs project" accessDate="2026-12-08" />
+- **Delta Spark.** The Delta Lake repository's build defines a `sparkV2` module that it describes as a Kernel-based DSv2 connector, and it can consume Kernel's Maven artifacts instead of local sources.<Ref name="delta-build" url="https://github.com/delta-io/delta/blob/v4.4.1/build.sbt" title="build.sbt at v4.4.1" publisher="Delta Lake project" accessDate="2026-12-08" />
+- **Delta Sharing.** The protocol specification includes an example of loading a directory-shared table with the Java Kernel API.<Ref name="sharing-kernel" url="https://github.com/delta-io/delta-sharing/blob/v1.5.0/PROTOCOL.md#delta-kernel-example" title="Delta Sharing Protocol: Delta Kernel Example (v1.5.0)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+The Java user guide names Apache Spark, Apache Flink and Trino as engines that a connector might target.<Ref name="java-guide" />
+
+## Using the Rust crates
+
+The Rust README gives the dependency lines for a project that uses the default engine. The `delta_kernel` crate alone leaves the engine to the connector.<Ref name="krs-readme" />
+
+```toml
+[dependencies]
+delta_kernel = "0.31.0"
+delta_kernel_default_engine = { version = "0.31.0", features = ["rustls"] }
+```
+
+Versions in the 0.x line are unstable. The README says Kernel may break APIs in minor releases, such as 0.1 to 0.2, but not in patch releases.<Ref name="krs-readme" />
+
+## See also
+
+- [Delta Lake](/wiki/Delta_Lake)
+- [delta-rs](/wiki/Delta-rs)
+- [Delta Sharing](/wiki/Delta_Sharing)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Apache Spark](/wiki/Apache_Spark)
+
+## References
+
+<References />

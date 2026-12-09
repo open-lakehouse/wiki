@@ -1,0 +1,112 @@
+---
+title: Delta Lake MERGE
+description: In Delta Lake, MERGE is the MERGE INTO statement that updates, inserts and deletes target table rows based on how they match the rows of a source, and commits the result as one table version.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the v4.4.1 tag of delta-io/delta (spark/src/main/scala/org/apache/spark/sql/delta/commands/MergeIntoCommand.scala, commands/merge/ClassicMergeExecutor.scala, commands/merge/MergeIntoMaterializeSource.scala, DeltaSQLConf.scala, delta-error-classes.json); the Delta Lake documentation pages Table deletes, updates, and merges, Concurrency control, Table batch reads and writes and Table streaming reads and writes; Apache Iceberg documentation (Spark writes) and Apache Hudi 1.2.1 quick start and table types documentation
+infobox:
+  type: concept
+  also_known_as: MERGE INTO; upsert
+  field: Table formats and SQL
+  key_parts: WHEN MATCHED, WHEN NOT MATCHED and WHEN NOT MATCHED BY SOURCE clauses; join condition; copy-on-write or deletion vector writes
+  implementations: "[Delta Lake](/wiki/Delta_Lake)"
+  related: "[Delta Lake vacuum](/wiki/Delta_Lake_vacuum), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read), [Deletion vector](/wiki/Deletion_vector), [Apache Iceberg](/wiki/Apache_Iceberg), [Apache Hudi](/wiki/Apache_Hudi)"
+navbox: true
+---
+
+In [Delta Lake](/wiki/Delta_Lake), **MERGE** is the `MERGE INTO` statement that inserts, updates and deletes rows of a target table according to how they match the rows of a source table, view or DataFrame, and commits the result as one table version.<Ref name="merge" url="https://docs.delta.io/latest/delta-update.html" title="Table deletes, updates, and merges" publisher="Delta Lake project" accessDate="2026-12-08" /><Ref name="mergecmd" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/commands/MergeIntoCommand.scala" title="MergeIntoCommand.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> The Delta documentation calls the common use of this statement an upsert, that is, updating the rows that match and inserting the rest.<Ref name="merge" />
+
+## Syntax
+
+The statement joins the target and the source on a match condition, then names one action for each kind of row. The example below updates matched rows, inserts source rows that have no match, and deletes target rows that are older than 30 days and have no source row.
+
+```sql
+MERGE INTO people AS target
+USING people_updates AS source
+ON target.id = source.id
+WHEN MATCHED THEN UPDATE SET target.salary = source.salary
+WHEN NOT MATCHED THEN INSERT *
+WHEN NOT MATCHED BY SOURCE AND target.last_seen < current_date() - INTERVAL '30' DAY THEN DELETE;
+```
+
+The SQL form of `WHEN NOT MATCHED BY SOURCE` is supported from Delta 2.4. The Scala, Java and Python builders support it from Delta 2.3.<Ref name="merge" />
+
+## Clauses
+
+There are three kinds of clause. Each one can have an optional condition, and clauses are evaluated in the order they are written. All clauses except the last of a kind must have a condition.<Ref name="merge" />
+
+- **`WHEN MATCHED`** applies to a source row that matches a target row under the join condition. It can contain at most one `UPDATE` and one `DELETE` action. The update changes only the columns named in it. If no clause condition is true for a matched pair, the target row is left unchanged.
+- **`WHEN NOT MATCHED`** applies to a source row with no matching target row. It can only insert. Columns that are not named receive `NULL`.
+- **`WHEN NOT MATCHED BY SOURCE`** applies to a target row with no matching source row. It can update or delete the target row. Source columns cannot be referenced here, so the values are literals or expressions over target columns.
+
+`UPDATE SET *` and `INSERT *` copy every target column from the source column of the same name. The source must have every target column, and extra source columns are ignored, unless schema evolution is enabled.<Ref name="merge" />
+
+<Warning>
+A `WHEN NOT MATCHED BY SOURCE THEN DELETE` clause with no condition deletes every target row that has no source row. The documentation recommends adding a condition to avoid fully rewriting the target table.<Ref name="merge" />
+</Warning>
+
+## Multiple source rows that match one target row
+
+If two or more source rows match the same target row and the merge would change that row, the statement fails with the error class `DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE`, SQLSTATE 21506.<Ref name="errors" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/resources/error/delta-error-classes.json" title="delta-error-classes.json (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> The SQL semantics of MERGE do not say which source row should win. The fix is to remove the duplicates from the source before the merge, for example by keeping the latest change for each key. The documentation gives a change data capture example.<Ref name="merge" />
+
+The documentation describes the failure as happening when the merge attempts to update the same target rows. The executor makes this check in its first phase, the join that finds the touched target files.<Ref name="mergeexec" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/commands/merge/ClassicMergeExecutor.scala" title="ClassicMergeExecutor.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## Schema validation and evolution
+
+The target columns named in insert and update actions must exist in the target table, and the values are cast to the target column types.<Ref name="merge" /> With automatic schema evolution, which is enabled by setting `spark.databricks.delta.schema.autoMerge.enabled` to true (the default is false), two cases change:<Ref name="sqlconf" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/sources/DeltaSQLConf.scala" title="DeltaSQLConf.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+- A column in the source that is missing from the target is added to the target schema, and its values are inserted or updated.
+- A column in the target that is missing from the source stays in the schema. An update leaves its values unchanged, and an insert sets them to `NULL`.
+
+## How MERGE executes
+
+A merge runs inside one Delta transaction.<Ref name="mergecmd" /> The executor works in two phases.<Ref name="mergeexec" />
+
+1. **Find the touched files.** An inner join between the source and the target, using the match condition, finds the target data files that contain matching rows. The same join checks that no two source rows match one target row.
+2. **Write the changes.** Without deletion vectors, the executor reads the touched files again and writes new files that contain the updated and inserted rows. The old files are no longer referenced by the new version, so this is a copy-on-write operation. When the merge has no update clause, the executor writes the non-matching source rows as new files and skips this phase.
+
+When deletion vectors are enabled on the table, phase 2 is split. The executor first writes only the modified and new rows to new files. It then writes a [deletion vector](/wiki/Deletion_vector) that marks each modified row in the touched target files, so the unmodified rows of those files stay in place.<Ref name="mergeexec" /> For the general difference between the two write strategies, see [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read).
+
+Because the source is read twice, once for the join and once for the writes, Delta Lake 2.2 and later materialize the source data during the merge, so that a non-deterministic source expression, such as `current_timestamp()`, gives the same rows in both passes.<Ref name="merge" />
+
+## Performance
+
+The documentation lists several ways to reduce merge time.<Ref name="merge" />
+
+- **Constrain the match condition.** On a table partitioned by date and country, a condition such as `events.date = current_date() AND events.country = 'USA'` lets the merge look only in matching partitions. This also reduces the chance of a conflict with other writers.
+- **Compact small files.** Many small files make the read for matches slow, and compacting them into larger files improves read throughput.
+- **Set the shuffle partitions.** The number of shuffle tasks, and so the number of output files, follows `spark.sql.shuffle.partitions`.
+
+## Concurrency
+
+MERGE uses optimistic concurrency control like other Delta writes. At commit time, the write checks whether its changes conflict with changes committed since the snapshot it read, and it fails if they do.<Ref name="concurrency" url="https://docs.delta.io/latest/concurrency-control.html" title="Concurrency control" publisher="Delta Lake project" accessDate="2026-12-08" /> The documented exceptions are:
+
+- `ConcurrentAppendException`, which is often raised when a concurrent operation adds files in a partition that the merge reads. A broad match condition causes this.
+- `ConcurrentDeleteReadException`, when a concurrent `DELETE`, `UPDATE` or `MERGE` rewrote a file that the merge read.
+- `ConcurrentDeleteDeleteException`, when a concurrent operation deleted a file that the merge also deletes, such as two compactions of the same files.
+- `MetadataChangedException`, when a concurrent transaction changed the table metadata, for example with `ALTER TABLE` or a schema change.
+
+The documentation gives an example of two jobs that can run concurrently on different dates and countries once each match condition names its partition columns explicitly.<Ref name="concurrency" />
+
+## Compared with other formats
+
+Apache Iceberg and Apache Hudi also provide `MERGE INTO` in Spark SQL, but the write strategy and some clauses differ.
+
+| | Delta Lake | Apache Iceberg | Apache Hudi |
+|---|---|---|---|
+| Clauses | `WHEN MATCHED`, `WHEN NOT MATCHED`, `WHEN NOT MATCHED BY SOURCE` | `WHEN MATCHED` and `WHEN NOT MATCHED`; `WHEN NOT MATCHED BY SOURCE` from Spark 3.5<Ref name="icewrites" url="https://iceberg.apache.org/docs/latest/spark-writes/" title="Spark Writes" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `WHEN MATCHED` and `WHEN NOT MATCHED` in the quick start example<Ref name="hudiqs" url="https://hudi.apache.org/docs/quick-start-guide" title="Quick Start (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Write strategy | Copy-on-write by default; deletion vectors when enabled | Rewrites the data files that contain rows to update, in an overwrite commit<Ref name="icewrites" /> | Depends on the table type: copy-on-write or merge-on-read with log files<Ref name="huditypes" url="https://hudi.apache.org/docs/table_types" title="Table and Query Types (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+
+## See also
+
+- [Delta Lake](/wiki/Delta_Lake)
+- [Delta Lake vacuum](/wiki/Delta_Lake_vacuum)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />

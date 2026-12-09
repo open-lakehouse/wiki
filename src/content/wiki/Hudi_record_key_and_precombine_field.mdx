@@ -1,0 +1,111 @@
+---
+title: Hudi record key and precombine field
+description: In Apache Hudi, a record key is the field or fields that identify a record within a partition, and the precombine field (called the ordering field in Hudi 1.x) is the field whose largest value decides which of several records with the same key is kept.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Hudi key generation, configuration and record merger documentation (version 1.2.1), the apache/hudi tags release-1.0.0, release-1.1.0 and release-1.2.1 (HoodieTableConfig.java, HoodieWriteConfig.java, DataSourceOptions.scala, ConfigUtils.java, RecordMergeMode.java, KeyGeneratorType.java, AutoRecordKeyGenerationUtils.scala, HoodieOptionConfig.scala, FlinkOptions.java), the Apache Iceberg table spec at apache-iceberg-1.12.0, the Delta Lake MERGE documentation and the Delta Lake protocol at v4.4.1
+infobox:
+  type: concept
+  also_known_as: Primary key (Hudi SQL primaryKey); precombine field; ordering field; merge mode
+  field: Table formats
+  key_parts: Record key fields, partition path, key generator, ordering fields, merge mode (COMMIT_TIME_ORDERING, EVENT_TIME_ORDERING, CUSTOM)
+  implementations: "[Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Hudi timeline](/wiki/Hudi_timeline), [Hudi table types](/wiki/Hudi_table_types), [Hudi indexing](/wiki/Hudi_indexing), [Apache Iceberg](/wiki/Apache_Iceberg)"
+navbox: true
+---
+
+In [Apache Hudi](/wiki/Apache_Hudi), a **record key** is the field, or combination of fields, that identifies a record within a partition, and the **precombine field** is the field whose largest value decides which of several records with the same key is kept. Hudi 1.x calls the precombine field the **ordering field** and stores it in the table configuration as `hoodie.table.ordering.fields`. The record key lets Hudi find and replace an existing row, so it is the basis of upserts and deletes.
+
+## Record keys
+
+Every record is identified by its record key and an optional partition path. Hudi materializes the key in a `_hoodie_record_key` metadata field, so uniqueness is kept even if the key generator changes during the life of the table. With a global index, the record key alone identifies a record across partitions.<Ref name="keygen" url="https://hudi.apache.org/docs/key_generation" title="Key Generation" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The writer option is `hoodie.datasource.write.recordkey.field`, and the stored table property is `hoodie.table.recordkey.fields`. Several fields are given as a comma-separated list, which makes a composite key, and a nested field is named with dot notation.<Ref name="configs" url="https://hudi.apache.org/docs/configurations" title="All Configurations" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="tableconfig" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/table/HoodieTableConfig.java" title="HoodieTableConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Key generators
+
+A key generator turns the fields of an incoming record into a key and a partition path. Hudi ships several, and the type is set with `hoodie.datasource.write.keygenerator.type`, which defaults to `SIMPLE`. An explicit class in `hoodie.datasource.write.keygenerator.class` takes precedence over the type.<Ref name="keygen" /> The built-in key generator types in release 1.2.1 include `SIMPLE`, `COMPLEX`, `NON_PARTITION`, `TIMESTAMP` and `CUSTOM`, along with Avro variants and the auto-generated key type.<Ref name="keygenenum" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/keygen/constant/KeyGeneratorType.java" title="KeyGeneratorType.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Auto-generated record keys
+
+If no record key is configured, Hudi generates one. The key generation documentation says this is the default for `INSERT` and `BULK_INSERT` operations, and that generated keys compress better than UUIDs.<Ref name="keygen" /> The generator builds each key from the instant time, a partition ID and a row counter.<Ref name="autogen" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-spark-client/src/main/java/org/apache/hudi/keygen/AutoRecordGenWrapperKeyGenerator.java" title="AutoRecordGenWrapperKeyGenerator.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Auto-generated keys cannot be combined with some other features. Enabling `hoodie.combine.before.insert` or `hoodie.datasource.write.insert.drop.duplicates` fails, metadata fields cannot be disabled, and any ordering field is ignored with a warning.<Ref name="autorecordutils" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-spark-datasource/hudi-spark-common/src/main/scala/org/apache/hudi/AutoRecordKeyGenerationUtils.scala" title="AutoRecordKeyGenerationUtils.scala (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Precombine field and ordering fields
+
+The precombine field decides which record wins when two records share a key. The Hudi documentation states the rule as the largest value of the field under `Object.compareTo(..)`, and when several fields are given, later fields break ties in the earlier ones.<Ref name="configs" /> Each name has a different scope:
+
+| Name | Where it applies | Notes |
+|---|---|---|
+| `hoodie.datasource.write.precombine.field` | Spark datasource writes | Used for combining records in one batch and for event time merging. No default. |
+| `hoodie.table.ordering.fields` | Table configuration, Hudi 1.1.0 and later | Read at write time before the writer option. |
+| `hoodie.table.precombine.field` | Table configuration | Alternative key of `hoodie.table.ordering.fields`, marked deprecated in favour of it. |
+| `ordering.fields` | Flink SQL option | Falls back to `precombine.field` and `write.precombine.field`. |
+| `orderingFields` (alias `preCombineField`) | Spark SQL table properties | Maps to the writer and table keys above. |
+
+The table key `hoodie.table.ordering.fields` appeared in the Hudi 1.1.0 source, where `hoodie.table.precombine.field` is marked as deprecated. It is not present in the release-1.0.0 source.<Ref name="tableconfig110" url="https://github.com/apache/hudi/blob/release-1.1.0/hudi-common/src/main/java/org/apache/hudi/common/table/HoodieTableConfig.java" title="HoodieTableConfig.java (release-1.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Flink option description says `precombine.field` is deprecated and that `ordering.fields` should be used.<Ref name="flinkopts" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-flink-datasource/hudi-flink/src/main/java/org/apache/hudi/configuration/FlinkOptions.java" title="FlinkOptions.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Spark write key is not marked deprecated in its configuration definition. At write time, the table key takes precedence over the writer key.<Ref name="configutils" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/util/ConfigUtils.java" title="ConfigUtils.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Deduplication within a batch
+
+Before a batch is written, Hudi can keep only one record per key, using the precombine or ordering field to choose. `hoodie.combine.before.upsert` defaults to `true`, and `hoodie.combine.before.insert` defaults to `false`.<Ref name="writeconfig" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/config/HoodieWriteConfig.java" title="HoodieWriteConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The configuration description warns that turning off combining before an upsert can lead to duplicate keys and violate the uniqueness guarantees.
+
+## Merge modes
+
+A **merge mode** defines how records with the same key are merged across base files, log files and incoming writes. Release 1.2.1 defines three modes.<Ref name="mergemode" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/config/RecordMergeMode.java" title="RecordMergeMode.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+- `COMMIT_TIME_ORDERING`: the record from the later transaction overwrites the earlier one.
+- `EVENT_TIME_ORDERING`: the record with the larger ordering value overwrites the other, whatever the transaction time.
+- `CUSTOM`: a user-supplied merger implementing `HoodieRecordMerger`.
+
+The merge mode is set with `hoodie.write.record.merge.mode` and stored as `hoodie.record.merge.mode`. If it is not set, Hudi uses `COMMIT_TIME_ORDERING` when no ordering field is configured and `EVENT_TIME_ORDERING` when one is.<Ref name="recordmerger" url="https://hudi.apache.org/docs/record_merger" title="Record Merger" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The documentation advises against changing the merge mode after the table is created, because compaction may then produce different results.<Ref name="recordmerger" />
+
+## Payload classes
+
+Merge modes were introduced in Hudi 1.0, and the older payload class options are deprecated after 1.0.0. These are the writer option `hoodie.datasource.write.payload.class` and the compaction option `hoodie.compaction.payload.class`.<Ref name="writeconfig" /><Ref name="tableconfig" /> Hudi's table configuration logic maps built-in payload classes to merge modes. `DefaultHoodieRecordPayload`, `EventTimeAvroPayload` and the Debezium payloads map to event time ordering, and `OverwriteWithLatestAvroPayload` maps to commit time ordering. A custom payload class that is not one of the built-in names is kept and the table uses `CUSTOM` mode.<Ref name="tableconfig" />
+
+## Example
+
+In Spark SQL, the record key and ordering field are table properties. The example creates an order table whose latest update wins.
+
+```sql
+CREATE TABLE orders (
+  order_id BIGINT,
+  status STRING,
+  updated_at TIMESTAMP,
+  ds STRING
+) USING hudi
+PARTITIONED BY (ds)
+TBLPROPERTIES (
+  primaryKey = 'order_id',
+  orderingFields = 'updated_at'
+);
+```
+
+Spark SQL maps `primaryKey` to the record key and `orderingFields` to the ordering field.<Ref name="sqlopts" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-spark-datasource/hudi-spark-common/src/main/scala/org/apache/spark/sql/hudi/HoodieOptionConfig.scala" title="HoodieOptionConfig.scala (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Compared with Delta Lake and Apache Iceberg
+
+The three formats handle identity and duplicates differently.
+
+| Concern | Apache Hudi | Delta Lake | Apache Iceberg |
+|---|---|---|---|
+| Row identity | Record key, stored in the table configuration and materialized per record | No record key in the protocol; each MERGE condition defines the match | Identifier fields (`identifier-field-ids`) |
+| Duplicate handling | Ordering field, or commit order | MERGE can fail when several source rows match one target row | Identifier fields are not guaranteed unique and the engine must enforce uniqueness |
+| Ordering value | Ordering field and merge modes | MERGE has no ordering field; the documentation suggests removing duplicate source rows first | Not defined in the table spec |
+
+The Iceberg table spec says that two rows are the same entity if their identifier fields are equal, but that uniqueness is not guaranteed or required and is the responsibility of engines or data providers. The spec does not define an ordering field for choosing among duplicate rows.<Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Delta Lake's MERGE documentation warns that a merge can fail when several source rows match the same target row, and suggests removing the duplicates from the source first.<Ref name="deltamerge" url="https://docs.delta.io/delta-update/" title="Upsert into a table using merge" publisher="Delta Lake" accessDate="2026-12-08" /> The Delta Lake protocol defines primary keys only for logical files, identified by path and deletion vector, and not for table rows.<Ref name="deltaproto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+## See also
+
+- [Hudi timeline](/wiki/Hudi_timeline)
+- [Hudi table types](/wiki/Hudi_table_types)
+- [Hudi indexing](/wiki/Hudi_indexing)
+- [Delta Lake MERGE](/wiki/Delta_Lake_MERGE)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />

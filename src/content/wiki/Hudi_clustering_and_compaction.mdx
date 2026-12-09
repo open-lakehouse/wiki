@@ -1,0 +1,88 @@
+---
+title: Hudi clustering and compaction
+description: In Apache Hudi, compaction merges row-based log files into base files in merge-on-read tables, and clustering rewrites file groups into new files with a different size or sort order.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Hudi 1.2.1 compaction, clustering, timeline and table types documentation pages; the release-1.2.1 tag of apache/hudi (HoodieCompactionConfig.java, HoodieClusteringConfig.java, HoodieCleanConfig.java, RunClusteringProcedure.scala, FlinkOptions.java); the Delta Lake optimizations and liquid clustering documentation; and the Apache Iceberg 1.12.0 Spark procedures documentation
+infobox:
+  type: concept
+  also_known_as: Table services for file layout
+  field: Table formats, table maintenance
+  key_parts: Compaction of log files into base files (merge-on-read); clustering into new file groups with a size or sort layout; scheduling and execution as separate steps; inline, async and offline modes
+  implementations: "[Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read), [Small files problem](/wiki/Small_files_problem), [Hudi timeline](/wiki/Hudi_timeline), [Hudi table types](/wiki/Hudi_table_types)"
+navbox: true
+---
+
+In [Apache Hudi](/wiki/Apache_Hudi), **compaction** is the table service that merges the log files of a merge-on-read table into new base files, and clustering is the table service that rewrites file groups into new files with a different size or sort order.<Ref name="compaction" url="https://hudi.apache.org/docs/compaction" title="Compaction (version 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="clustering" url="https://hudi.apache.org/docs/clustering" title="Clustering (version 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Both can run in the background, and both are recorded on the [Hudi timeline](/wiki/Hudi_timeline).
+
+## Table services
+
+A table service is a maintenance action that Hudi runs on a table alongside ingestion. The timeline records compaction, log compaction, clustering and cleaning as separate action types. A clustering action is requested and inflight as `CLUSTERING` and completes as `REPLACE_COMMIT`. A compaction completes as a `COMMIT` action.<Ref name="timeline" url="https://hudi.apache.org/docs/timeline" title="Timeline (version 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Cleaning deletes file slices that are no longer needed.
+
+## Compaction
+
+Compaction applies only to merge-on-read tables. Updates are appended to log files next to a base file, and readers merge the two at query time. Compaction folds the logs into a new base file so that log files do not grow without bound and read latency stays bounded.<Ref name="compaction" />
+
+Compaction has two steps. Scheduling chooses the file slices to compact and writes a plan to the timeline. Execution reads the plan and compacts those file slices. The two steps can run in one process or in separate jobs.<Ref name="compaction" />
+
+The trigger decides when scheduling runs. `hoodie.compact.inline.trigger.strategy` defaults to `NUM_COMMITS`, which schedules compaction after the configured number of delta commits, `hoodie.compact.inline.max.delta.commits`, which defaults to 5.<Ref name="src-compaction-config" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/config/HoodieCompactionConfig.java" title="HoodieCompactionConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The strategy decides which file groups are picked. Its default, `LogFileSizeBasedCompactionStrategy`, picks the file group with the most unmerged log data.<Ref name="compaction" />
+
+**Log compaction** is a smaller operation for merge-on-read tables. It stitches several small log blocks in one file group into a larger block and does not rewrite the base file. It is enabled for the data table with `hoodie.log.compaction.inline`, which defaults to `false`. Log compaction has no asynchronous service for the data table.<Ref name="compaction" />
+
+## Clustering
+
+Clustering groups eligible file slices, rewrites each group into new file groups, and replaces the old ones in a single replace commit. Its main uses are batching small files and sorting data by query predicates.<Ref name="clustering" /> Clustering can be scheduled only for tables or partitions that do not receive concurrent updates. By default, a clustering job rejects updates to the file groups it is clustering.<Ref name="clustering" />
+
+Clustering has a plan strategy and an execution strategy. The defaults are `SparkSizeBasedClusteringPlanStrategy` for planning and `SparkSortAndSizeExecutionStrategy` for execution, both on the Spark writer.<Ref name="src-clustering-config" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/config/HoodieClusteringConfig.java" title="HoodieClusteringConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The size-based plan puts files smaller than `hoodie.clustering.plan.strategy.small.file.limit` (default 314572800 bytes, 300 MiB) into groups. Each group is capped by `hoodie.clustering.plan.strategy.max.bytes.per.group`, and output files are sized by `hoodie.clustering.plan.strategy.target.file.max.bytes`, which defaults to 1 GiB.<Ref name="src-clustering-config" />
+
+### Layout and sort strategies
+
+`hoodie.clustering.plan.strategy.sort.columns` names the columns that clustering sorts by. The layout is set with `hoodie.layout.optimize.strategy`, which takes `LINEAR` (the default, lexicographic), `ZORDER` or `HILBERT`.<Ref name="src-clustering-config" /> The Spark `run_clustering` procedure takes these as its `order` and `order_strategy` arguments, where `z-order` is accepted as a spelling of `ZORDER`.<Ref name="src-procedure" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-spark-datasource/hudi-spark/src/main/scala/org/apache/spark/sql/hudi/command/procedures/RunClusteringProcedure.scala" title="RunClusteringProcedure.scala (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Inline, async and offline modes
+
+Each table service can run in three ways. Inline runs as part of the writer after each commit, which is simpler to operate but adds latency to the write. Async runs in a thread of the same process, as in streaming writers, or as a separate job. Offline runs as a separate job for scheduling and execution.<Ref name="compaction" /><Ref name="clustering" />
+
+| Mode | Compaction | Clustering |
+|---|---|---|
+| Inline | `hoodie.compact.inline=true` | `hoodie.clustering.inline=true` |
+| Scheduled inline, executed later | `hoodie.compact.schedule.inline=true` | `hoodie.clustering.schedule.inline=true` |
+| Async in the same process | Default for streaming writers | `hoodie.clustering.async.enabled=true` |
+| Separate job | `org.apache.hudi.utilities.HoodieCompactor` | `org.apache.hudi.utilities.HoodieClusteringJob` |
+
+Flink uses `HoodieFlinkCompactor` and `HoodieFlinkClusteringJob` for separate jobs. For Flink writers, `compaction.async.enabled` defaults to `true` and `compaction.delta_commits` to 5, while `clustering.async.enabled` defaults to `false`.<Ref name="src-flink" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-flink-datasource/hudi-flink/src/main/java/org/apache/hudi/configuration/FlinkOptions.java" title="FlinkOptions.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A separate job that runs alongside a writer needs multi-writer concurrency control, with optimistic concurrency and a lock provider.<Ref name="clustering" />
+
+Cleaning is also a table service. `hoodie.clean.automatic` defaults to `true`, and `hoodie.clean.policy` defaults to `KEEP_LATEST_COMMITS`.<Ref name="src-clean-config" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/config/HoodieCleanConfig.java" title="HoodieCleanConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Example configuration
+
+The keys below are the Spark writer settings for an asynchronous clustering that sorts by two columns. The compaction key shows the default.
+
+```properties
+hoodie.compact.inline=false
+hoodie.compact.inline.max.delta.commits=5
+hoodie.clustering.async.enabled=true
+hoodie.clustering.async.max.commits=4
+hoodie.clustering.plan.strategy.sort.columns=event_date,user_id
+```
+
+## Compared with Delta Lake and Apache Iceberg
+
+[Delta Lake](/wiki/Delta_Lake) `OPTIMIZE` bin-packs small files, and with `ZORDER BY` it colocates data by the given columns.<Ref name="delta-opt" url="https://docs.delta.io/optimizations-oss/" title="Optimizations" publisher="Delta Lake" accessDate="2026-12-08" /> Liquid clustering, from Delta Lake 3.1.0, is set with `CLUSTER BY` and cannot be combined with partitioning or `ZORDER`. Its default does not recluster data that was written earlier; `OPTIMIZE FULL` does that.<Ref name="delta-lc" url="https://docs.delta.io/delta-clustering/" title="Use liquid clustering for Delta tables" publisher="Delta Lake" accessDate="2026-12-08" />
+
+[Apache Iceberg](/wiki/Apache_Iceberg) uses the `rewrite_data_files` procedure for file compaction. Its `strategy` is `binpack` by default or `sort`, and a sort order can be `zorder(...)` or `hilbert(...)`.<Ref name="ice-proc" url="https://iceberg.apache.org/docs/latest/spark-procedures/" title="Spark Procedures" publisher="Apache Iceberg" accessDate="2026-12-08" /> The Delta and Iceberg pages cited here do not describe a step equivalent to Hudi's log compaction.<Ref name="clustering" />
+
+## See also
+
+- [Hudi timeline](/wiki/Hudi_timeline)
+- [Hudi table types](/wiki/Hudi_table_types)
+- [Hudi indexing](/wiki/Hudi_indexing)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Small files problem](/wiki/Small_files_problem)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />
