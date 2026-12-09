@@ -1,0 +1,70 @@
+---
+title: ClickBench
+description: ClickBench is an open benchmark for analytical databases, maintained by ClickHouse, that runs 43 queries against a single flat table of about 100 million web analytics events and publishes the scripts and results for every system tested.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the README.md and LICENSE of the ClickHouse/ClickBench repository at commit 89f46f6 (2026-12-08), the repository's directory listing at that commit, and the GitHub repository metadata
+infobox:
+  type: concept
+  field: Database benchmarking, analytics
+  introduced: ClickHouse (GitHub repository created July 2022)
+  key_parts: One table `hits` (99,997,497 rows), 43 queries, cold and hot runs, load time and data size
+  related: "[TPC-H](/wiki/TPC-H), [TPC-DS](/wiki/TPC-DS), [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>)"
+navbox: true
+---
+
+**ClickBench** is an open benchmark for analytical databases, maintained by ClickHouse, that runs 43 queries against a single flat table of about 100 million web analytics events and publishes the scripts and results for every system tested.<Ref name="readme" url="https://github.com/ClickHouse/ClickBench/blob/89f46f61f8868d5e4ba0adb902c70c975e73c3c9/README.md" title="ClickBench: a Benchmark For Analytical Databases (README, commit 89f46f6)" publisher="ClickHouse" accessDate="2026-12-08" /> It represents clickstream, web analytics, log and event workloads, the kind of queries behind ad hoc analysis and real-time dashboards. Unlike [TPC-H](/wiki/TPC-H) and [TPC-DS](/wiki/TPC-DS), it has no audit process: anyone can submit a result by pull request, and the README lists its own limitations.
+
+## What ClickBench measures
+
+The dataset is one table, `hits`, with exactly 99,997,497 rows. It comes from recorded traffic of a large web analytics platform, anonymized while keeping the data distributions, and is published as CSV, TSV, JSON lines and [Parquet](/wiki/Apache_Parquet). The Parquet files are deliberately "dirty": they have no proper logical types and no bloom filter indexes.<Ref name="readme" /> The 43 queries are not taken from production; they were written to reflect realistic workloads and cover full scans, filtered scans, index lookups and the main relational operations.<Ref name="readme" />
+
+Each submission reports:
+
+- **Load time** and **data size** (including indexes and logs).
+- **Cold run**: the first run of each query. A true cold run clears the operating system page cache and restarts the database before it; a submission that only clears the page cache must be tagged `no-cold`.
+- **Hot run**: the faster of the second and third runs.<Ref name="readme" />
+
+Query result caches must be disabled, and so must output formats that skip sending results to the client.<Ref name="readme" />
+
+## How the summary score works
+
+For each query, the dashboard takes the fastest system as the baseline and computes each system's ratio as `(10 ms + time) / (10 ms + baseline time)`. The 10 ms shift keeps near-zero times from producing extreme ratios. A failed query is replaced by a penalty of twice the system's longest successful query time, with a 300-second floor. The summary is the geometric mean of the ratios, so every query weighs the same whatever its absolute time. A "Combined" score weights load time 10%, data size 10%, cold runs 20% and hot runs 60%.<Ref name="readme" /> Readers can remove queries or systems in the dashboard and recompute the score.
+
+## Rules
+
+- Default settings are preferred. Tuning is allowed but must be submitted as a separate, labelled entry (for example a `-tuned` variant).<Ref name="readme" />
+- The table has one index, the primary key. Manual secondary indexes are not recommended, and pre-aggregated tables, projections or materialized views put a result "out of competition".<Ref name="readme" />
+- Entries are classed as Production, Challenger, Enthusiast, Retired or Joke; the Joke class is for systems found cheating.<Ref name="readme" />
+- Entries in `*-iceberg` directories write the dataset to an [Apache Iceberg](/wiki/Apache_Iceberg) table through an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) on S3-compatible storage with default settings, then query it; explicit compaction is not allowed unless the system does it automatically.<Ref name="readme" />
+
+The repository includes lakehouse engines in several setups, for example Spark (plain and with [Apache Gluten](/wiki/Apache_Gluten), [Apache DataFusion Comet](/wiki/Apache_DataFusion_Comet) and Iceberg), [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB) and DataFusion over Parquet and Iceberg.<Ref name="tree" url="https://github.com/ClickHouse/ClickBench/tree/89f46f61f8868d5e4ba0adb902c70c975e73c3c9" title="ClickHouse/ClickBench repository tree (commit 89f46f6)" publisher="ClickHouse" accessDate="2026-12-08" />
+
+## Caveats
+
+The README lists these limitations itself:<Ref name="readme" />
+
+- **One flat table.** There are no joins of the star or snowflake kind that data warehouses are designed for, which can disadvantage classical warehouses.
+- **Small data.** About 100 million rows is small by current standards; the size was chosen so that runs finish in reasonable time.
+- **Mostly single node.** Distributed and serverless systems can take part, but most results are from single machines.
+- **No concurrency.** Queries run one after another, a few times each, so the benchmark does not measure capacity under concurrent load and results vary between runs. (The shared driver also runs a supplementary concurrent-queries test after the main runs.)
+- **Systems differ.** Storage size means little for an in-memory database, and load time means little for a stateless engine that queries files in place.
+
+Two further points follow from the design. Because ClickBench is run by one vendor and anyone can submit, the README asks readers to take results "with a grain of salt" and allows, but does not encourage, scoreboards that call one system better than another.<Ref name="readme" /> And because the queries are public and fixed, a system can be tuned for them; the Challenger and Production categories require that changing the queries or data does not widen a system's gap to the baseline by more than ten times compared with ClickHouse.<Ref name="readme" />
+
+## License
+
+The ClickBench repository is licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International license.<Ref name="license" url="https://github.com/ClickHouse/ClickBench/blob/89f46f61f8868d5e4ba0adb902c70c975e73c3c9/LICENSE" title="LICENSE (ClickBench, commit 89f46f6)" publisher="ClickHouse" accessDate="2026-12-08" />
+
+## See also
+
+- [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>)
+- [TPC-H](/wiki/TPC-H)
+- [TPC-DS](/wiki/TPC-DS)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Query performance tuning](/wiki/Query_performance_tuning)
+
+## References
+
+<References />

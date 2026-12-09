@@ -1,0 +1,84 @@
+---
+title: Query performance tuning
+description: Query performance tuning is the practice of making analytical queries run faster or cheaper by changing how data is laid out, how statistics are kept, how queries are written and how the engine is configured.
+categories: [Concepts]
+verified:
+  date: "2026-12-08"
+  against: the Spark 4.3.0 performance tuning and EXPLAIN documentation, the Trino 484 EXPLAIN ANALYZE and table statistics documentation, and the sources of the linked articles
+infobox:
+  type: concept
+  also_known_as: Query tuning, performance tuning
+  field: Query engines, data layout
+  key_parts: Plan inspection, data layout, statistics, joins, memory and parallelism
+  related: "[Cost of a query](/wiki/Cost_of_a_query), [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>)"
+navbox: true
+---
+
+**Query performance tuning** is the practice of making analytical queries run faster or cheaper by changing how data is laid out, how statistics are kept, how queries are written and how the engine is configured. In a lakehouse, the table's layout decides how much data a query has to read, so it is tuned alongside the engine. This page is a checklist that links to the articles covering each step; the steps apply across engines such as [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino) and [DuckDB](/wiki/DuckDB), with engine-specific details in the linked pages.
+
+## 1. Look at the plan first
+
+Tuning starts from what the engine actually did. Spark's `EXPLAIN` shows the physical plan, with `EXTENDED`, `COST` and `FORMATTED` variants, and the [Spark UI](/wiki/Spark_UI) shows each stage's tasks, shuffle and spill.<Ref name="spark-explain" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-qry-explain.html" title="EXPLAIN (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Trino's `EXPLAIN ANALYZE` runs the statement and shows the distributed plan with the cost of each operation.<Ref name="trino-ea" url="https://trino.io/docs/current/sql/explain-analyze.html" title="EXPLAIN ANALYZE (Trino 484)" publisher="Trino" accessDate="2026-12-08" />
+
+- [Logical plan and physical plan](/wiki/Logical_plan_and_physical_plan)
+- [Spark UI](/wiki/Spark_UI), [Spark History Server](/wiki/Spark_History_Server), [Spark event log](/wiki/Spark_event_log)
+
+## 2. Read less data
+
+- **Filter early, on columns the layout supports**: [predicate pushdown](/wiki/Predicate_pushdown), [partition pruning](/wiki/Partition_pruning), [dynamic partition pruning](/wiki/Dynamic_partition_pruning), [runtime filters](/wiki/Runtime_filter).
+- **Select only the needed columns**: [column pruning](/wiki/Column_pruning).
+- **Push work into the scan**: [aggregate pushdown](/wiki/Aggregate_pushdown), [bloom filters](</wiki/Bloom_filter_(data_files)>).
+
+## 3. Fix the table layout
+
+- **Partition by what queries filter on, without over-partitioning**: [partitioning strategy](/wiki/Partitioning_strategy).
+- **Cluster or sort by other common filter columns**: [clustering](/wiki/Clustering), [bucketing](/wiki/Bucketing).
+- **Keep files near the target size and compact regularly**: [file sizing](/wiki/File_sizing), [small files problem](/wiki/Small_files_problem).
+- **Watch merge-on-read debt**: delete files and [deletion vectors](/wiki/Deletion_vector) slow reads until they are compacted; see [copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read).
+
+## 4. Keep statistics current
+
+File-level statistics drive data skipping, and table-level statistics drive join ordering in cost-based optimizers. Trino updates statistics on its own writes but needs `ANALYZE` after other systems change the data.<Ref name="trino-stats" url="https://trino.io/docs/current/optimizer/statistics.html" title="Table statistics (Trino 484)" publisher="Trino" accessDate="2026-12-08" />
+
+- [Statistics collection](/wiki/Statistics_collection)
+- [Cost-based optimizer (Spark)](</wiki/Cost-based_optimizer_(Spark)>)
+
+## 5. Get the joins right
+
+Spark broadcasts a join side smaller than `spark.sql.autoBroadcastJoinThreshold` (default 10 MB), and adaptive query execution, on by default since Spark 3.2.0, can switch join strategies at runtime.<Ref name="spark-tuning" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+- [Broadcast join](/wiki/Broadcast_join), [sort-merge join](/wiki/Sort-merge_join), [shuffle hash join](/wiki/Shuffle_hash_join), [join strategy hints](/wiki/Join_strategy_hints)
+- [Adaptive Query Execution](/wiki/Adaptive_Query_Execution)
+- [Data skew](/wiki/Data_skew), [salting](/wiki/Salting)
+
+## 6. Size parallelism and memory
+
+- **Shuffle partitions and task size**: [shuffle](/wiki/Shuffle), [partition](/wiki/Partition).
+- **Memory and spill**: [Spark memory management](/wiki/Spark_memory_management), [spill (memory)](</wiki/Spill_(memory)>), [executor memory overhead](/wiki/Executor_memory_overhead), [garbage collection in Spark](/wiki/Garbage_collection_in_Spark).
+- **Cluster size**: [executor](/wiki/Executor), [dynamic allocation](/wiki/Dynamic_allocation), [speculative execution](/wiki/Speculative_execution).
+
+## 7. Reuse work
+
+- [Caching and persistence](/wiki/Caching_and_persistence)
+- [Broadcast variable](/wiki/Broadcast_variable)
+
+## 8. Consider a faster execution layer
+
+- [Whole-stage code generation](/wiki/Whole-stage_code_generation)
+- [Native execution engine (Spark)](</wiki/Native_execution_engine_(Spark)>), [Apache Gluten](/wiki/Apache_Gluten), [Apache DataFusion Comet](/wiki/Apache_DataFusion_Comet), [Velox](/wiki/Velox)
+- [GPU acceleration in Spark](/wiki/GPU_acceleration_in_Spark)
+- [Remote shuffle service](/wiki/Remote_shuffle_service), [push-based shuffle](/wiki/Push-based_shuffle)
+
+## 9. Measure the change
+
+Compare before and after on the same data, hardware and settings, and with caches in the same state. Published benchmarks follow the same rules for the same reasons; see [benchmark (data systems)](</wiki/Benchmark_(data_systems)>). A faster query is not always a cheaper one; see [cost of a query](/wiki/Cost_of_a_query).
+
+## See also
+
+- [Cost of a query](/wiki/Cost_of_a_query)
+- [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>)
+- [Catalyst optimizer](/wiki/Catalyst_optimizer)
+
+## References
+
+<References />

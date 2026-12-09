@@ -1,0 +1,75 @@
+---
+title: Partitioning strategy
+description: A partitioning strategy is the choice of which columns, and which transforms of them, a lakehouse table is partitioned by, made so that common queries skip most files without splitting the table into too many small partitions.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Iceberg partitioning, Spark DDL, Spark writes and maintenance documentation (checked against docs/docs at the apache-iceberg-1.12.0 tag), the Delta Lake best practices and liquid clustering documentation, and the Trino 484 Iceberg connector documentation
+infobox:
+  type: concept
+  also_known_as: Choosing partition columns
+  field: Data layout
+  key_parts: Partition columns, partition transforms, partition size, partition evolution
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Hudi](/wiki/Apache_Hudi), Hive-style tables"
+  related: "[Partition](/wiki/Partition), [Partition pruning](/wiki/Partition_pruning), [Clustering](/wiki/Clustering), [File sizing](/wiki/File_sizing), [Small files problem](/wiki/Small_files_problem)"
+navbox: true
+---
+
+A **partitioning strategy** is the choice of which columns, and which transforms of them, a lakehouse table is partitioned by, made so that common queries skip most files without splitting the table into too many small partitions. Table partitioning groups rows with the same partition values into the same files, and engines use the partition values to skip files that cannot match a filter ([partition pruning](/wiki/Partition_pruning)).<Ref name="ice-part" url="https://iceberg.apache.org/docs/latest/partitioning/" title="Partitioning" publisher="Apache Iceberg" accessDate="2026-12-08" /> A poor choice either skips nothing or creates the [small files problem](/wiki/Small_files_problem). For the meanings of the word "partition" itself, see [Partition](/wiki/Partition).
+
+## How to choose partition columns
+
+**Partition by what queries filter on.** Partitioning helps only queries that filter on the partition column, or, with [Apache Iceberg](/wiki/Apache_Iceberg)'s hidden partitioning, on the source column that the partition is derived from. Time is the usual choice: the Iceberg documentation's example partitions a log table by the date of `event_time`, so that a query for a two-hour window reads one day's files.<Ref name="ice-part" /> The [Delta Lake](/wiki/Delta_Lake) documentation also names date as the most common partition column.<Ref name="delta-best" url="https://docs.delta.io/best-practices/" title="Best practices" publisher="Delta Lake" accessDate="2026-12-08" />
+
+**Avoid high-cardinality columns.** The Delta Lake best practices give two rules of thumb: do not partition by a column with very high cardinality (their example is a `userId` with a million distinct values), and partition by a column only if each partition is expected to hold at least 1 GB of data.<Ref name="delta-best" />
+
+**Use transforms to control granularity.** Iceberg partition transforms derive coarser values from a column: `year`, `month`, `day` and `hour` for timestamps, `bucket(N, col)` to hash a high-cardinality column into N buckets, and `truncate(W, col)` to group by prefix.<Ref name="ice-ddl" url="https://iceberg.apache.org/docs/latest/spark-ddl/" title="Spark DDL" publisher="Apache Iceberg" accessDate="2026-12-08" /> Moving from `hours(ts)` to `days(ts)` divides the number of time partitions by 24; a bucket transform gives a fixed number of partitions whatever the cardinality.
+
+**Size partitions for the data, not the calendar.** By the 1 GB rule of thumb above, daily partitions suit a table that receives gigabytes a day; a table that receives a few megabytes a day is better served by monthly partitions or none. A file cannot span a partition, so the data in one partition is an upper bound on its file sizes.<Ref name="ice-writes" url="https://iceberg.apache.org/docs/latest/spark-writes/" title="Spark Writes" publisher="Apache Iceberg" accessDate="2026-12-08" /> See [file sizing](/wiki/File_sizing).
+
+**Keep the number of partition columns small.** Each extra column multiplies the number of partitions. A filter that does not mention a column gains nothing from that column's partitioning, but still pays for the smaller files it produces.
+
+```sql
+-- Apache Iceberg (Spark SQL): daily partitions plus 16 hash buckets of customer_id
+CREATE TABLE db.orders (
+  order_id    BIGINT,
+  customer_id BIGINT,
+  amount      DECIMAL(12, 2),
+  order_ts    TIMESTAMP)
+USING iceberg
+PARTITIONED BY (days(order_ts), bucket(16, customer_id));
+```
+
+## Over-partitioning
+
+Over-partitioning is partitioning so finely that each partition holds little data. Its effects are:
+
+- **Small files.** When one write task covers several partitions, each partition gets its own, smaller file, and compressed columnar files are already much smaller than the task's in-memory data.<Ref name="ice-writes" />
+- **Write overhead.** Writers keep a file open per partition. Iceberg's default `hash` write distribution shuffles rows by partition so that each task writes few partitions and holds few file handles open; the alternative "fanout" writer avoids the shuffle but keeps all file handles open until the task ends.<Ref name="ice-writes" /> Trino's Iceberg connector limits each writer to 100 partitions by default (`iceberg.max-partitions-per-writer`).<Ref name="trino-ice" url="https://trino.io/docs/current/connector/iceberg.html" title="Iceberg connector (Trino 484)" publisher="Trino" accessDate="2026-12-08" />
+- **Metadata and planning.** Iceberg tracks every data file in manifests, so more and smaller files mean more metadata and more file-open cost at query time.<Ref name="ice-maint" url="https://iceberg.apache.org/docs/latest/maintenance/" title="Maintenance" publisher="Apache Iceberg" accessDate="2026-12-08" />
+
+Delta Lake's liquid clustering documentation lists "tables where a typical partition column could leave the table with too many or too few partitions" and tables often filtered by high-cardinality columns among the cases where clustering is a better fit than partitioning.<Ref name="delta-cluster" url="https://docs.delta.io/delta-clustering/" title="Use liquid clustering for Delta tables" publisher="Delta Lake" accessDate="2026-12-08" /> See [clustering](/wiki/Clustering).
+
+## Hive-style pitfalls
+
+In Hive-style tables, partitions are explicit columns. Writers must supply the partition value, and queries must filter on the partition column itself: a Hive table partitioned by `event_date` is fully scanned by a query that filters only on `event_time`. A writer that produces the wrong format (for example `2018-12-01` instead of `20181201`) gives silently wrong results rather than an error.<Ref name="ice-part" /> Iceberg's hidden partitioning removes both problems by deriving partition values from the source column and converting filters on it.<Ref name="ice-part" />
+
+## Changing the strategy later
+
+Partitioning is hard to undo in formats that encode it in the layout. Iceberg supports partition evolution: `ALTER TABLE ... ADD PARTITION FIELD` and `DROP PARTITION FIELD` are metadata operations that do not rewrite existing data. New data uses the new spec and old files keep the old one. Dynamic partition overwrite changes meaning when the spec changes; after moving from daily to hourly partitions, an overwrite replaces hours, not days.<Ref name="ice-ddl" />
+
+Delta Lake's liquid clustering lets clustering columns be changed without rewriting existing data, but it cannot be combined with partitioning on the same table.<Ref name="delta-cluster" />
+
+## See also
+
+- [Partition](/wiki/Partition)
+- [Partition pruning](/wiki/Partition_pruning)
+- [Dynamic partition pruning](/wiki/Dynamic_partition_pruning)
+- [Bucketing](/wiki/Bucketing)
+- [Clustering](/wiki/Clustering)
+- [File sizing](/wiki/File_sizing)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />

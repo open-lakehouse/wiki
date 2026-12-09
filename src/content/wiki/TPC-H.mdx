@@ -1,0 +1,72 @@
+---
+title: TPC-H
+description: TPC-H is a decision support benchmark from the Transaction Processing Performance Council (TPC) that runs 22 ad hoc business queries and two refresh functions against an eight-table schema, and reports the composite metric QphH@Size.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the TPC-H Standard Specification Revision 3.0.1 (document history, clauses 1.2, 1.4, 1.5.4, 1.5.7, 4.1.3, 5.4), the TPC-H home page, the TPC current specifications page, the TPC Fair Use quick reference (2019-06-05), and the TPC-H test resources at the v4.3.0 tag of apache/spark
+infobox:
+  type: concept
+  also_known_as: TPC Benchmark H
+  field: Database benchmarking, decision support
+  introduced: Transaction Processing Performance Council (specification 1.0.0 drafted February 1999)
+  key_parts: Eight base tables, 22 queries, refresh functions RF1 and RF2, QphH@Size metric
+  related: "[TPC-DS](/wiki/TPC-DS), [ClickBench](/wiki/ClickBench), [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>)"
+navbox: true
+---
+
+**TPC-H** is a decision support benchmark from the Transaction Processing Performance Council (TPC) that runs 22 ad hoc business queries and two refresh functions against an eight-table schema, and reports the composite metric QphH@Size.<Ref name="spec" url="https://www.tpc.org/TPC_Documents_Current_Versions/pdf/TPC-H_v3.0.1.pdf" title="TPC Benchmark H Standard Specification, Revision 3.0.1" publisher="Transaction Processing Performance Council" date="2022-04-28" accessDate="2026-12-08" /> It tests the scans, large aggregations, multi-table joins and sorts typical of a data warehouse. Its schema and query set are smaller than those of the later [TPC-DS](/wiki/TPC-DS) benchmark.
+
+## What TPC-H measures
+
+The TPC-H database has eight base tables: `PART`, `PARTSUPP`, `LINEITEM`, `ORDERS`, `CUSTOMER`, `SUPPLIER`, `NATION` and `REGION`. Six scale with the scale factor (SF); at SF 1, `LINEITEM` has about 6 million rows and `ORDERS` 1.5 million, while `NATION` (25 rows) and `REGION` (5 rows) are fixed.<Ref name="spec" />
+
+The specification describes the queries as answers to real-world business questions that simulate generated ad hoc queries, and characterizes the workload as sequential scans and aggregation of large amounts of data, multi-table joins and possibly extensive sorting.<Ref name="spec" /> The `qgen` tool fills each query with substitution parameters. Two refresh functions, RF1 (new sales) and RF2 (old sales), insert and delete rows in `ORDERS` and `LINEITEM` while queries run.<Ref name="spec" />
+
+The scale factors allowed for a test database are 1, 10, 30, 100, 300, 1,000, 3,000, 10,000, 30,000 and 100,000; SF 1 is about 1 GB and is the minimum.<Ref name="spec" />
+
+## Metrics
+
+TPC-H has three primary metrics: the composite query-per-hour performance metric QphH@Size, the price-performance metric Price-per-kQphH@Size, and the system availability date.<Ref name="spec" />
+
+QphH@Size combines two numbers. TPC-H Power@Size comes from the power test, a single stream of the 22 queries and both refresh functions, and is based on the inverse of the geometric mean of their timing intervals. TPC-H Throughput@Size comes from the throughput test, in which several query streams run concurrently with a refresh stream, and is the number of queries completed per hour, scaled by SF. QphH@Size combines the two.<Ref name="spec" /> Because Power@Size uses a geometric mean, every query counts equally in relative terms: halving the time of a short query raises it as much as halving the time of a long one. To stop a few near-instant queries from dominating, any power test query faster than one thousandth of the slowest query is counted at that floor.<Ref name="spec" />
+
+Revision 3.0.0 (February 2021) changed the price-performance metric to price per thousand QphH (Price-per-kQphH@Size), a multiplier of 1,000 over version 2.<Ref name="spec" /><Ref name="home" url="https://www.tpc.org/tpch/" title="TPC-H Homepage" publisher="Transaction Processing Performance Council" accessDate="2026-12-08" /> Revision 3.0.1, dated April 2022, is the current version.<Ref name="spec" /><Ref name="specs" url="https://www.tpc.org/tpc_documents_current_versions/current_specifications5.asp" title="TPC Current Specifications" publisher="Transaction Processing Performance Council" accessDate="2026-12-08" />
+
+## Rules on tuning
+
+Because the queries are meant to be ad hoc, TPC-H limits how a system may prepare for them. Auxiliary structures such as indexes, materialized views and summary tables may each reference only one base table, and only its primary key columns, foreign key columns or a date column; structures that materialize columns from more than one table are not allowed.<Ref name="spec" /> Horizontal partitioning is allowed, but the partitioning field must likewise be a primary key, a foreign key or a date column.<Ref name="spec" /> These rules prevent precomputing the answers to the 22 queries, which would otherwise be easy because the query shapes are public.
+
+The specification also forbids "benchmark specials": implementations whose main purpose is to improve the benchmark result rather than real-world performance.<Ref name="spec" />
+
+## Derived results
+
+As with TPC-DS, only results audited and published by the TPC may be called TPC-H results. Other runs must be described as derived from TPC-H, must carry the TPC's disclaimer, may not use the TPC-H metric names, and should disclose their environment and deviations.<Ref name="fair" url="https://www.tpc.org/TPC_Documents_Current_Versions/pdf/Fair_Use_Quick_Reference_v1.0.0.pdf" title="Fair Use of TPC Benchmarks (quick reference)" publisher="Transaction Processing Performance Council" date="2019-06-05" accessDate="2026-12-08" /> A table of per-query run times for the 22 queries is a derived workload, not a QphH@Size result.
+
+## Comparison with TPC-DS
+
+| | TPC-H | TPC-DS |
+|---|---|---|
+| Schema | 8 tables, normalized | 7 fact and 17 dimension tables, snowflake |
+| Queries | 22 | 99 templates |
+| Data changes | Refresh functions RF1, RF2 | Data maintenance tests |
+| Tuning rules | Auxiliary structures and partitioning only on keys and date columns | Auxiliary structures allowed on the reporting (catalog) part only |
+| Performance metric | QphH@Size | QphDS@SF |
+| Current version | 3.0.1 | 4.0.0 |
+
+Sources: the TPC-H 3.0.1 and TPC-DS 4.0.0 specifications.<Ref name="spec" /><Ref name="dsspec" url="https://www.tpc.org/TPC_Documents_Current_Versions/pdf/TPC-DS_v4.0.0.pdf" title="TPC Benchmark DS Standard Specification, Version 4.0.0" publisher="Transaction Processing Performance Council" date="2024-11" accessDate="2026-12-08" />
+
+## Use in open source engines
+
+Engines keep the 22 queries in their test suites. For example, Apache Spark's repository has the TPC-H queries under `sql/core/src/test/resources/tpch` at the v4.3.0 tag, alongside plan stability tests.<Ref name="spark-res" url="https://github.com/apache/spark/tree/v4.3.0/sql/core/src/test/resources/tpch" title="sql/core/src/test/resources/tpch (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>)
+- [TPC-DS](/wiki/TPC-DS)
+- [ClickBench](/wiki/ClickBench)
+- [Query performance tuning](/wiki/Query_performance_tuning)
+
+## References
+
+<References />

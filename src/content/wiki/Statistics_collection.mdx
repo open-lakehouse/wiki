@@ -1,0 +1,79 @@
+---
+title: Statistics collection
+description: Statistics collection is the gathering of summary facts about stored data, such as row counts, null counts, minimum and maximum values and distinct value counts, which query engines use to skip files and to choose query plans.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the Delta Lake protocol (PROTOCOL.md) and DeltaConfig.scala at v4.4.1, the Delta Lake table properties and optimizations documentation, the Apache Iceberg table spec, Puffin spec and docs (configuration.md, spark-configuration.md, spark-procedures.md) at the apache-iceberg-1.12.0 tag, parquet.thrift at apache-parquet-format-2.14.0, the Spark 4.3.0 ANALYZE TABLE documentation and SQLConf.scala at v4.3.0, and the Trino 484 table statistics, ANALYZE, Iceberg, Hive and Delta Lake connector documentation
+infobox:
+  type: concept
+  also_known_as: Table statistics, column statistics, ANALYZE
+  field: Query optimization, data layout
+  key_parts: File-level min/max and null counts, row counts, distinct value counts (NDV), histograms
+  implementations: "[Apache Parquet](/wiki/Apache_Parquet), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino)"
+  related: "[Cost-based optimizer (Spark)](</wiki/Cost-based_optimizer_(Spark)>), [Predicate pushdown](/wiki/Predicate_pushdown), [Clustering](/wiki/Clustering)"
+navbox: true
+---
+
+**Statistics collection** is the gathering of summary facts about stored data, such as row counts, null counts, minimum and maximum values and distinct value counts, which query engines use to skip files and to choose query plans. In a lakehouse, statistics live at several levels: inside each [Parquet](/wiki/Apache_Parquet) file, in the table format's metadata for each data file, and in table-level statistics that an `ANALYZE` command computes for the optimizer. Each level is collected differently, and an engine may use one and ignore another.
+
+## Two uses of statistics
+
+**Data skipping.** Per-file and per-row-group minimum and maximum values let an engine skip data that cannot match a filter, as part of [predicate pushdown](/wiki/Predicate_pushdown). The [Delta Lake](/wiki/Delta_Lake) protocol says per-file statistics "can be used for eliminating files based on query predicates or as inputs to query optimization".<Ref name="dproto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" /> These statistics are usually written automatically with each file. They are only as useful as the data layout: if every file spans the whole range of a column, none can be skipped (see [clustering](/wiki/Clustering)).
+
+**Cost-based optimization.** Row counts, distinct value counts (NDV) and data sizes let an optimizer estimate how many rows each step of a plan produces, and so choose join order and join strategy. Trino describes these as estimates about stored data that connectors provide to the planner.<Ref name="trino-stats" url="https://trino.io/docs/current/optimizer/statistics.html" title="Table statistics (Trino 484)" publisher="Trino" accessDate="2026-12-08" /> Distinct counts cannot be combined from per-file summaries, so they usually need a separate scan with `ANALYZE` or a sketch.
+
+## Comparison by layer
+
+| Layer | Statistics | How they are collected | Main use |
+|---|---|---|---|
+| Parquet file (column chunk) | `min_value`, `max_value`, `null_count`, optional `distinct_count`, `nan_count` | Writer, automatically | Row group skipping<Ref name="pq" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/src/main/thrift/parquet.thrift" title="parquet.thrift (apache-parquet-format-2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Parquet page index | Per-page `min_values`, `max_values`, `null_pages`, optional `null_counts` | Writer | Page skipping<Ref name="pq" /> |
+| [Apache Iceberg](/wiki/Apache_Iceberg) manifests | Per data file: `value_counts`, `null_value_counts`, `nan_value_counts`, `lower_bounds`, `upper_bounds`, `column_sizes`, record count | Writer, automatically, under the table's metrics mode | File skipping during planning<Ref name="ispec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Iceberg table statistics (Puffin) | NDV as Apache DataSketches Theta sketches, per snapshot | `compute_table_stats` procedure (Spark), `ANALYZE` (Trino) | Cost-based optimization<Ref name="ice-proc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="puffin" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/puffin-spec.md" title="Puffin file format (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [Delta Lake](/wiki/Delta_Lake) transaction log | Per data file: `numRecords`, `nullCount`, `minValues`, `maxValues`, `tightBounds` | Writer, automatically, for the first 32 columns by default | File skipping, optimization<Ref name="dproto" /> |
+| [Apache Spark](/wiki/Apache_Spark) catalog | Table size and row count; per column distinct count, min, max, null count, average and maximum length, optional histogram | `ANALYZE TABLE` | [Cost-based optimizer](</wiki/Cost-based_optimizer_(Spark)>)<Ref name="spark-analyze" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-aux-analyze-table.html" title="ANALYZE TABLE (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [Trino](/wiki/Trino) | Row count; per column data size, nulls fraction, distinct count, low and high value | Connector metadata, updated on write where supported; `ANALYZE` | Cost-based optimization<Ref name="trino-stats" /> |
+
+## Apache Iceberg
+
+Iceberg writers store field metrics for each data file in the manifest. The table property `write.metadata.metrics.default` (default `truncate(16)`) sets the metrics mode for all columns, `write.metadata.metrics.column.<name>` overrides it per column with `none`, `counts`, `truncate(length)` or `full`, and `write.metadata.metrics.max-inferred-column-defaults` (default 100) limits how many columns get metrics by default.<Ref name="ice-conf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Truncation keeps long strings from bloating manifests; the spec requires lower bounds to be at most, and upper bounds at least, every non-null value in the file.<Ref name="ispec" />
+
+Table-level statistics are separate files in the Puffin format, linked from table metadata. The spec calls them informational: a reader may ignore them and still read the table correctly.<Ref name="ispec" /> The `compute_table_stats` Spark procedure computes NDV statistics, by default for all top-level primitive columns of the current snapshot.<Ref name="ice-proc" /> With `spark.sql.iceberg.report-column-stats` (default true), Iceberg reports these statistics to Spark's cost-based optimizer, which must be enabled for them to have an effect.<Ref name="ice-sconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A separate `compute_partition_stats` procedure writes partition statistics files.<Ref name="ice-proc" />
+
+## Delta Lake
+
+Delta Lake writers add statistics to the `add` action of each file in the transaction log. String values are cut to a prefix and timestamps truncated to milliseconds. When a file has a deletion vector, bounds may be "wide" rather than exact, which `tightBounds` records.<Ref name="dproto" />
+
+The table property `delta.dataSkippingNumIndexedCols` (default 32; `-1` for all columns) sets how many leading columns get statistics, counting each nested field as a column; changing it does not recollect statistics for existing files. `delta.dataSkippingStatsColumns` instead lists the columns, or struct columns, to collect statistics for.<Ref name="dprops" url="https://docs.delta.io/table-properties/" title="Delta table properties reference" publisher="Delta Lake" accessDate="2026-12-08" /><Ref name="dconfig" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/DeltaConfig.scala" title="DeltaConfig.scala (Delta Lake v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" /> Collecting statistics on long string or binary columns is expensive, so the documentation suggests moving such columns past the indexed range.<Ref name="dopt" url="https://docs.delta.io/optimizations-oss/" title="Optimizations" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## Apache Spark
+
+`ANALYZE TABLE ... COMPUTE STATISTICS` stores statistics in the catalog. `NOSCAN` collects only the size in bytes; with no option, the row count and size are collected; `FOR COLUMNS` or `FOR ALL COLUMNS` adds column statistics.<Ref name="spark-analyze" /> In Spark 4.3.0 the cost-based optimizer (`spark.sql.cbo.enabled`), histograms (`spark.sql.statistics.histogram.enabled`) and automatic size updates after writes (`spark.sql.statistics.size.autoUpdate.enabled`) are all off by default.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Catalog statistics therefore go stale unless `ANALYZE` is rerun after data changes.
+
+```sql
+-- Spark SQL: table and column statistics for the optimizer
+ANALYZE TABLE sales COMPUTE STATISTICS FOR COLUMNS customer_id, sale_date;
+```
+
+## Trino
+
+Trino's connectors supply statistics to the planner, and `SHOW STATS` displays them. The Delta Lake, Hive and Iceberg connectors update statistics when Trino itself runs `INSERT`, `UPDATE` or `DELETE`; when other systems change the data, `ANALYZE` brings them up to date.<Ref name="trino-stats" /> In the Iceberg connector, `ANALYZE` collects statistics for all columns, or for a list given with `WITH (columns = ARRAY[...])`; the documentation notes that statistics are usually only useful on join keys, predicates and grouping keys.<Ref name="trino-ice" url="https://trino.io/docs/current/connector/iceberg.html" title="Iceberg connector (Trino 484)" publisher="Trino" accessDate="2026-12-08" /> The Hive connector collects column statistics on write by default (`hive.collect-column-statistics-on-write`), and the Delta Lake connector has matching `delta.extended-statistics.*` settings, also on by default.<Ref name="trino-hive" url="https://trino.io/docs/current/connector/hive.html" title="Hive connector (Trino 484)" publisher="Trino" accessDate="2026-12-08" /><Ref name="trino-delta" url="https://trino.io/docs/current/connector/delta-lake.html" title="Delta Lake connector (Trino 484)" publisher="Trino" accessDate="2026-12-08" />
+
+## Pitfalls
+
+- **Stale statistics.** Statistics computed by `ANALYZE` describe the data at the time it ran, and Trino's documentation notes that they go out of date when other systems change the data.<Ref name="trino-stats" /> Per-file statistics in Iceberg manifests and the Delta log are written with each file instead, although Delta bounds can become wide, rather than exact, once deletion vectors mark rows as deleted.<Ref name="dproto" />
+- **Columns without statistics.** Delta Lake's default covers only the first 32 columns, so a filter on column 40 skips nothing; Delta's liquid clustering also requires that clustering columns have statistics.<Ref name="dprops" /><Ref name="delta-cluster" url="https://docs.delta.io/delta-clustering/" title="Use liquid clustering for Delta tables" publisher="Delta Lake" accessDate="2026-12-08" />
+- **Statistics one engine ignores.** Statistics are only useful to an engine that reads them. Iceberg's Puffin NDV reaches Spark only when the cost-based optimizer is on.<Ref name="ice-sconf" />
+
+## See also
+
+- [Cost-based optimizer (Spark)](</wiki/Cost-based_optimizer_(Spark)>)
+- [Predicate pushdown](/wiki/Predicate_pushdown)
+- [Bloom filter (data files)](</wiki/Bloom_filter_(data_files)>)
+- [Clustering](/wiki/Clustering)
+- [Query performance tuning](/wiki/Query_performance_tuning)
+
+## References
+
+<References />

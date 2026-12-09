@@ -327,7 +327,10 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Iceberg row lineage",
       "Field ID",
       "Small files problem",
+      "File sizing",
+      "Partitioning strategy",
       "Hive-style partitioning",
+      "Clustering",
       "Liquid clustering",
       "Z-ordering",
       "Iceberg File Format API",
@@ -399,7 +402,14 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
   {
     group: "Performance and cost",
     links: [
+      "Query performance tuning",
+      "Statistics collection",
+      "Cost of a query",
       "Egress costs",
+      ["Benchmark (data systems)", "Benchmarks"],
+      "TPC-H",
+      "TPC-DS",
+      "ClickBench",
     ],
   },
   {
