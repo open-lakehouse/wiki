@@ -12,6 +12,7 @@ import { historyFile, lastModified } from "./src/lib/git-dates.ts";
 import { INFOBOX_FIELDS, type Infobox, type InfoboxType } from "./src/lib/infobox.ts";
 import { renderInline } from "./src/lib/inline-markdown.ts";
 import { outgoingLinks, wordCount } from "./src/lib/links.ts";
+import { pageMarkdown } from "./src/lib/markdown.ts";
 import { PREFIX_OF, parseTitle, type Namespace } from "./src/lib/titles.ts";
 
 // Content Collections runs a bundle of this file from
@@ -99,6 +100,36 @@ export const articles = pages("articles", "src/content/wiki", "main");
 export const categories = pages("categories", "src/content/category", "category");
 export const projectPages = pages("projectPages", "src/content/project", "project");
 
+const NS_OF_DIR: Record<string, Exclude<Namespace, "special">> = { wiki: "main", category: "category", project: "project" };
+
+// Every page as Markdown (src/lib/markdown.ts), for /wiki/<Page>.md and
+// /llms-full.txt. A collection of its own, so that the page index above,
+// which the browser loads, doesn't carry a second copy of every page.
+export const markdownPages = defineCollection({
+  name: "markdownPages",
+  directory: "src/content",
+  include: Object.keys(NS_OF_DIR).map((dir) => `${dir}/*.mdx`),
+  schema: pageSchema,
+  transform: (doc) => {
+    const [dir = "", fileName = ""] = doc._meta.path.split("/"); // "wiki/Apache_Spark"
+    const ns = NS_OF_DIR[dir];
+    if (!ns) throw new Error(`markdownPages: ${doc._meta.path} is not in a content folder`);
+    const key = ns === "main" ? parseTitle(fileName).key : `${PREFIX_OF[ns]}:${parseTitle(fileName).name}`;
+    return {
+      key,
+      markdown: doc.redirect
+        ? ""
+        : pageMarkdown(doc.content, {
+            key,
+            title: doc.title,
+            categories: doc.categories,
+            verified: doc.verified,
+            infobox: doc.infobox,
+          }),
+    };
+  },
+});
+
 export default defineConfig({
-  content: [articles, categories, projectPages],
+  content: [articles, categories, projectPages, markdownPages],
 });

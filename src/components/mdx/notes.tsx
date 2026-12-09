@@ -2,6 +2,7 @@
 // See also, Note, Warning and Status, with the classes their wikitext used.
 import { Fragment, type ReactNode } from "react";
 
+import { STATUS_LABELS } from "../../lib/status";
 import { displayTitle, parseTitle } from "../../lib/titles";
 import { WikiLink } from "./WikiLink";
 
@@ -27,16 +28,6 @@ export const SeeAlso = ({ to = [] }: { to?: string[] }) => <Hatnote label="See a
 
 export const Note = ({ children }: { children?: ReactNode }) => <div className="olw-note">{children}</div>;
 export const Warning = ({ children }: { children?: ReactNode }) => <div className="olw-warning">{children}</div>;
-
-export const STATUS_LABELS: Record<string, string> = {
-  active: "Active",
-  experimental: "Experimental",
-  maintenance: "Maintenance mode",
-  proposed: "Deprecation proposed, not yet in a release",
-  deprecated: "Deprecated",
-  removed: "Removed",
-  archived: "Archived",
-};
 
 /** Whether the subject is still the recommended choice. */
 export function Status({ state = "", since, children }: { state?: string; since?: string; children?: ReactNode }) {

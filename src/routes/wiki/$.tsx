@@ -53,11 +53,22 @@ export const Route = createFileRoute("/wiki/$")({
     }
     switch (loaderData.kind) {
       case "home":
-        return pageHead({ path, title: loaderData.title, description: loaderData.description, type: "website" });
+        return pageHead({
+          path,
+          title: loaderData.title,
+          description: loaderData.description,
+          type: "website",
+          markdown: true,
+        });
       case "article":
-        return pageHead({ path, title: loaderData.article.title, description: loaderData.article.description });
+        return pageHead({
+          path,
+          title: loaderData.article.title,
+          description: loaderData.article.description,
+          markdown: true,
+        });
       case "category":
-        return pageHead({ path, title: displayTitle(loaderData.key), description: loaderData.description });
+        return pageHead({ path, title: displayTitle(loaderData.key), description: loaderData.description, markdown: true });
       case "special":
         return pageHead({
           path,

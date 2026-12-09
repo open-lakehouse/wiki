@@ -27,7 +27,17 @@ bun run build:glossary      # rebuild the Glossary after adding or editing a con
 - **Search.** In the browser, with MiniSearch over `/wiki/search-index.json`.
 - **Dates.** A page's "last edited" date and its View history link come from git history (`src/lib/git-dates.ts`). The Vercel build fetches the full history first (`scripts/unshallow.ts`).
 
-For search engines, `/sitemap.xml` lists every published page with the date it last changed, and `/robots.txt` allows crawling and names the sitemap.
+### For search engines and language models
+
+| Path | What it is |
+|---|---|
+| `/sitemap.xml` | Every published page, with the date it last changed |
+| `/robots.txt` | Allows crawling and names the sitemap |
+| `/llms.txt` | The wiki for language models ([llmstxt.org](https://llmstxt.org)): every page, linked to its Markdown |
+| `/llms-full.txt` | Every page as Markdown, in one file |
+| `/wiki/<Page_Name>.md` | One page as Markdown, with its citations as footnotes (`src/lib/markdown.ts`) |
+
+Special pages and missing pages are marked `noindex`.
 
 ## 🔒 Dependencies
 

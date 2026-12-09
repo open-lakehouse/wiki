@@ -1,5 +1,6 @@
 // <head> tags for a page: title, description, canonical URL and Open Graph,
-// and "noindex" for pages search engines should leave out.
+// the page's Markdown, and "noindex" for pages search engines should leave
+// out.
 import { SITE_DESCRIPTION, SITE_NAME, canonicalUrl } from "./site";
 
 export function pageHead({
@@ -8,6 +9,7 @@ export function pageHead({
   path,
   type = "article",
   noindex = false,
+  markdown = false,
 }: {
   title?: string | undefined;
   description?: string | undefined;
@@ -15,6 +17,8 @@ export function pageHead({
   type?: "article" | "website";
   /** Special and missing pages, as MediaWiki marked them. */
   noindex?: boolean;
+  /** The page has a Markdown copy at its URL plus .md (src/lib/page-markdown.ts). */
+  markdown?: boolean;
 }) {
   const fullTitle = title && title !== SITE_NAME ? `${title} — ${SITE_NAME}` : SITE_NAME;
   const text = description || SITE_DESCRIPTION;
@@ -31,6 +35,9 @@ export function pageHead({
       { name: "twitter:card", content: "summary" },
       ...(noindex ? [{ name: "robots", content: "noindex" }] : []),
     ],
-    links: [{ rel: "canonical", href: url }],
+    links: [
+      { rel: "canonical", href: url },
+      ...(markdown ? [{ rel: "alternate", type: "text/markdown", href: `${url}.md` }] : []),
+    ],
   };
 }
