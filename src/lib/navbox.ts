@@ -139,15 +139,32 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "Data modeling",
+    links: [
+      "Slowly changing dimension",
+    ],
+  },
+  {
     group: "Streaming",
     links: [
       "Stream processing",
       "Streaming lakehouse",
       "Watermark",
+      "Late data",
+      "Backpressure",
       "Exactly-once semantics",
       ["Trigger (Structured Streaming)", "Trigger"],
       ["TransformWithState", "transformWithState"],
       ["MapGroupsWithState and flatMapGroupsWithState", "mapGroupsWithState"],
+      "Incremental processing",
+      "Change data capture",
+      "Debezium",
+      "Change data feed",
+      "Materialized view",
+      "Streaming table",
+      ["AUTO CDC (Spark Declarative Pipelines)", "AUTO CDC"],
+      "Lambda architecture",
+      "Kappa architecture",
     ],
   },
   {

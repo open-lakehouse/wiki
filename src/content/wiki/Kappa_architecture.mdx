@@ -1,0 +1,59 @@
+---
+title: Kappa architecture
+description: The Kappa architecture is a data processing design that uses a single stream processing job over a retained log for both live results and reprocessing; to recompute, a new version of the job replays the log into a new output table.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: Jay Kreps's "Questioning the Lambda Architecture" (O'Reilly, 2 July 2014), the Apache Kafka 4.4 design and tiered storage pages, the Delta Lake streaming docs, the Apache Iceberg 1.12.0 Structured Streaming page and the Spark 4.3.0 Declarative Pipelines guide
+infobox:
+  type: concept
+  also_known_as: κ architecture
+  field: "Data architecture, [stream processing](/wiki/Stream_processing)"
+  introduced: 2014, Jay Kreps
+  key_parts: Retained replayable log, one stream processing job, reprocessing by replay into a new table, switch-over
+  related: "[Lambda architecture](/wiki/Lambda_architecture), [Streaming lakehouse](/wiki/Streaming_lakehouse), [Apache Kafka](/wiki/Apache_Kafka)"
+navbox: true
+---
+
+The **Kappa architecture** is a data processing design that uses a single stream processing job over a retained log for both live results and reprocessing; to recompute, a new version of the job replays the log into a new output table. Jay Kreps, then working on [Apache Kafka](/wiki/Apache_Kafka) and Samza at LinkedIn, proposed it in a 2014 article as a simpler alternative to the [Lambda architecture](/wiki/Lambda_architecture), which runs a batch system and a stream processing system side by side.<Ref name="kreps" url="https://www.oreilly.com/radar/questioning-the-lambda-architecture/" title="Questioning the Lambda Architecture" author="Jay Kreps" publisher="O'Reilly Radar" date="2014-07-02" accessDate="2026-12-08" /> Kreps offered the name almost in passing ("Maybe we could call this the Kappa Architecture, though it may be too simple of an idea to merit a Greek letter").<Ref name="kreps" />
+
+## How it works
+
+Kreps's argument starts from reprocessing: whenever code changes, its output has to be recomputed. The Lambda architecture handles this with a batch layer; Kappa handles it in the stream processor itself. His procedure has four steps:<Ref name="kreps" />
+
+1. Keep the full log of the data to be reprocessed in a system that allows several subscribers, such as Kafka with a retention period long enough for reprocessing (for example 30 days).
+2. To reprocess, start a second instance of the stream processing job that reads from the beginning of the retained data and writes to a new output table.
+3. When the second job has caught up, switch the application to read from the new table.
+4. Stop the old job and delete the old output table.
+
+Reprocessing happens only when the code changes, and it uses the same code and framework as live processing, usually with more parallelism to finish quickly. Keeping both output tables for a while allows an instant switch back to the old logic, or an A/B comparison of the two versions.<Ref name="kreps" />
+
+In Kafka, restarting from an earlier point is cheap. A consumer's position in each partition is a single offset, so a reprocessing job is another consumer that starts at a different offset.<Ref name="kreps" /><Ref name="kafkadesign" url="https://kafka.apache.org/44/design/design/" title="Design (Apache Kafka 4.4 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Kreps noted that nothing ties the idea to Kafka: any system with long retention of ordered data, such as HDFS or a database, could serve as the log.<Ref name="kreps" />
+
+## Trade-offs and criticism
+
+Kreps himself compared the costs with Lambda. Kappa runs the second job only while reprocessing, but it temporarily needs twice the storage in the output database, and a database that can take high-volume writes during the reload. He judged the efficiency difference "somewhat of a wash" and put the main advantage in developing, testing and operating a single processing framework.<Ref name="kreps" />
+
+The design also depends on conditions that do not always hold:
+
+- **Retention.** Reprocessing can go back only as far as the log retains data. Kafka keeps data on broker disks by default; since KIP-405, it can also be configured with a remote tier, such as HDFS or S3, for completed log segments, though Kafka itself ships no production implementation of the remote storage manager.<Ref name="kafkats" url="https://kafka.apache.org/44/operations/tiered-storage/" title="Tiered Storage (Apache Kafka 4.4 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Replay throughput.** A replay reads all retained history through the streaming job. The Kafka tiered storage documentation notes that Kafka is mostly read at the tail, from the operating system's page cache, while older data, as used for backfills, is read from disk.<Ref name="kafkats" />
+- **Single processing model.** Kreps's own advice was to use a batch framework where latency does not matter and a stream processor where it does, and to combine the two only when necessary. Kappa is his answer for the case where low latency is required.<Ref name="kreps" />
+
+## Relation to the streaming lakehouse
+
+A [streaming lakehouse](/wiki/Streaming_lakehouse) applies Kappa's central idea, one processing path over replayable history, with tables in an [open table format](/wiki/Open_table_format) instead of a message log as the retained history. A table is both the output of one streaming job and the replayable input of the next. A [Delta Lake](/wiki/Delta_Lake) streaming read, for example, first processes the data already in the table and then new data as it arrives,<Ref name="deltastream" url="https://docs.delta.io/delta-streaming/" title="Table streaming reads and writes" publisher="Delta Lake" accessDate="2026-12-08" /> and an [Apache Iceberg](/wiki/Apache_Iceberg) streaming read in Spark can start from a chosen timestamp.<Ref name="icess" url="https://iceberg.apache.org/docs/latest/spark-structured-streaming/" title="Spark Structured Streaming (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Kreps's switch-over procedure also has a counterpart in pipeline frameworks. In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), a full refresh of a [streaming table](/wiki/Streaming_table) clears its data and checkpoints and recomputes it, which is the replay step of Kappa, though into the same table rather than a new one.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Lambda architecture](/wiki/Lambda_architecture)
+- [Streaming lakehouse](/wiki/Streaming_lakehouse)
+- [Stream processing](/wiki/Stream_processing)
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [Streaming table](/wiki/Streaming_table)
+
+## References
+
+<References />

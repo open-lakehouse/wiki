@@ -1,0 +1,73 @@
+---
+title: Slowly changing dimension
+description: A slowly changing dimension (SCD) is a dimension table whose attribute values change from time to time, together with the rule for recording those changes, such as overwriting the old value (type 1) or adding a new row (type 2).
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the Kimball Group dimensional modeling technique pages for SCD types 0, 1, 2, 3 and 6 (Internet Archive copies from January 2025), the Delta Lake merge docs, and the Spark 4.3.0 Declarative Pipelines guide, release notes and Scd2BatchProcessor.scala at tag v4.3.0
+infobox:
+  type: concept
+  also_known_as: SCD, SCD type 1, SCD type 2
+  field: Dimensional modeling, data warehousing
+  key_parts: Natural or durable key, surrogate key, effective and expiration dates, current row indicator
+  implementations: "`MERGE INTO` on [Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg) and [Apache Hudi](/wiki/Apache_Hudi) tables; [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) in Spark Declarative Pipelines"
+  related: "[Change data capture](/wiki/Change_data_capture), [Medallion architecture](/wiki/Medallion_architecture), [Time travel (SQL)](</wiki/Time_travel_(SQL)>)"
+navbox: true
+---
+
+A **slowly changing dimension** (**SCD**) is a dimension table whose attribute values change from time to time, together with the rule for recording those changes, such as overwriting the old value (type 1) or adding a new row (type 2). The term comes from dimensional modeling, where facts (orders, clicks, payments) are joined to dimensions (customers, products, stores) that describe them. When a customer moves, the SCD type decides whether old orders are reported under the old address or the new one. In a lakehouse, SCD tables are usually built from a [change data capture](/wiki/Change_data_capture) feed.
+
+## SCD types
+
+The type numbers used here follow the Kimball Group's catalog of dimensional modeling techniques. The most used are types 1 and 2.
+
+| Type | Kimball name | What happens on a change | History kept? |
+|---|---|---|---|
+| 0 | Retain original | The attribute never changes; facts stay grouped by the original value<Ref name="k0" url="https://web.archive.org/web/2025/https://www.kimballgroup.com/data-warehouse-business-intelligence-resources/kimball-techniques/dimensional-modeling-techniques/type-0/" title="Type 0: Retain Original" publisher="Kimball Group (archived by the Internet Archive)" accessDate="2026-12-08" /> | Not applicable |
+| 1 | Overwrite | The old value in the row is overwritten with the new one<Ref name="k1" url="https://web.archive.org/web/2025/https://www.kimballgroup.com/data-warehouse-business-intelligence-resources/kimball-techniques/dimensional-modeling-techniques/type-1/" title="Type 1: Overwrite" publisher="Kimball Group (archived by the Internet Archive)" accessDate="2026-12-08" /> | No |
+| 2 | Add new row | A new row with the new values is added, and the old row is closed<Ref name="k2" url="https://web.archive.org/web/20250103204148/https://www.kimballgroup.com/data-warehouse-business-intelligence-resources/kimball-techniques/dimensional-modeling-techniques/type-2/" title="Type 2: Add New Row" publisher="Kimball Group (archived by the Internet Archive)" accessDate="2026-12-08" /> | Yes, one row per version |
+| 3 | Add new attribute | A column keeps the previous value; the main column is overwritten<Ref name="k3" url="https://web.archive.org/web/2025/https://www.kimballgroup.com/data-warehouse-business-intelligence-resources/kimball-techniques/dimensional-modeling-techniques/type-3/" title="Type 3: Add New Attribute" publisher="Kimball Group (archived by the Internet Archive)" accessDate="2026-12-08" /> | Only the previous value |
+| 6 | Add type 1 attributes to type 2 dimension | Type 2 rows, plus columns with the current value that are overwritten on every row of the key<Ref name="k6" url="https://web.archive.org/web/2025/https://www.kimballgroup.com/data-warehouse-business-intelligence-resources/kimball-techniques/dimensional-modeling-techniques/type-6/" title="Type 6: Add Type 1 Attributes to Type 2 Dimension" publisher="Kimball Group (archived by the Internet Archive)" accessDate="2026-12-08" /> | Yes, with current values on each row |
+
+The same catalog describes further hybrid types, such as type 5, which, like type 6, gives both historical and current attribute values.<Ref name="k6" />
+
+### Type 1
+
+Type 1 always reflects the latest value and so destroys history. It is easy to implement and adds no rows, but the Kimball Group warns that aggregates built on the old values must be recomputed after a change.<Ref name="k1" /> In change data capture terms, a type 1 table is the latest state of each key: an upsert by key, and a delete that removes the row.
+
+### Type 2
+
+Type 2 adds a row for every change, so a dimension member can have several rows. Its primary key therefore cannot be the natural key alone; each row gets a new surrogate key, which fact rows reference from the time of the change until the next one. The Kimball Group recommends at least three extra columns: the row's effective date or timestamp, its expiration date or timestamp, and a current row indicator.<Ref name="k2" /> A query for "the customer's address when the order was placed" joins on the surrogate key or on the date range; a query for "the current address" filters on the current row indicator.
+
+## Building SCD tables in a lakehouse
+
+Lakehouse table formats support SCD tables through `MERGE INTO`. The Delta Lake documentation shows type 2 as a single `MERGE`: the source is staged so that each changed key appears twice, once to close the current row (set `current` to false and `endDate` to the new effective date) and once to insert the new row as current.<Ref name="deltamerge" url="https://docs.delta.io/delta-update/" title="Table deletes, updates, and merges" publisher="Delta Lake" accessDate="2026-12-08" /> The same pattern works on any format whose engine supports `MERGE`, and the change feed must first be reduced to one event per key per batch, or the merge becomes ambiguous.<Ref name="deltamerge" />
+
+[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) packages both types in [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>). Spark 4.2.0 added type 1 and Spark 4.3.0 added type 2.<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A flow is set to a type with `stored_as_scd_type` in Python or `STORED AS SCD TYPE` in SQL, and events are ordered by a sequencing expression, so out-of-order events are applied in the right order.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+AUTO CDC's type 2 differs from the textbook layout. It bounds each version with `__START_AT` and `__END_AT` columns holding sequence values (null `__END_AT` means current) rather than adding a surrogate key and a current flag, and it opens a new version only when a tracked column changes.<Ref name="scd2" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/autocdc/Scd2BatchProcessor.scala" title="Scd2BatchProcessor.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## SCD and table time travel
+
+Table formats such as Delta Lake and Apache Iceberg can query a table as of an earlier version, which may look like a substitute for type 2. The two answer different questions. [Time travel](</wiki/Time_travel_(SQL)>) shows the table as it was stored at a commit, and old versions are eventually removed by maintenance such as Delta's `VACUUM` or Iceberg's `expire_snapshots`.<Ref name="deltacdf" url="https://docs.delta.io/delta-change-data-feed/" title="Change data feed" publisher="Delta Lake" accessDate="2026-12-08" /><Ref name="iceproc" url="https://iceberg.apache.org/docs/latest/spark-procedures/" title="Spark Procedures (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A type 2 dimension records when each value was valid in the business, keeps that history as ordinary rows, and can be joined to facts by date.
+
+## Example
+
+The current and historical rows of a type 2 customer dimension after one move:
+
+| customer_key | customer_id | city | effective_date | expiration_date | is_current |
+|---|---|---|---|---|---|
+| 1001 | C42 | Lyon | 2024-03-01 | 2026-06-14 | false |
+| 1187 | C42 | Porto | 2026-06-15 | null | true |
+
+## See also
+
+- [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)
+- [Change data capture](/wiki/Change_data_capture)
+- [Change data feed](/wiki/Change_data_feed)
+- [Medallion architecture](/wiki/Medallion_architecture)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+
+## References
+
+<References />

@@ -1,0 +1,85 @@
+---
+title: Change data capture
+description: Change data capture (CDC) is the practice of detecting the rows that change in a source database and delivering each insert, update and delete as an event, so that other systems can apply the same changes.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Debezium 3.7 features and PostgreSQL connector docs, the Debezium blog post on log-based CDC (2018), the PostgreSQL 19 logical decoding docs, the Delta Lake merge docs, the Apache Iceberg 1.12.0 Spark writes and Kafka Connect pages, the Apache Hudi Streamer page, the Spark 4.3.0 Declarative Pipelines guide and the Spark 4.2.0 release notes
+infobox:
+  type: concept
+  also_known_as: CDC
+  field: "Data integration, [stream processing](/wiki/Stream_processing)"
+  key_parts: Capture (log-based or query-based), change events, ordering by log position, apply step (MERGE or upsert)
+  implementations: "[Debezium](/wiki/Debezium), Flink CDC, database replication features"
+  related: "[Change data feed](/wiki/Change_data_feed), [Slowly changing dimension](/wiki/Slowly_changing_dimension), [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+**Change data capture** (**CDC**) is the practice of detecting the rows that change in a source database and delivering each insert, update and delete as an event, so that other systems can apply the same changes. In a lakehouse, CDC is the usual way to keep a table in an [open table format](/wiki/Open_table_format) in sync with an operational database without copying the whole database again on every run. A CDC pipeline has two halves: **capture**, which reads changes from the source, and **apply**, which writes them into the target, usually with a `MERGE`.
+
+The term is also used for the opposite direction, when a table format exposes the changes made to its own tables; that is covered in [Change data feed](/wiki/Change_data_feed).
+
+## Log-based and query-based capture
+
+There are two main ways to capture changes.
+
+**Query-based** (or polling-based) CDC runs a query again and again, for example over JDBC, to fetch rows inserted or updated since the last run. **Log-based** CDC reads the database's own log of changes, such as the MySQL binlog or the MongoDB oplog.<Ref name="dbzlog" url="https://debezium.io/blog/2018/07/19/advantages-of-log-based-change-data-capture/" title="Five Advantages of Log-Based Change Data Capture" author="Gunnar Morling" publisher="Debezium" date="2018-07-19" accessDate="2026-12-08" /> In PostgreSQL, the log is the write-ahead log, and **logical decoding** turns its contents into a stream of row changes that a client reads through a replication slot, in the order they were made.<Ref name="pgld" url="https://www.postgresql.org/docs/current/logicaldecoding-explanation.html" title="Logical Decoding Concepts (PostgreSQL 19)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" />
+
+| | Query-based | Log-based |
+|---|---|---|
+| **Reads** | The tables, with a filter such as `updated_at > last_run`<Ref name="dbzlog" /> | The database's transaction or replication log<Ref name="dbzlog" /> |
+| **Deletes** | Not visible, unless the application writes soft deletes<Ref name="dbzlog" /> | Captured<Ref name="dbzlog" /> |
+| **Intermediate changes** | Missed if a row changes more than once between polls<Ref name="dbzlog" /> | Every committed change, in order<Ref name="dbzlog" /> |
+| **Old row values** | Not available; only the current row<Ref name="dbzlog" /> | Available where the database records them<Ref name="dbzlog" /> |
+| **Source changes needed** | A reliable "last updated" column on every table<Ref name="dbzlog" /> | Log access and settings, such as a replication slot in PostgreSQL<Ref name="pgld" /> |
+| **Load and delay** | Shorter intervals add query load; longer ones add delay<Ref name="dbzlog" /> | Low delay without polling queries<Ref name="dbzlog" /> |
+
+The same post notes that query-based capture is adequate when hourly changes are enough and missed intermediate versions do not matter.<Ref name="dbzlog" />
+
+## Change events
+
+A log-based CDC tool turns each change into an event. In the [Debezium](/wiki/Debezium) format, each event carries the row's key, the row `before` and `after` the change, an `op` code (`c`, `u`, `d`, `r` for snapshot reads, `t` for truncate), and `source` metadata such as the transaction ID and the position in the log.<Ref name="dbzpg" url="https://debezium.io/documentation/reference/stable/connectors/postgresql.html" title="Debezium connector for PostgreSQL (Debezium 3.7)" publisher="Debezium" accessDate="2026-12-08" /> Because the log does not keep history forever, a CDC tool usually starts with a **snapshot** of the current table and then switches to reading the log.<Ref name="dbzfeat" url="https://debezium.io/documentation/reference/stable/features.html" title="Debezium Features (Debezium 3.7)" publisher="Debezium" accessDate="2026-12-08" />
+
+The log position matters downstream. Events may be delivered more than once, and Debezium itself guarantees at-least-once delivery, so the apply step should be idempotent and should order changes per key by log position rather than by arrival.<Ref name="dbzeos" url="https://debezium.io/documentation/reference/stable/configuration/eos.html" title="Exactly once delivery (Debezium 3.7)" publisher="Debezium" accessDate="2026-12-08" />
+
+## Landing CDC in table formats
+
+Applying a change stream to a lakehouse table means turning events into row-level inserts, updates and deletes. The common building block is `MERGE INTO`, which [Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg) and [Apache Hudi](/wiki/Apache_Hudi) support from Spark.<Ref name="deltamerge" url="https://docs.delta.io/delta-update/" title="Table deletes, updates, and merges" publisher="Delta Lake" accessDate="2026-12-08" /><Ref name="icewrites" url="https://iceberg.apache.org/docs/latest/spark-writes/" title="Spark Writes (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="hudidml" url="https://hudi.apache.org/docs/sql_dml" title="SQL DML (Apache Hudi)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+A `MERGE` fails or becomes ambiguous when several source rows match one target row. The Delta Lake documentation therefore shows a CDC example that first keeps only the latest change for each key and then merges it, and it shows `MERGE` inside [foreachBatch](/wiki/ForeachBatch) for streaming upserts.<Ref name="deltamerge" />
+
+Some engines and formats package this step:
+
+| Approach | What it does |
+|---|---|
+| `MERGE` in `foreachBatch` ([Structured Streaming](/wiki/Structured_Streaming)) | Each micro-batch is deduplicated to the latest event per key, then merged into the target<Ref name="deltamerge" /> |
+| [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) ([Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)) | Applies a change stream to a streaming table by key and a sequencing expression, handling out-of-order and duplicate events; SCD type 1 since Spark 4.2.0, type 2 since 4.3.0<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Hudi Streamer Debezium sources | Read Debezium Avro events from Kafka, flatten them and apply inserts, updates and deletes to a Hudi table<Ref name="hudi" url="https://hudi.apache.org/docs/hoodie_streaming_ingestion" title="Streaming Ingestion (Apache Hudi)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Iceberg Kafka Connect sink | Ships an experimental `DebeziumTransform` that reshapes Debezium events and adds `_cdc` metadata fields for the sink<Ref name="icekc" url="https://iceberg.apache.org/docs/latest/kafka-connect/" title="Kafka Connect (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+
+Whether the target keeps only the latest row or the full history is the choice between [slowly changing dimension](/wiki/Slowly_changing_dimension) types 1 and 2. A common layout, as in the [medallion architecture](/wiki/Medallion_architecture), keeps the raw change events in one table and the applied, current-state table in the next.
+
+## Example
+
+A `MERGE` that applies a deduplicated batch of Debezium-style events (`op` and log sequence number `lsn`) to an Iceberg or Delta table whose columns match the events, including `op` and `lsn`. The `updates` view must already hold only the latest event per `id`.
+
+```sql
+MERGE INTO lake.silver.customers AS t
+USING updates AS s
+ON t.id = s.id
+WHEN MATCHED AND s.op = 'd' THEN DELETE
+WHEN MATCHED AND s.lsn > t.lsn THEN UPDATE SET *
+WHEN NOT MATCHED AND s.op != 'd' THEN INSERT *
+```
+
+## See also
+
+- [Debezium](/wiki/Debezium)
+- [Change data feed](/wiki/Change_data_feed)
+- [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)
+- [Slowly changing dimension](/wiki/Slowly_changing_dimension)
+- [Streaming lakehouse](/wiki/Streaming_lakehouse)
+
+## References
+
+<References />

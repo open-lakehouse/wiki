@@ -1,0 +1,76 @@
+---
+title: Materialized view
+description: A materialized view is a query whose result is stored like a table and kept up to date by refreshing it, so that readers get precomputed results instead of running the query each time.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the PostgreSQL 19 materialized view and REFRESH MATERIALIZED VIEW pages, the Trino 484 Iceberg connector page, the Apache Flink 2.3 materialized table overview and Flink 1.20 release announcement, the RisingWave CREATE MATERIALIZED VIEW page, and the Spark 4.3.0 Declarative Pipelines guide and DatasetManager.scala at tag v4.3.0
+infobox:
+  type: concept
+  also_known_as: MV, materialized table (Flink)
+  field: "Databases, data pipelines, [stream processing](/wiki/Stream_processing)"
+  key_parts: Defining query, stored result, refresh (full or incremental), freshness or staleness
+  implementations: "PostgreSQL, [Trino](/wiki/Trino) (Iceberg connector), [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Apache Flink](/wiki/Apache_Flink) (materialized tables), streaming databases"
+  related: "[Streaming table](/wiki/Streaming_table), [Incremental processing](/wiki/Incremental_processing), [Medallion architecture](/wiki/Medallion_architecture)"
+navbox: true
+---
+
+A **materialized view** is a query whose result is stored like a table and kept up to date by refreshing it, so that readers get precomputed results instead of running the query each time. A plain view stores only the query; a materialized view also stores its output. The term is shared by databases, lakehouse engines, pipeline frameworks and streaming systems, but they differ on the question that matters most: when and how the stored result is refreshed.
+
+## The common idea
+
+Every materialized view has a defining query, a stored result and a refresh method. A **full refresh** runs the query again and replaces the result. An **incremental refresh** reads only what changed in the source tables and updates the result. Between refreshes, the stored result can be **stale**: older than the source data. Systems differ in who triggers a refresh (a user, a schedule or the engine itself) and in whether they can refresh incrementally at all.
+
+## In databases and query engines
+
+**PostgreSQL** stores a materialized view's result in a table-like form. The view cannot be updated directly; `REFRESH MATERIALIZED VIEW` completely replaces its contents by running the stored query again.<Ref name="pgmv" url="https://www.postgresql.org/docs/current/rules-materializedviews.html" title="Materialized Views (PostgreSQL 19)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" /> By default a refresh can block readers; with `CONCURRENTLY`, it does not lock out concurrent reads, but the view needs a suitable unique index and must already be populated.<Ref name="pgrefresh" url="https://www.postgresql.org/docs/current/sql-refreshmaterializedview.html" title="REFRESH MATERIALIZED VIEW (PostgreSQL 19)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" />
+
+**[Trino](/wiki/Trino)**'s Iceberg connector stores each materialized view as a view definition plus an [Apache Iceberg](/wiki/Apache_Iceberg) storage table. A new view is empty until `REFRESH MATERIALIZED VIEW` runs. A refresh may be full or incremental, depending on the view's query and the source tables' snapshot history; an incremental refresh appends only the delta. The connector records the source tables' snapshot IDs at each refresh and uses them at query time to check whether the stored data is current, and the `WHEN STALE` clause controls what happens when it is not.<Ref name="trino" url="https://trino.io/docs/current/connector/iceberg.html" title="Iceberg connector (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+## In Spark Declarative Pipelines
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), a materialized view is one of three dataset types: a view precomputed into a table, written by exactly one batch flow. The other types are the [streaming table](/wiki/Streaming_table) and the temporary view.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> It is declared with `CREATE MATERIALIZED VIEW ... AS SELECT` in SQL, or with `@dp.materialized_view` on a Python function that returns a batch DataFrame.<Ref name="sdp" />
+
+SDP refreshes a materialized view when the pipeline runs; there is no separate refresh statement. In Spark 4.3.0, a run recomputes each materialized view from scratch: the source code truncates the existing table and writes the new result, while a streaming table on a normal run keeps its data and processes only new input.<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Because SDP orders datasets by their dependencies, a materialized view is refreshed after the tables it reads.<Ref name="sdp" />
+
+## In streaming systems
+
+[Apache Flink](/wiki/Apache_Flink) 1.20 introduced **materialized tables** in Flink SQL.<Ref name="flink120" url="https://flink.apache.org/2024/08/02/announcing-the-release-of-apache-flink-1.20/" title="Announcing the Release of Apache Flink 1.20" publisher="Apache Software Foundation" date="2024-08-02" accessDate="2026-12-08" /> A materialized table is defined by a query and a **data freshness** target, the maximum time its content should lag behind the base tables. Freshness is a target, not a guarantee. In `CONTINUOUS` mode, a streaming job updates the table incrementally; in `FULL` mode, a scheduler periodically runs a batch job that overwrites it. By default Flink picks the mode from the freshness, and the default freshness is 3 minutes for continuous mode and 1 hour for full mode.<Ref name="flinkmt" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/sql/materialized-table/overview/" title="Materialized Table overview (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Streaming databases go furthest. RisingWave, for example, describes its materialized views as incrementally updated in real time as new data arrives.<Ref name="rw" url="https://docs.risingwave.com/sql/commands/sql-create-mv" title="CREATE MATERIALIZED VIEW" publisher="RisingWave documentation" accessDate="2026-12-08" /> In such systems a materialized view is effectively a continuously running streaming query whose state is the view.
+
+## Comparison
+
+|  | PostgreSQL | Trino (Iceberg connector) | Spark Declarative Pipelines 4.3 | Flink materialized table |
+|---|---|---|---|---|
+| **Where the result lives** | A table-like relation in the database<Ref name="pgmv" /> | An Iceberg storage table<Ref name="trino" /> | A table in the pipeline's catalog<Ref name="sdp" /> | A table in Flink's catalog<Ref name="flinkmt" /> |
+| **Refresh trigger** | `REFRESH MATERIALIZED VIEW`<Ref name="pgrefresh" /> | `REFRESH MATERIALIZED VIEW`<Ref name="trino" /> | Each pipeline run<Ref name="sdp" /> | Continuous job, or scheduled batch job<Ref name="flinkmt" /> |
+| **Incremental?** | No; full replace<Ref name="pgrefresh" /> | Full or incremental, chosen by the connector<Ref name="trino" /> | No; truncate and recompute<Ref name="dsm" /> | Yes in `CONTINUOUS` mode; full overwrite in `FULL` mode<Ref name="flinkmt" /> |
+| **Staleness handling** | Stale until refreshed | Checked against source snapshot IDs; `WHEN STALE`<Ref name="trino" /> | Current as of the last run | Freshness target<Ref name="flinkmt" /> |
+
+## Materialized views and incremental processing
+
+A materialized view describes what a result should contain, not how to compute it, which is what makes it attractive for [incremental processing](/wiki/Incremental_processing): the engine is free to update it incrementally when it can. Whether it does depends on the engine and on the query, as the table shows. In a [medallion architecture](/wiki/Medallion_architecture), materialized views can hold an aggregated gold layer that reads from streaming tables in the silver layer.
+
+## Example
+
+An SDP pipeline file that keeps a daily order count, recomputed on each run:
+
+```sql
+CREATE MATERIALIZED VIEW daily_orders
+AS SELECT order_date, count(*) AS order_count
+FROM orders
+GROUP BY order_date;
+```
+
+## See also
+
+- [Streaming table](/wiki/Streaming_table)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Incremental processing](/wiki/Incremental_processing)
+- [Medallion architecture](/wiki/Medallion_architecture)
+- [Trino](/wiki/Trino)
+
+## References
+
+<References />
