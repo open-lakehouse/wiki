@@ -1,0 +1,82 @@
+---
+title: Message queue vs event log
+description: A message queue hands each message to one consumer and removes it once it is acknowledged; an event log appends records to a durable, ordered log that many consumers read independently, each tracking its own position, until a retention policy removes them.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the RabbitMQ documentation (Queues, Streams, Consumer Acknowledgements, Consumers; source in the rabbitmq/rabbitmq-website repository), the Apache Kafka 4.4 documentation (Introduction, Design including share groups and log compaction, broker configuration, upgrade notes), the Apache Pulsar messaging concepts documentation, and the Apache Flink 2.3 checkpointing guide
+infobox:
+  type: concept
+  also_known_as: Queue vs log; destructive vs non-destructive consumption; queuing vs publish-subscribe
+  field: Messaging and [stream processing](/wiki/Stream_processing)
+  key_parts: Acknowledgement, consumer offset, retention, competing consumers, consumer groups, replay
+  implementations: "RabbitMQ queues and streams, [Apache Kafka](/wiki/Apache_Kafka) consumer groups and share groups, [Apache Pulsar](/wiki/Apache_Pulsar) subscriptions"
+  related: "[Kafka consumer group](/wiki/Kafka_consumer_group), [Stream table duality](/wiki/Stream_table_duality), [Exactly-once semantics](/wiki/Exactly-once_semantics)"
+navbox: true
+---
+
+A **message queue** hands each message to one consumer and removes it once it is acknowledged; an **event log** appends records to a durable, ordered log that many consumers read independently, each tracking its own position, until a retention policy removes them. The difference is in what consumption does: in a queue, consuming a message is destructive, and in a log it is not.<Ref name="rmq-streams" url="https://www.rabbitmq.com/docs/streams" title="Streams and Superstreams (Partitioned Streams)" publisher="RabbitMQ (Broadcom)" accessDate="2026-12-08" /> Many current systems offer both models, so the terms describe consumption semantics rather than products.
+
+## Message queue
+
+In a queue, the broker tracks which messages each consumer has received and acknowledged. RabbitMQ describes a queue as an ordered collection of messages that are enqueued and delivered in first-in, first-out (FIFO) order.<Ref name="rmq-queues" url="https://www.rabbitmq.com/docs/queues" title="Queues" publisher="RabbitMQ (Broadcom)" accessDate="2026-12-08" />
+
+- **Acknowledgement and removal.** With manual acknowledgements, the consumer confirms each delivery; a positive acknowledgement tells the broker that the message can be discarded. With automatic acknowledgements, a message counts as delivered as soon as it is sent, and it is lost if the connection closes before the consumer receives it.<Ref name="rmq-acks" url="https://www.rabbitmq.com/docs/confirms" title="Consumer Acknowledgements and Publisher Confirms" publisher="RabbitMQ (Broadcom)" accessDate="2026-12-08" />
+- **Redelivery.** A delivery that was not acknowledged is requeued automatically when the consumer's channel or connection closes, and a consumer can also reject a message and ask for it to be requeued.<Ref name="rmq-acks" />
+- **Competing consumers.** Several consumers attached to one queue share its messages; RabbitMQ delivers to active consumers in round-robin fashion. This spreads work across consumers.<Ref name="rmq-consumers" url="https://www.rabbitmq.com/docs/consumers" title="Consumers" publisher="RabbitMQ (Broadcom)" accessDate="2026-12-08" />
+- **Ordering.** Redelivery can change the order that consumers observe, even though the broker dequeues in FIFO order.<Ref name="rmq-queues" />
+- **Replay.** Because RabbitMQ's queue types delete a message when a consumer is finished with it, consumed messages cannot be read again.<Ref name="rmq-streams" />
+
+## Event log
+
+In an event log, records are appended to the end of a log and stay there after they are read. The Apache Kafka documentation states that events in a topic can be read as often as needed and are not deleted after consumption; a per-topic setting decides how long they are kept.<Ref name="kafka-intro" url="https://kafka.apache.org/44/getting-started/introduction/" title="Introduction (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The broker default `log.retention.hours` is 168 (seven days).<Ref name="kafka-config" url="https://kafka.apache.org/44/configuration/broker-configs/" title="Broker Configs (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+- **Offsets instead of per-message acknowledgements.** A Kafka topic is divided into totally ordered partitions, and each partition is read by exactly one consumer in each consumer group at a time. A consumer's position in a partition is therefore a single integer, the offset of the next record to read.<Ref name="kafka-design" url="https://kafka.apache.org/44/design/design/" title="Design (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See [Kafka consumer group](/wiki/Kafka_consumer_group).
+- **Replay.** A consumer can move its offset back and read records again. The Kafka design document notes that this "violates the common contract of a queue" and gives the example of reprocessing records after fixing a bug in consumer code.<Ref name="kafka-design" />
+- **Ordering.** Records with the same key go to the same partition, and every consumer of a partition reads its records in the order they were written.<Ref name="kafka-intro" /> Order is defined per partition, not across a whole topic.
+- **Fan-out.** Topics are multi-subscriber: any number of consumer groups can read the same records independently.<Ref name="kafka-intro" />
+- **Compaction.** Besides deleting records by age or size, a log can be compacted, which keeps at least the last value for each key in a partition.<Ref name="kafka-design" /> A compacted log can act as the changelog of a table; see [Stream table duality](/wiki/Stream_table_duality).
+
+RabbitMQ streams follow the same model: an append-only log that consumers can read repeatedly until the messages expire, which RabbitMQ calls "non-destructive consumer semantics". Consumers attach at an offset, a timestamp or the start or end of the log.<Ref name="rmq-streams" />
+
+## Comparison
+
+| | Message queue | Event log |
+|---|---|---|
+| **Effect of consumption** | The message is removed once acknowledged<Ref name="rmq-acks" /> | The record stays; the consumer's position moves<Ref name="kafka-intro" /> |
+| **What the broker tracks** | The delivery and acknowledgement state of each message<Ref name="rmq-acks" /> | One offset per partition per consumer group<Ref name="kafka-design" /> |
+| **Removal of data** | Acknowledgement, or rejection without requeueing, after which the message is discarded or dead-lettered<Ref name="rmq-acks" /> | Retention by time or size, or compaction by key<Ref name="kafka-design" /> |
+| **Replay of consumed data** | Not possible<Ref name="rmq-streams" /> | Possible within retention, by resetting the offset<Ref name="kafka-design" /> |
+| **Several consumers of one stream of work** | Compete for messages; any consumer can take any message<Ref name="rmq-consumers" /> | Split partitions; a partition belongs to one consumer of the group at a time<Ref name="kafka-design" /> |
+| **Adding consumers** | Any number can share one queue<Ref name="rmq-consumers" /> | A consumer group uses at most one consumer per partition, so partitions bound its parallelism<Ref name="kafka-design" /> |
+| **Ordering** | Queue order, which redelivery can change<Ref name="rmq-queues" /> | Per partition<Ref name="kafka-intro" /> |
+| **Several independent readers** | A dedicated queue for each reader<Ref name="rmq-streams" /> | Several consumer groups on one topic<Ref name="kafka-intro" /> |
+
+## Systems that offer both
+
+The line between the two models is not the line between products:
+
+- **RabbitMQ** added streams to complement its queues, not to replace them. The documentation lists the use cases streams were built for: large fan-outs, replay, throughput and large backlogs.<Ref name="rmq-streams" />
+- **Apache Kafka** added **share groups** (KIP-932, "Queues for Kafka"), which was a preview in Kafka 4.1 and is production-ready from Kafka 4.2.<Ref name="kafka-upgrade" url="https://kafka.apache.org/44/getting-started/upgrade/" title="Upgrading (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In a share group, several consumers can read one partition, the group can have more consumers than the topic has partitions, records are acknowledged one by one, and delivery attempts are counted. A fetched record is held under a time-limited lock (30 seconds by default) and can be acknowledged, released for another attempt or rejected.<Ref name="kafka-design" /> Kafka 4.4 adds dead-letter queue support for share groups (KIP-1191).<Ref name="kafka-upgrade" />
+- **Apache Pulsar** expresses both models through subscription types. A unique subscription per consumer gives publish-subscribe fan-out; consumers that share a subscription name (shared, failover or key_shared) get queuing. Shared subscriptions do not guarantee ordering. By default, Pulsar deletes messages once all subscriptions have acknowledged them, and a namespace retention policy can keep acknowledged messages.<Ref name="pulsar" url="https://pulsar.apache.org/docs/concepts-messaging/" title="Messaging" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## When each fits
+
+The two models fit different needs, and the choice follows from the semantics above rather than from one being newer.
+
+- **A queue fits** when each message is a unit of work for any available worker, when the number of workers should change freely, and when individual messages need to be retried or set aside after failing. These are per-message features: acknowledgement, requeueing and dead-lettering in RabbitMQ, and individual acknowledgement and delivery counts in Kafka share groups.<Ref name="rmq-acks" /><Ref name="kafka-design" />
+- **A log fits** when several independent consumers need the same data, when consumers must be able to reprocess history, when order per key matters, and when the data is also a record of what happened. Stream processors use the log's replay to recover: [Apache Flink](/wiki/Apache_Flink) checkpointing requires a source that can replay records for some time, such as Kafka.<Ref name="kafka-intro" /><Ref url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/fault-tolerance/checkpointing/" title="Checkpointing (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+In a [streaming lakehouse](/wiki/Streaming_lakehouse), stream processors read event logs into tables such as [Apache Iceberg](/wiki/Apache_Iceberg) or [Delta Lake](/wiki/Delta_Lake). [Structured Streaming](/wiki/Structured_Streaming) records the offsets it processed in each trigger in its [checkpoint](/wiki/Streaming_checkpoint) and continues from there after a failure or a restart,<Ref url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#recovering-from-failures-with-checkpointing" title="Structured Streaming: Recovering from Failures with Checkpointing (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> which relies on the log keeping records after they are read. See [Exactly-once semantics](/wiki/Exactly-once_semantics).
+
+## See also
+
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [Kafka consumer group](/wiki/Kafka_consumer_group)
+- [Apache Pulsar](/wiki/Apache_Pulsar)
+- [Stream table duality](/wiki/Stream_table_duality)
+- [Stream processing](/wiki/Stream_processing)
+
+## References
+
+<References />

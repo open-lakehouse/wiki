@@ -1,0 +1,94 @@
+---
+title: Apache Kafka
+description: Apache Kafka is an open source distributed event streaming platform that stores streams of records in partitioned, replicated, append-only logs called topics, which many producers can write to and many consumers can read independently.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Kafka downloads page and the 4.0.0, 3.9.0, 4.2.0 and 4.4.0 release announcements; the Kafka 4.4 documentation (introduction, design, implementation, topic and consumer configs, KRaft, tiered storage, consumer rebalance protocol); the ASF incubator status page and committee data for Kafka; the NetDB 2011 Kafka paper; the Spark 4.3.0 Kafka integration guide and the Apache Iceberg Kafka Connect docs
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation); originally LinkedIn"
+  initial_release: 2011 (Apache Incubator)
+  latest_release: 4.4.0
+  latest_release_date: "2026-10-22"
+  written_in: Java, Scala
+  type_of: Distributed event streaming platform
+  license: Apache License 2.0
+  website: "[kafka.apache.org](https://kafka.apache.org)"
+  repo: "[github.com/apache/kafka](https://github.com/apache/kafka)"
+  related: "[Kafka Connect](/wiki/Kafka_Connect), [Kafka consumer group](/wiki/Kafka_consumer_group), [Structured Streaming](/wiki/Structured_Streaming), [Apache Flink](/wiki/Apache_Flink), [Redpanda](/wiki/Redpanda), [Apache Pulsar](/wiki/Apache_Pulsar)"
+navbox: true
+---
+
+**Apache Kafka** is an open source distributed event streaming platform that stores streams of records in partitioned, replicated, append-only logs called topics, which many producers can write to and many consumers can read independently.<Ref name="intro" url="https://kafka.apache.org/44/getting-started/introduction/" title="Introduction (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Unlike a traditional message queue, Kafka does not delete a record when it is read; it keeps records for a configured retention period, so the same data can be read again by other applications or replayed later. In an [open lakehouse](/wiki/Open_lakehouse), Kafka usually sits in front of the tables: it collects events and [change data capture](/wiki/Change_data_capture) streams, and stream processors or connectors write them into [open table formats](/wiki/Open_table_format) such as [Apache Iceberg](/wiki/Apache_Iceberg) and [Delta Lake](/wiki/Delta_Lake).
+
+## History
+
+Jay Kreps, Neha Narkhede and Jun Rao described Kafka in a 2011 paper, written at LinkedIn, as a distributed messaging system they had developed for collecting and delivering high volumes of log data with low latency.<Ref name="paper" url="https://www.microsoft.com/en-us/research/wp-content/uploads/2017/09/Kafka.pdf" title="Kafka: a Distributed Messaging System for Log Processing" author="Jay Kreps, Neha Narkhede, Jun Rao" publisher="NetDB '11, ACM" date="2011-06-12" accessDate="2026-12-08" /> Kafka entered the Apache Incubator on 4 July 2011 and graduated on 23 October 2012, becoming a top-level project of the [Apache Software Foundation](/wiki/Apache_Software_Foundation).<Ref name="incubator" url="https://incubator.apache.org/projects/kafka.html" title="Kafka Incubation Status" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Some milestones, from the project's release announcements and documentation:
+
+| Version | Released | Change |
+|---|---|---|
+| 0.9.0.0 | 2015-11-23 | First release with [Kafka Connect](/wiki/Kafka_Connect) (developed as "Copycat")<Ref name="rn090" url="https://archive.apache.org/dist/kafka/0.9.0.0/RELEASE_NOTES.html" title="Release Notes, Kafka 0.9.0.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="downloads" url="https://kafka.apache.org/community/downloads/" title="Downloads" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| 0.11.0.0 | 2017-06-28 | Idempotent producer and transactions across partitions<Ref name="downloads" /><Ref name="design" url="https://kafka.apache.org/44/design/design/" title="Design (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| 3.9.0 | 2024-11-06 | Tiered storage (KIP-405) production-ready<Ref name="b39" url="https://kafka.apache.org/blog/2024/11/06/apache-kafka-3.9.0-release-announcement/" title="Apache Kafka 3.9.0 Release Announcement" publisher="Apache Software Foundation" date="2024-11-06" accessDate="2026-12-08" /> |
+| 4.0.0 | 2025-03-18 | First major release to run entirely without Apache ZooKeeper (KRaft mode only); next-generation consumer rebalance protocol (KIP-848) generally available<Ref name="b40" url="https://kafka.apache.org/blog/2025/03/18/apache-kafka-4.0.0-release-announcement/" title="Apache Kafka 4.0.0 Release Announcement" publisher="Apache Software Foundation" date="2025-03-18" accessDate="2026-12-08" /> |
+| 4.2.0 | 2026-02-17 | Share groups ("Kafka Queues", KIP-932) production-ready<Ref name="b42" url="https://kafka.apache.org/blog/2026/02/17/apache-kafka-4.2.0-release-announcement/" title="Apache Kafka 4.2.0 Release Announcement" publisher="Apache Software Foundation" date="2026-02-17" accessDate="2026-12-08" /> |
+| 4.4.0 | 2026-10-22 | Latest release at the time of writing<Ref name="downloads" /> |
+
+## How Kafka works
+
+### Records, topics and partitions
+
+A Kafka record (also called an event or message) has a key, a value, a timestamp and optional headers. Producers write records and consumers read them; the two are decoupled, and producers never wait for consumers.<Ref name="intro" /> Records are stored in **topics**. A topic is split into **partitions** spread across brokers, so that clients can read and write many partitions on many brokers in parallel. Records with the same key go to the same partition, and every consumer of a partition reads its records in the order they were written.<Ref name="intro" />
+
+Each partition is a log: an ordered sequence in which every record has a numeric **offset**. A consumer fetches from a position in the log and can move that position back to read data again.<Ref name="design" /> Ordering is per partition; Kafka gives no order across the partitions of a topic.
+
+### Retention and log compaction
+
+Retention is set per topic. With the default `cleanup.policy` of `delete`, Kafka discards old log segments when they exceed `retention.ms` (default 604800000 ms, 7 days) or the size limit. With `compact`, Kafka keeps at least the latest record for each key instead; a record with a key and a null value is a **tombstone** that deletes the key.<Ref name="topicconfigs" url="https://kafka.apache.org/44/configuration/topic-configs/" title="Topic Configs (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="design" /> Compaction never reorders records or changes their offsets.<Ref name="design" /> A compacted topic is the log form of a table, which is the idea behind [stream table duality](/wiki/Stream_table_duality).
+
+With **tiered storage**, a broker keeps recent segments on local disk and moves completed segments to a remote store, such as HDFS or an object store. Tiered storage is off by default, and Kafka provides no out-of-the-box implementation of the remote storage plugin (`RemoteStorageManager`); one must be configured.<Ref name="tiered" url="https://kafka.apache.org/44/operations/tiered-storage/" title="Tiered Storage (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### Brokers, replication and KRaft
+
+A Kafka cluster is a set of servers. Brokers form the storage layer; other servers may run [Kafka Connect](/wiki/Kafka_Connect).<Ref name="intro" /> Each partition is replicated: one replica is the leader and the others follow it. A record counts as committed only when all in-sync replicas (ISR) of the partition have it, and consumers see only committed records. A producer chooses how long to wait with its `acks` setting, and the topic setting `min.insync.replicas` sets how many in-sync replicas an `acks=all` write needs.<Ref name="design" /><Ref name="topicconfigs" />
+
+Cluster metadata is managed by **controllers** using a Raft-based quorum, a mode called KRaft. A server's `process.roles` makes it a broker, a controller or both; a majority of controllers must be alive for the cluster to stay available.<Ref name="kraft" url="https://kafka.apache.org/44/operations/kraft/" title="KRaft (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Earlier versions stored metadata in Apache ZooKeeper; Kafka 4.0 removed that mode.<Ref name="b40" />
+
+### Consumers
+
+Consumers pull data from brokers instead of having it pushed to them, so a slow consumer falls behind and catches up rather than being overwhelmed.<Ref name="design" /> Consumers that share a `group.id` form a [consumer group](/wiki/Kafka_consumer_group), which divides a topic's partitions among its members and stores their committed offsets in Kafka. Share groups, production-ready since 4.2, let several consumers read the same partition and acknowledge records one by one, for queue-like workloads.<Ref name="design" /><Ref name="b42" /> See [Message queue vs event log](/wiki/Message_queue_vs_event_log).
+
+### Delivery guarantees
+
+The producer can be idempotent: the broker assigns it an ID and drops duplicates by sequence number, so retries do not duplicate records. A producer can also write to several partitions in one transaction. A consume-transform-produce application can commit its consumer offsets in the same transaction as its output, which gives [exactly-once](/wiki/Exactly-once_semantics) processing from Kafka to Kafka; consumers that set `isolation.level=read_committed` skip records of aborted transactions.<Ref name="design" /><Ref name="consumerconfigs" url="https://kafka.apache.org/44/configuration/consumer-configs/" title="Consumer Configs (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## APIs and components
+
+Kafka has five core Java and Scala APIs: Admin, Producer, Consumer, Kafka Streams (a library for stream processing applications, with state, windowing and joins) and Kafka Connect (reusable connectors to and from other systems).<Ref name="intro" /> MirrorMaker, which replicates topics, consumer group offsets and ACLs between clusters, is built on Kafka Connect.<Ref name="georep" url="https://kafka.apache.org/44/operations/geo-replication-cross-cluster-data-mirroring/" title="Geo-Replication (Cross-Cluster Data Mirroring) (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Kafka ships Java and Scala clients; clients for Go, Python, C/C++ and other languages come from the wider Kafka community.<Ref name="intro" />
+
+## Use in an open lakehouse
+
+Kafka is a common source for streaming writes into lakehouse tables. Two patterns are documented by the engines and formats themselves:
+
+- **A stream processor reads Kafka and writes tables.** [Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark) has a Kafka source and sink (`spark-sql-kafka-0-10`). The source tracks offsets in the query's [streaming checkpoint](/wiki/Streaming_checkpoint) and does not commit offsets to Kafka; each query gets its own generated consumer group id. The Kafka sink is at least once, so records written back to Kafka may be duplicated.<Ref name="spark" url="https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-kafka-integration.html" title="Structured Streaming + Kafka Integration Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Apache Flink](/wiki/Apache_Flink) is used the same way.
+- **A sink connector writes tables directly.** The Apache Iceberg Sink Connector for Kafka Connect writes topics into Iceberg tables, coordinates commits centrally, and supports exactly-once delivery, multi-table fan-out and automatic table creation and schema evolution.<Ref name="iceberg" url="https://iceberg.apache.org/docs/latest/kafka-connect/" title="Kafka Connect (Apache Iceberg 1.12.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+A topic and a table keep history differently. A topic with the `delete` policy drops segments after its retention period (seven days by default), while a table keeps every row until it is deleted or its old snapshots expire. Landing the stream in a table makes the full history available to batch and interactive engines, while the topic keeps serving low-latency consumers.<Ref name="topicconfigs" />
+
+## See also
+
+- [Kafka Connect](/wiki/Kafka_Connect)
+- [Kafka consumer group](/wiki/Kafka_consumer_group)
+- [Schema registry](/wiki/Schema_registry)
+- [Debezium](/wiki/Debezium)
+- [Redpanda](/wiki/Redpanda)
+- [Apache Pulsar](/wiki/Apache_Pulsar)
+- [Stream processing](/wiki/Stream_processing)
+- [Streaming lakehouse](/wiki/Streaming_lakehouse)
+
+## References
+
+<References />

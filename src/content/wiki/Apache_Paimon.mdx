@@ -1,0 +1,119 @@
+---
+title: Apache Paimon
+description: Apache Paimon is an open source lake format that stores tables as files in a data lake and combines them with log-structured merge-trees, so that primary-key tables can take streaming updates and serve both streaming and batch reads.
+categories: [Table formats, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Paimon 2.1 documentation at tag release-2.1.1 of apache/paimon (basic concepts, primary-key tables, merge engines, changelog producers, table modes, Iceberg compatibility, ecosystem), the apache/paimon GitHub releases, the Apache Incubator Paimon status page, the ASF announcement of 16 April 2024 and FLIP-188 on the Flink wiki
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation)"
+  latest_release: 2.1.1
+  latest_release_date: "2026-11-25"
+  written_in: Java
+  type_of: Lake format for streaming and batch tables
+  license: Apache License 2.0
+  website: "[paimon.apache.org](https://paimon.apache.org)"
+  repo: "[github.com/apache/paimon](https://github.com/apache/paimon)"
+  related: "[Apache Flink](/wiki/Apache_Flink), [Apache Spark](/wiki/Apache_Spark), [Apache Iceberg](/wiki/Apache_Iceberg), [Apache Fluss](/wiki/Apache_Fluss)"
+navbox: true
+---
+
+**Apache Paimon** is an open source lake format that stores tables as files in a data lake and combines them with log-structured merge-trees, so that primary-key tables can take streaming updates and serve both streaming and batch reads.<Ref name="asf-tlp" url="https://news.apache.org/foundation/entry/apache-software-foundation-announces-new-top-level-project-apache-paimon" title="Apache Software Foundation Announces New Top-Level Project Apache Paimon" publisher="Apache Software Foundation" date="2024-04-16" accessDate="2026-12-08" /> It was first developed in the [Apache Flink](/wiki/Apache_Flink) community as Flink Table Store, and is now a top-level project of the Apache Software Foundation. Paimon sits in the same layer of a lakehouse as the other [open table formats](/wiki/Open_table_format), but its design starts from streaming ingestion of upserts and change data rather than from batch writes.
+
+## History
+
+Paimon began as a proposal in the Flink project. FLIP-188, "Introduce Built-in Dynamic Table Storage", proposed storage built into Flink SQL that would hold a [Flink dynamic table](/wiki/Stream_table_duality) as both a changelog and a queryable table, so that intermediate results of a streaming pipeline would no longer need a message queue plus a second, queryable copy.<Ref name="flip188" url="https://cwiki.apache.org/confluence/display/FLINK/FLIP-188%3A+Introduce+Built-in+Dynamic+Table+Storage" title="FLIP-188: Introduce Built-in Dynamic Table Storage" author="Jingsong Lee" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The resulting subproject was called Flink Table Store.<Ref name="asf-tlp" />
+
+The project entered the Apache Incubator under the name Paimon on 2023-03-12 and graduated on 2024-03-21.<Ref name="incubator" url="https://incubator.apache.org/projects/paimon.html" title="Apache Paimon Project Incubation Status" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The ASF announced it as a top-level project on 16 April 2024.<Ref name="asf-tlp" /> The latest release on 2026-12-08 is 2.1.1, a patch release in the 2.1 series published on 2026-11-25.<Ref name="rel" url="https://github.com/apache/paimon/releases/tag/release-2.1.1" title="Release 2.1.1" publisher="Apache Software Foundation (GitHub)" date="2026-11-25" accessDate="2026-12-08" />
+
+## Table types
+
+A Paimon table combines a schema, a history of snapshots and the files that those snapshots reference. Paimon has two main table types:<Ref name="basic" url="https://paimon.apache.org/docs/2.1/concepts/basic-concepts" title="Basic Concepts (Paimon 2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Table type | Behaviour | Typical use |
+|---|---|---|
+| Append table | Stores incoming rows without merging them by key | Event logs and batch datasets |
+| Primary-key table | Merges records with the same key according to the table's merge engine | Change data capture (CDC), upserts, updates to an entity |
+
+Like other lake formats, Paimon keeps its metadata as files. Each committed snapshot is a file named `snapshot-<id>` that points to a schema and to manifest lists; manifests record which data files were added or removed. Publishing a snapshot makes all its changes visible at once, and older snapshots can be kept for time travel.<Ref name="basic" />
+
+## How primary-key tables work
+
+A primary-key table keeps one logical row per key. A table, or each partition of a partitioned table, is divided into **buckets**, and each bucket has its own log-structured merge-tree (LSM tree) of data files. Writers buffer records, sort them by key and flush them as new files; compaction later merges files to reduce the work of future reads.<Ref name="pk" url="https://paimon.apache.org/docs/2.1/primary-key-table/" title="Primary-Key Tables (Paimon 2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Several physical versions of a row can exist in the files until a read or a compaction merges them.<Ref name="pk" />
+
+Buckets can be fixed, where a hash of the bucket key picks the bucket, or dynamic, where Paimon assigns keys to buckets and tracks the assignment in an index. Omitting the `bucket` option on a primary-key table selects dynamic buckets.<Ref name="pk" /><Ref name="basic" />
+
+### Merge engines
+
+The `merge-engine` table option decides how records with the same key form one row.<Ref name="merge" url="https://paimon.apache.org/docs/2.1/primary-key-table/merge-engine/" title="Merge Engines (Paimon 2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Merge engine | Result for the same key |
+|---|---|
+| `deduplicate` (default) | Keep the latest row; a final delete or update-before record removes the row |
+| `partial-update` | Update only the fields that are not null in the new record |
+| `aggregation` | Combine each value field with a configured function, such as a sum or a maximum |
+| `first-row` | Keep the first row and ignore later rows for the key |
+
+"Latest" follows Paimon's record order; a sequence field can set the order when arrival order is not the business order.<Ref name="merge" />
+
+### Table modes
+
+How the versions of a row are resolved is set by table options rather than one switch. The default is merge-on-read, where readers merge overlapping sorted runs. Setting `full-compaction.delta-commits = 1` gives copy-on-write behaviour, where each commit is fully compacted. Setting `deletion-vectors.enabled = true` gives merge-on-write, where writers look up earlier rows and mark them invalid in [deletion vectors](/wiki/Deletion_vector).<Ref name="mode" url="https://paimon.apache.org/docs/2.1/primary-key-table/table-mode" title="Table Mode (Paimon 2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The trade-offs are the same ones described in [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read).
+
+## Streaming reads and changelog producers
+
+The merge engine defines what is stored; the `changelog-producer` option defines what streaming readers receive. A full changelog carries the old row as well as the new one, which a downstream aggregation needs in order to retract a previous value.<Ref name="changelog" url="https://paimon.apache.org/docs/2.1/primary-key-table/changelog-producer" title="Changelog Producer (Paimon 2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Producer | Where the old values come from |
+|---|---|
+| `none` (default) | Nowhere; readers get upserts, and the consumer keeps state if it needs old values |
+| `input` | The source, which must already supply complete before and after records, such as database CDC |
+| `lookup` | A lookup of existing rows during compaction |
+| `full-compaction` | The difference between the results of successive full compactions |
+
+Tables with deletion vectors support `none`, `input` and `lookup`, but not `full-compaction`.<Ref name="changelog" />
+
+## Example
+
+A Flink SQL primary-key table with four fixed buckets and the default merge engine. The second insert replaces the first row for the same key:<Ref name="pk" />
+
+```sql
+CREATE TABLE orders (
+    order_id BIGINT,
+    customer_id BIGINT,
+    amount DECIMAL(12, 2),
+    PRIMARY KEY (order_id) NOT ENFORCED
+) WITH (
+    'bucket' = '4'
+);
+
+INSERT INTO orders VALUES (1, 101, 12.00);
+INSERT INTO orders VALUES (1, 101, 15.00);
+
+SELECT * FROM orders;
+-- 1, 101, 15.00
+```
+
+## Engines and Iceberg compatibility
+
+Paimon ships connectors for [Apache Flink](/wiki/Apache_Flink), [Apache Spark](/wiki/Apache_Spark) (including [Structured Streaming](/wiki/Structured_Streaming)) and [Apache Hive](/wiki/Apache_Hive), and its documentation describes integrations with [Trino](/wiki/Trino), StarRocks, Apache Doris and others; integrations maintained outside the project have their own release cycles.<Ref name="eco" url="https://paimon.apache.org/docs/2.1/ecosystem/" title="Ecosystem (Paimon 2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Paimon can also publish [Apache Iceberg](/wiki/Apache_Iceberg) metadata that points to its existing data files, so that engines can read a Paimon table through an Iceberg connector while Paimon keeps managing writes and compaction. Publication is off by default and is enabled with the table option `metadata.iceberg.storage`; no data is copied.<Ref name="iceberg" url="https://paimon.apache.org/docs/2.1/iceberg/" title="Iceberg Compatibility (Paimon 2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Use in an open lakehouse
+
+Paimon is mostly used where a lake table has to absorb a continuous stream of updates, such as CDC from an operational database, and be read both as a table and as a stream of changes. In that role it overlaps with [Apache Hudi](/wiki/Apache_Hudi) merge-on-read tables and with streaming writes to [Delta Lake](/wiki/Delta_Lake) or Iceberg. [Apache Fluss](/wiki/Apache_Fluss) can tier its real-time data into Paimon tables.<Ref url="https://fluss.apache.org/docs/1.0/streaming-lakehouse/overview/" title="Lakehouse Overview (Fluss 1.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See also [Streaming lakehouse](/wiki/Streaming_lakehouse).
+
+## See also
+
+- [Open table format](/wiki/Open_table_format)
+- [Apache Fluss](/wiki/Apache_Fluss)
+- [Apache Flink](/wiki/Apache_Flink)
+- [Stream table duality](/wiki/Stream_table_duality)
+- [Change data capture](/wiki/Change_data_capture)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+
+## References
+
+<References />

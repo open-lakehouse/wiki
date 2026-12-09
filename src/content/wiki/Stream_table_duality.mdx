@@ -1,0 +1,90 @@
+---
+title: Stream table duality
+description: Stream table duality is the idea that a stream of changes and a table are two views of the same data. Replaying a changelog stream rebuilds the table, and recording every change to a table produces the stream.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Kafka Streams 4.4 core concepts and DSL pages, the Kafka 4.4 design page (log compaction), the Apache Flink 2.3 "Dynamic Tables" page, the Spark 4.3.0 Structured Streaming programming guide (basic concepts, output modes), the Paimon 2.1 changelog producer page and the Fluss 1.0 primary key table page
+infobox:
+  type: concept
+  also_known_as: Stream-table duality, table-stream duality
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Changelog stream, table (current value per key), conversion in both directions
+  implementations: "Kafka Streams (KStream, KTable), [Apache Flink](/wiki/Apache_Flink) dynamic tables, [Structured Streaming](/wiki/Structured_Streaming), [Apache Paimon](/wiki/Apache_Paimon), [Apache Fluss](/wiki/Apache_Fluss)"
+  related: "[Change data capture](/wiki/Change_data_capture), [Materialized view](/wiki/Materialized_view), [Message queue vs event log](/wiki/Message_queue_vs_event_log), [Output mode](/wiki/Output_mode)"
+navbox: true
+---
+
+**Stream table duality** is the idea that a stream of changes and a table are two views of the same data. Replaying a changelog stream from the beginning rebuilds the table, and recording every change to a table produces the stream.<Ref name="ks" url="https://kafka.apache.org/44/streams/core-concepts/" title="Kafka Streams Core Concepts (Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The term is used most in the [Apache Kafka](/wiki/Apache_Kafka) Streams documentation, but the same model underlies [Apache Flink](/wiki/Apache_Flink) dynamic tables, Spark [Structured Streaming](/wiki/Structured_Streaming), [change data capture](/wiki/Change_data_capture) and streaming table formats such as [Apache Paimon](/wiki/Apache_Paimon). It explains why a streaming engine can run SQL over a stream and why a table can feed a stream.
+
+## The two directions
+
+The Kafka Streams documentation states the duality as two observations:<Ref name="ks" />
+
+- **Stream as table.** A stream can be read as the changelog of a table, where each record is one change to the table's state. Replaying the changelog from beginning to end reconstructs the table. Aggregating a stream, for example counting page views per user, also yields a table.
+- **Table as stream.** A table is a snapshot, at one point in time, of the latest value for each key in a stream. Iterating over the table, or emitting each change as it happens, turns it back into a stream.
+
+The same documentation notes that this mechanism is how databases are replicated with change data capture, and how Kafka Streams replicates its state stores for fault tolerance.<Ref name="ks" />
+
+## Example
+
+Page views per user, as a table and as the changelog that builds it:
+
+| Time | Event | Table after the event | Changelog record |
+|---|---|---|---|
+| 1 | alice views a page | alice: 1 | (alice, 1) |
+| 2 | bob views a page | alice: 1, bob: 1 | (bob, 1) |
+| 3 | alice views a page | alice: 2, bob: 1 | (alice, 2) |
+
+Replaying the changelog records in order, and keeping the last value for each key, gives the final table. This is also what Kafka's log compaction keeps: at least the last known value for each key in a topic partition.<Ref name="compaction" url="https://kafka.apache.org/44/design/design/" title="Design: Log Compaction (Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+In Kafka Streams, the conversions are explicit methods:<Ref name="dsl" url="https://kafka.apache.org/44/streams/developer-guide/dsl-api/" title="Streams DSL (Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```java
+KTable<String, Long> counts = pageViews  // KStream<String, String>, keyed by user
+    .groupByKey()
+    .count();                            // stream to table
+KStream<String, Long> updates = counts.toStream();  // table to its changelog stream
+```
+
+## How records are interpreted
+
+A stream of key-value records can mean two different things, and every implementation has to say which one it carries. Kafka Streams draws the line between two abstractions:<Ref name="dsl" />
+
+| Abstraction | A record means | A later record with the same key |
+|---|---|---|
+| `KStream` (record stream) | An independent fact, like a new row in an append-only ledger | Is another fact; nothing is replaced (an `INSERT`) |
+| `KTable` (changelog stream) | An update to the value of its key | Replaces the earlier value (an upsert); a `null` value is a tombstone that deletes the key |
+
+`GlobalKTable` is also a changelog stream, but each application instance holds a full copy of it instead of only its own partitions.<Ref name="dsl" />
+
+Flink describes the same choice as encodings of a dynamic table's changes. An **append-only stream** carries only inserts. A **retract stream** carries add and retract messages, so an update is a retraction of the old row and an addition of the new one. An **upsert stream** carries upsert and delete messages keyed by a unique key, so an update is a single message; the consumer must know the key to apply it.<Ref name="flink" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/sql-table-concepts/dynamic_tables/" title="Dynamic Tables (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Paimon's changelog producers and Fluss's `update_before` and `update_after` change types make the same distinction between upserts and full changelogs with before images.<Ref name="paimon" url="https://paimon.apache.org/docs/2.1/primary-key-table/changelog-producer" title="Changelog Producer (Paimon 2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="fluss" url="https://fluss.apache.org/docs/1.0/table-design/table-types/pk-table/" title="Primary Key Table (Fluss 1.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Implementations compared
+
+| System | Stream side | Table side | How one becomes the other |
+|---|---|---|---|
+| Kafka Streams | `KStream`<Ref name="dsl" /> | `KTable`, `GlobalKTable`<Ref name="dsl" /> | Aggregations and `toTable()` turn a stream into a table; `toStream()` gives a table's changelog<Ref name="dsl" /> |
+| Apache Flink (Table API and SQL) | A stream, read as a dynamic table<Ref name="flink" /> | A dynamic table, the result of a continuous query<Ref name="flink" /> | Changes are encoded as an append-only, retract or upsert stream when written out<Ref name="flink" /> |
+| Spark Structured Streaming | The input stream, treated as an unbounded input table that is continuously appended<Ref name="spark" url="https://spark.apache.org/docs/4.3.0/streaming/getting-started.html" title="Structured Streaming Programming Guide: Getting Started (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | The result table of the query<Ref name="spark" /> | The [output mode](/wiki/Output_mode) (append, update or complete) decides which result rows are written each trigger<Ref name="spark" /> |
+| Apache Paimon | Streaming reads of a primary-key table's changes<Ref name="paimon" /> | The primary-key table | The `changelog-producer` option decides whether readers get upserts or a full changelog<Ref name="paimon" /> |
+| Apache Fluss | The changelog in the LogStore, readable as `T$changelog`<Ref name="fluss" /> | The primary-key table in the KvStore<Ref name="fluss" /> | The default read of a primary-key table is a snapshot followed by the changelog<Ref name="fluss" /> |
+
+Flink's documentation describes a continuous query on a dynamic table as very similar to a query that defines a [materialized view](/wiki/Materialized_view), and its result as always equivalent to the same query run in batch mode on a snapshot of the inputs.<Ref name="flink" /> Spark's guide makes the matching point from the other side: Structured Streaming does not materialize the whole input table, but keeps only the intermediate state it needs to update the result.<Ref name="spark" />
+
+## Use in an open lakehouse
+
+In a lakehouse, the duality is what connects event logs to tables. CDC tools turn a database table into a changelog stream; a streaming job or a table format with primary keys turns that stream back into a table in the lake; and the table's change feed can drive the next stream. See [Change data capture](/wiki/Change_data_capture), [Streaming lakehouse](/wiki/Streaming_lakehouse) and [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read) for how table formats store the updates.
+
+## See also
+
+- [Stream processing](/wiki/Stream_processing)
+- [Message queue vs event log](/wiki/Message_queue_vs_event_log)
+- [Change data capture](/wiki/Change_data_capture)
+- [Output mode](/wiki/Output_mode)
+- [Apache Paimon](/wiki/Apache_Paimon)
+- [Apache Fluss](/wiki/Apache_Fluss)
+
+## References
+
+<References />

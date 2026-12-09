@@ -24,6 +24,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Apache Iceberg",
       "Delta Lake",
       "Apache Hudi",
+      "Apache Paimon",
       "Apache Parquet",
       "Apache XTable",
       "Delta UniForm",
@@ -91,6 +92,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     links: [
       "Apache Spark",
       "Spark Connect",
+      "Apache Flink",
       "DuckDB",
       "Trino",
       "Apache Hive",
@@ -164,6 +166,8 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     links: [
       "Stream processing",
       "Streaming lakehouse",
+      "Stream table duality",
+      "Message queue vs event log",
       "Watermark",
       "Late data",
       "Backpressure",
@@ -171,6 +175,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["Trigger (Structured Streaming)", "Trigger"],
       ["TransformWithState", "transformWithState"],
       ["MapGroupsWithState and flatMapGroupsWithState", "mapGroupsWithState"],
+      ["Flink checkpoint and savepoint", "Flink checkpoints and savepoints"],
       "Incremental processing",
       "Change data capture",
       "Debezium",
@@ -180,6 +185,18 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["AUTO CDC (Spark Declarative Pipelines)", "AUTO CDC"],
       "Lambda architecture",
       "Kappa architecture",
+    ],
+  },
+  {
+    group: "Streaming platforms",
+    links: [
+      "Apache Kafka",
+      "Kafka Connect",
+      "Kafka consumer group",
+      "Schema registry",
+      "Apache Pulsar",
+      "Redpanda",
+      "Apache Fluss",
     ],
   },
   {

@@ -1,0 +1,80 @@
+---
+title: Redpanda
+description: Redpanda is a streaming data platform from Redpanda Data that implements the Apache Kafka protocol, so Kafka clients and tools can use it, with a broker written in C++ that replicates each partition with the Raft consensus algorithm.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Redpanda 26.3 docs (architecture, Kafka compatibility, Schema Registry, Iceberg topics, licensing and enterprise features) and release notes (v26.3.1); the redpandadata/redpanda image tags on Docker Hub; the redpanda-data/redpanda GitHub repository (archive status, README, licenses/bsl.md, licenses/README.md, releases); the Redpanda Community Edition License (last updated 2026-11-05); the Redpanda blog post of 2020-11-12; the Apache Kafka 4.4 docs
+infobox:
+  type: software
+  developer: Redpanda Data, Inc.
+  initial_release: 2020 (source published November 2020)
+  latest_release: "26.3.1"
+  latest_release_date: "2026-11-20"
+  written_in: C++
+  type_of: Kafka-compatible streaming data platform
+  license: Redpanda Community Edition License (proprietary, from 2026); earlier versions under Business Source License 1.1 and the Redpanda Community License
+  website: "[redpanda.com](https://www.redpanda.com)"
+  repo: "[github.com/redpanda-data/redpanda](https://github.com/redpanda-data/redpanda) (archived)"
+  related: "[Apache Kafka](/wiki/Apache_Kafka), [Apache Pulsar](/wiki/Apache_Pulsar), [Schema registry](/wiki/Schema_registry), [Apache Iceberg](/wiki/Apache_Iceberg)"
+navbox: true
+---
+
+**Redpanda** is a streaming data platform from Redpanda Data that implements the [Apache Kafka](/wiki/Apache_Kafka) protocol, so Kafka clients and tools can use it, with a broker written in C++ that replicates each partition with the Raft consensus algorithm.<Ref name="arch" url="https://docs.redpanda.com/current/get-started/architecture/" title="How Redpanda Works (Redpanda 26.3)" publisher="Redpanda Data" accessDate="2026-12-08" /><Ref name="repo" url="https://github.com/redpanda-data/redpanda" title="redpanda-data/redpanda" publisher="GitHub" accessDate="2026-12-08" /> It is a single binary that also contains a [schema registry](/wiki/Schema_registry) and an HTTP proxy, and it can write topics to object storage, including as [Apache Iceberg](/wiki/Apache_Iceberg) tables. Redpanda is not open source: its source was published under the [Business Source License](/wiki/Business_Source_License) from 2020, and by November 2026 it was licensed under the proprietary Redpanda Community Edition License.
+
+## Architecture
+
+Redpanda describes itself, at its core, as a fault-tolerant transaction log for event streams that producers and consumers use through the Kafka API.<Ref name="arch" />
+
+- **Partitions and Raft.** Topics are split into partitions spread across brokers. Every partition is a Raft group with one elected leader and zero or more followers, as set by the topic's replication factor; a write is committed when a majority of replicas have it. A group of 2f+1 replicas tolerates f failures.<Ref name="arch" /> This replaces the in-sync replica (ISR) mechanism of Apache Kafka: Redpanda accepts `min.insync.replicas` and `unclean.leader.election.enable` so that Kafka tools keep working, but these settings have no effect.<Ref name="compat" url="https://docs.redpanda.com/current/develop/kafka-clients/" title="Kafka Compatibility (Redpanda 26.3)" publisher="Redpanda Data" accessDate="2026-12-08" />
+- **Controller partition.** Cluster metadata, such as topic and user creation, is stored in a system partition, the controller partition, replicated by a Raft group of all brokers. Redpanda does not use ZooKeeper.<Ref name="repo" />
+- **Thread per core.** Redpanda uses the Seastar library to pin one application thread to each CPU core and to pass messages between them, which avoids context switches and locks.<Ref name="arch" />
+- **Tiered storage.** Log segments can be offloaded to object storage in near real time, per topic, for long-term retention and disaster recovery.<Ref name="arch" />
+
+## Kafka compatibility
+
+Redpanda states that Kafka clients for protocol version 0.11 or later work with it with minimal or no changes.<Ref name="compat" /> The documentation lists these exceptions, among others:<Ref name="compat" />
+
+- A SASL user can have only one SCRAM mechanism (SCRAM-SHA-256 or SCRAM-SHA-512), not both.
+- The HTTP Proxy does not create or delete topics or ACLs.
+- The Kafka request-rate quota (`request_percentage`) is not supported; byte-rate and topic-mutation quotas are.
+- Several Kafka topic settings are accepted but ignored because the mechanism they configure does not exist in Redpanda.
+
+Version 26.3.1 added `ConsumerGroupDescribe` for the broker-side consumer group protocol of KIP-848, when that protocol is enabled.<Ref name="rn" url="https://docs.redpanda.com/streaming/current/reference/releases/redpanda/" title="Redpanda release notes (v26.3.1)" publisher="Redpanda Data" accessDate="2026-12-08" />
+
+## Comparison with Apache Kafka
+
+|  | Redpanda | Apache Kafka 4.4 |
+|---|---|---|
+| **Language** | C++<Ref name="repo" /> | Java and Scala<Ref name="krepo" url="https://github.com/apache/kafka" title="apache/kafka" publisher="GitHub" accessDate="2026-12-08" /> |
+| **Partition replication** | Raft per partition<Ref name="arch" /> | Leader and in-sync replicas<Ref name="kdesign" url="https://kafka.apache.org/44/design/design/" title="Design (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Cluster metadata** | Controller partition, a Raft group of all brokers<Ref name="arch" /> | KRaft controllers; ZooKeeper mode was removed in 4.0<Ref name="kup" url="https://kafka.apache.org/44/getting-started/upgrade/" title="Upgrading (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Schema registry** | Built in<Ref name="sr" url="https://docs.redpanda.com/current/manage/schema-reg/schema-reg-overview/" title="Redpanda Schema Registry (Redpanda 26.3)" publisher="Redpanda Data" accessDate="2026-12-08" /> | Not included; provided by separate projects such as Confluent Schema Registry<Ref url="https://github.com/confluentinc/schema-registry/blob/master/README.md" title="confluentinc/schema-registry README" publisher="Confluent" accessDate="2026-12-08" /> |
+| **Tiered storage** | Enterprise feature<Ref name="lic" url="https://docs.redpanda.com/current/get-started/licensing/overview/" title="Redpanda Licenses and Enterprise Features (Redpanda 26.3)" publisher="Redpanda Data" accessDate="2026-12-08" /> | Included, off by default (`remote.log.storage.system.enable`)<Ref name="kts" url="https://kafka.apache.org/44/operations/tiered-storage/" title="Tiered Storage (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **License** | Redpanda Community Edition License<Ref name="ce" url="https://www.redpanda.com/legal/redpanda-community-edition-license" title="Redpanda Community Edition License" publisher="Redpanda Data" date="2026-11-05" accessDate="2026-12-08" /> | Apache License 2.0<Ref name="krepo" /> |
+
+## Licensing
+
+Redpanda Data published the Redpanda source code in November 2020 under the Business Source License (BSL) 1.1, saying the intent was to stop cloud providers from offering it as a service.<Ref name="blog" url="https://www.redpanda.com/blog/bsl-source-available-license" title="Redpanda is now free and Source Available" author="Alexander Gallego" publisher="Redpanda Data" date="2020-11-12" accessDate="2026-12-08" /> In the repository, the BSL covered the core, with an Additional Use Grant that allowed any use except a "Streaming or Queuing Service" offered to third parties, and a Change Date four years after each release, when that release converted to the Apache License 2.0. Enterprise features were under a separate Redpanda Community License (RCL).<Ref name="bsl" url="https://github.com/redpanda-data/redpanda/blob/dev/licenses/bsl.md" title="Redpanda Business Source License 1.1 (licenses/bsl.md)" publisher="Redpanda Data" accessDate="2026-12-08" /><Ref name="lic-faq" url="https://github.com/redpanda-data/redpanda/blob/dev/licenses/README.md" title="licenses/README.md" publisher="Redpanda Data" accessDate="2026-12-08" />
+
+In November 2026 the GitHub repository was archived and made read-only. Its README now says that Redpanda Community Edition is licensed under the Redpanda Community Edition License, and moves issues to a separate community repository; the last release published there is v26.2.2, of 2026-08-22.<Ref name="repo" /> The Community Edition License, last updated 2026-11-05, is a proprietary license: it allows free use, including in production, on up to 50 cores across an organization, forbids offering Redpanda as a commercial streaming or queuing service, and forbids modifying the software or creating derivative works.<Ref name="ce" /> An Enterprise Edition license key removes the core limit and enables enterprise features such as tiered storage, Iceberg topics, role-based access control and server-side schema ID validation.<Ref name="lic" /> From 26.3, a cluster over 50 cores without a license is reported as a license violation and cannot be upgraded to the next feature release.<Ref name="rn" />
+
+Releases are also published as container images; on 2026-12-08 the `latest` tag of the `redpandadata/redpanda` image on Docker Hub pointed at the same image as v26.3.1.<Ref name="docker" url="https://hub.docker.com/r/redpandadata/redpanda/tags" title="redpandadata/redpanda tags" publisher="Docker Hub" accessDate="2026-12-08" />
+
+## Use in an open lakehouse
+
+Redpanda's Iceberg topics write topic data to object storage as Apache Iceberg tables, registered either in the same bucket or through an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), so that query engines can read the stream as a table without a separate ingestion job.<Ref name="iceberg" url="https://docs.redpanda.com/current/manage/iceberg/about-iceberg-topics/" title="About Iceberg Topics (Redpanda 26.3)" publisher="Redpanda Data" accessDate="2026-12-08" /> In `key_value` mode the table has a column for record metadata, including the key, and a binary column for the value; in `value_schema_id_prefix` mode the columns follow the topic's schema in the built-in schema registry.<Ref name="iceberg" /> Iceberg topics are an enterprise feature.<Ref name="lic" />
+
+Because Redpanda speaks the Kafka protocol, engines that read Kafka, such as [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming) and [Apache Flink](/wiki/Apache_Flink), and [Kafka Connect](/wiki/Kafka_Connect) connectors, can also use Redpanda as a source or sink, within the compatibility exceptions above.
+
+## See also
+
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [Apache Pulsar](/wiki/Apache_Pulsar)
+- [Schema registry](/wiki/Schema_registry)
+- [Business Source License](/wiki/Business_Source_License)
+- [Message queue vs event log](/wiki/Message_queue_vs_event_log)
+
+## References
+
+<References />
