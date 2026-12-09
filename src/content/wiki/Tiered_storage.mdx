@@ -1,0 +1,82 @@
+---
+title: Tiered storage
+description: Tiered storage is the practice of keeping recent or frequently read data on fast, more expensive storage and moving older or rarely read data to cheaper, slower storage, while clients still reach it through one interface.
+categories: [Concepts, Glossary terms, Object storage]
+verified:
+  date: "2026-12-08"
+  against: the Apache Kafka 4.4.0 tiered storage docs, the Kafka 3.6.0 and 3.9.0 upgrade notes, KAFKA-7739 and the KAFKA release versions in Apache JIRA, the Apache Pulsar tiered storage overview, the Amazon S3 User Guide (storage classes, S3 Intelligent-Tiering, Lifecycle filters, restoring archived objects) and the Iceberg AWS docs and spec at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: Hot and cold storage, storage tiering
+  field: Data storage
+  key_parts: A hot tier (local disks or a fast storage class), one or more cold tiers (object storage, archive classes), a policy that moves data between them
+  implementations: "Apache Kafka (KIP-405), Apache Pulsar, Amazon S3 storage classes and Lifecycle rules, S3 Intelligent-Tiering, [SeaweedFS](/wiki/SeaweedFS)"
+  related: "[Object storage](/wiki/Object_storage), [Storage and compute separation](/wiki/Storage_and_compute_separation), [S3 Express One Zone](/wiki/S3_Express_One_Zone), [Streaming lakehouse](/wiki/Streaming_lakehouse)"
+navbox: true
+---
+
+**Tiered storage** is the practice of keeping recent or frequently read data on fast, more expensive storage, and moving older or rarely read data to cheaper, slower storage, while clients still reach all of it through one interface. In streaming systems such as Apache Kafka, tiered storage moves old log segments from broker disks to [object storage](/wiki/Object_storage). In a lakehouse, the files of a table already sit on object storage, and tiering means moving them between storage classes with different prices and access times.
+
+## Why tier data
+
+Access to data is uneven over its life. The Kafka documentation notes that Kafka data is mostly read by consumers at the tail of the log, served from the operating system's page cache, while older data is read rarely, for backfills or recovery.<Ref name="kafka" url="https://github.com/apache/kafka/blob/4.4.0/docs/operations/tiered-storage.md" title="Tiered Storage (Apache Kafka 4.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Keeping all of it on the fastest storage pays for speed that most of the data does not use. Tiering keeps the hot part fast and moves the rest to storage that costs less to keep, at the price of slower or more expensive reads when old data is needed.
+
+## Tiered storage in Apache Kafka
+
+Kafka's tiered storage was designed in KIP-405 and tracked in KAFKA-7739.<Ref url="https://issues.apache.org/jira/browse/KAFKA-7739" title="KAFKA-7739: Kafka Tiered Storage" publisher="Apache Software Foundation" accessDate="2026-12-08" /> It shipped as early access in Kafka 3.6.0, released in October 2023, with a note that it was not recommended for production.<Ref url="https://github.com/apache/kafka/blob/3.6.0/docs/upgrade.html" title="Upgrade notes (Apache Kafka 3.6.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Kafka 3.9.0, released in November 2024, declared it production ready and added dynamic disabling per topic in KRaft mode and quotas on transfers to and from remote storage.<Ref url="https://github.com/apache/kafka/blob/3.9.0/docs/upgrade.html#upgrade_390_notable" title="Notable changes in 3.9.0 (Apache Kafka upgrade notes)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="kversions" url="https://issues.apache.org/jira/projects/KAFKA?selectedItem=com.atlassian.jira.jira-projects-plugin:release-page" title="KAFKA project releases" publisher="Apache Software Foundation (JIRA)" accessDate="2026-12-08" />
+
+**How it works.** A broker with tiered storage has two tiers. The local tier is the broker's disks, as before; the remote tier is an external system, such as HDFS or S3, that stores completed log segments. Once a segment is closed and copied to the remote tier, the local copy can be deleted, and consumers that read older offsets are served from the remote tier.<Ref name="kafka" />
+
+**Configuration.** The feature is off by default. On brokers, `remote.log.storage.system.enable=true` turns it on, and the operator must supply a `RemoteStorageManager` plugin for the remote store, because Kafka ships no production implementation; segment metadata is kept by default in an internal topic. Each topic opts in with `remote.storage.enable=true`. `local.retention.ms` and `local.retention.bytes` set how long data stays on broker disks, and `retention.ms` and `retention.bytes` set the total retention across both tiers.<Ref name="kafka" />
+
+```bash
+bin/kafka-topics.sh --create --topic orders --bootstrap-server localhost:9092 \
+  --config remote.storage.enable=true \
+  --config local.retention.ms=86400000 \
+  --config retention.ms=2592000000
+```
+
+**Limitations.** In Kafka 4.4.0, tiered storage does not support compacted topics. Tiered storage must be disabled on every topic before it can be disabled on a broker, and segments without a producer snapshot file, which can occur for topics created before Kafka 2.8.0, are not supported.<Ref name="kafka" />
+
+Apache Pulsar has a similar feature that offloads older backlog data from Apache BookKeeper to cheaper long-term storage, with offloaders for Amazon S3, Google Cloud Storage, Azure Blob Storage, other S3-compatible stores and Hadoop file systems; consumers read offloaded data without changes.<Ref url="https://pulsar.apache.org/docs/next/tiered-storage-overview/" title="Overview of tiered storage (Apache Pulsar documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Storage tiers in object storage
+
+Cloud object stores offer tiers as storage classes. Amazon S3 offers, among others, S3 Express One Zone and S3 Standard for frequent access, S3 Standard-IA and S3 One Zone-IA for infrequent access, and the S3 Glacier Instant Retrieval, Flexible Retrieval and Deep Archive classes for archives.<Ref name="s3what" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html" title="What is Amazon S3?" publisher="Amazon Web Services" accessDate="2026-12-08" /> Data moves between classes in two ways:
+
+- **Lifecycle rules.** An S3 Lifecycle rule transitions objects to another class, or expires them, after a set time. A rule selects objects by key prefix, object tags or object size, or a combination of these.<Ref name="lcfilters" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-filters.html" title="Adding filters to Lifecycle rules" publisher="Amazon Web Services" accessDate="2026-12-08" />
+- **S3 Intelligent-Tiering.** For a monitoring charge, this class moves each object to an Infrequent Access tier after 30 days without access and to an Archive Instant Access tier after 90 days, and back to the Frequent Access tier when it is read again. Optional Archive Access and Deep Archive Access tiers can be turned on for data that can wait hours for a read. Objects smaller than 128 KB are not monitored and always stay in the Frequent Access tier.<Ref name="int" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/intelligent-tiering-overview.html" title="How S3 Intelligent-Tiering works" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+Archive tiers are not readable directly. Objects in S3 Glacier Flexible Retrieval, S3 Glacier Deep Archive, and the Intelligent-Tiering Archive Access and Deep Archive Access tiers must be restored before they can be read, which takes minutes to hours.<Ref name="restore" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects.html" title="Restoring an archived object" publisher="Amazon Web Services" accessDate="2026-12-08" /><Ref name="int" />
+
+## Tiered storage for lake tables
+
+[Open table formats](/wiki/Open_table_format) track files by path in their metadata and do not move files between tiers themselves. Tiering a table is done in the storage layer, and has to respect how the table is read:
+
+- **Any file a snapshot needs must stay readable.** A file in an archive class is not accessible in real time and cannot be read until it is restored, so a query that needs it cannot complete.<Ref name="restore" /> Instant-access classes (Standard-IA, Glacier Instant Retrieval, Intelligent-Tiering's automatic tiers) keep millisecond reads at a higher price per read; archive classes are suited only to data that no current snapshot or [time travel](</wiki/Time_travel_(SQL)>) query needs, such as expired snapshots kept for compliance.
+- **Lifecycle rules see keys and tags, not tables.** A prefix rule can tier old partitions when partition values are at the start of the key, as in a Hive-style layout. [Apache Iceberg](/wiki/Apache_Iceberg)'s object storage location provider puts a hash right after the data path to spread requests over prefixes, so partitions no longer share a prefix.<Ref name="iceaws" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/aws.md" title="Iceberg AWS Integrations (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Object tags are the alternative: Iceberg's `S3FileIO` can add tags to every object it writes (`s3.write.tags.*`), or tag objects instead of deleting them (`s3.delete.tags.*` with `s3.delete-enabled=false`), so that a tag-based lifecycle rule moves or expires them.<Ref name="iceaws" />
+- **Metadata stays hot.** Table metadata, manifests and transaction logs are read by every query plan. They are small, and S3 Intelligent-Tiering does not tier objects under 128 KB.<Ref name="int" />
+
+At the other end, a fast tier such as [S3 Express One Zone](/wiki/S3_Express_One_Zone) can hold hot data close to compute, with a durable copy kept in a multi-zone class. Caches on compute nodes, as described in [storage and compute separation](/wiki/Storage_and_compute_separation), are another form of hot tier that sits in front of the table rather than in the storage service.
+
+## Comparison
+
+| | Kafka tiered storage | S3 Lifecycle and Intelligent-Tiering | Lake table on object storage |
+|---|---|---|---|
+| **Hot tier** | Broker local disks<Ref name="kafka" /> | S3 Standard or the Frequent Access tier<Ref name="int" /> | Standard class, or a fast class such as S3 Express One Zone |
+| **Cold tier** | Remote store, such as S3 or HDFS<Ref name="kafka" /> | Infrequent access and archive classes or tiers<Ref name="s3what" /> | The same classes, chosen per file |
+| **What moves** | Completed log segments | Objects, by age, prefix, tags or size<Ref name="lcfilters" /> | Data files; metadata usually stays hot |
+| **Reads of cold data** | Transparent to consumers | Transparent for instant-access tiers; restore needed for archive tiers<Ref name="restore" /> | Same as the storage class |
+| **Who decides** | Topic retention settings | Bucket Lifecycle rules or S3's access monitoring | The operator, through lifecycle rules and table maintenance |
+
+## See also
+
+- [Object storage](/wiki/Object_storage)
+- [Storage and compute separation](/wiki/Storage_and_compute_separation)
+- [S3 Express One Zone](/wiki/S3_Express_One_Zone)
+- [Streaming lakehouse](/wiki/Streaming_lakehouse)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />

@@ -362,7 +362,16 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
   {
     group: "Storage",
     links: [
+      "Object storage",
+      "Amazon S3 consistency model",
+      "S3 Express One Zone",
       "MinIO",
+      "Ceph",
+      "SeaweedFS",
+      "Apache Ozone",
+      "HDFS",
+      "Storage and compute separation",
+      "Tiered storage",
     ],
   },
   {
