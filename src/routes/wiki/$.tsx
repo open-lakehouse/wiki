@@ -47,16 +47,36 @@ export const Route = createFileRoute("/wiki/$")({
   },
   head: ({ loaderData, params, match }) => {
     const path = wikiHref(params._splat ?? "");
-    if (!loaderData) return pageHead({ path, title: match.status === "notFound" ? "Not found" : undefined });
+    if (!loaderData) {
+      const missing = match.status === "notFound";
+      return pageHead({ path, title: missing ? "Not found" : undefined, noindex: missing });
+    }
     switch (loaderData.kind) {
       case "home":
-        return pageHead({ path, title: loaderData.title, description: loaderData.description, type: "website" });
+        return pageHead({
+          path,
+          title: loaderData.title,
+          description: loaderData.description,
+          type: "website",
+          markdown: true,
+        });
       case "article":
-        return pageHead({ path, title: loaderData.article.title, description: loaderData.article.description });
+        return pageHead({
+          path,
+          title: loaderData.article.title,
+          description: loaderData.article.description,
+          markdown: true,
+        });
       case "category":
-        return pageHead({ path, title: displayTitle(loaderData.key), description: loaderData.description });
+        return pageHead({ path, title: displayTitle(loaderData.key), description: loaderData.description, markdown: true });
       case "special":
-        return pageHead({ path, title: loaderData.title, description: loaderData.description, type: "website" });
+        return pageHead({
+          path,
+          title: loaderData.title,
+          description: loaderData.description,
+          type: "website",
+          noindex: true,
+        });
     }
   },
   component: WikiPage,

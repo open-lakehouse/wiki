@@ -37,7 +37,6 @@ MediaWiki to an MDX site, and its pages are MDX files:
 | Writing guide for MDX pages | [`docs/mdx-content.md`](docs/mdx-content.md) |
 | What to write (neutral tone, citations, living persons) | [`docs/STYLE.md`](docs/STYLE.md) |
 | Glossary, generated from the concept articles | `bun run build:glossary` (`scripts/build-glossary.ts`) |
-| The MediaWiki service, until it is retired | `config/`, `Dockerfile`, `docker-compose.yml`, `scripts/*.sh` |
 
 **The MDX files are the source.** Edit them directly; `bun run check:content`
 checks them. The pages were written in wikitext (`content/**/*.wiki`) until
@@ -68,8 +67,9 @@ bun run build:glossary               # after adding or editing a concept article
   no trailing slash, so old links and search rankings carry over. Title rules
   are in `src/lib/titles.ts`.
 - **Everything is served under `/wiki/`**, including assets
-  (`/wiki/assets/`) and public files (`public/wiki/`); only `/robots.txt` and
-  `/sitemap.xml` are at the root. `openlakehouse.io/wiki/<path>` redirects to
+  (`/wiki/assets/`), public files (`public/wiki/`) and each page's Markdown
+  (`/wiki/<Page>.md`); only `/robots.txt`, `/sitemap.xml`, `/llms.txt` and
+  `/llms-full.txt` are at the root. `openlakehouse.io/wiki/<path>` redirects to
   `wiki.openlakehouse.io/wiki/<path>`, so keep page URLs in that form, and
   never redirect from the wiki back to `openlakehouse.io/wiki`: it would loop.
   `SITE_URL` in `src/lib/site.ts` is the origin of canonical URLs.
