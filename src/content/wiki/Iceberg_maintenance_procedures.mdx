@@ -1,0 +1,117 @@
+---
+title: Iceberg maintenance procedures
+description: Iceberg maintenance procedures are the jobs that keep an Apache Iceberg table fast and its storage bounded, mainly expiring old snapshots, compacting data files, rewriting manifests and removing orphan files.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the maintenance, Spark procedures, configuration, Flink writes and Spark DDL docs at apache-iceberg-1.12.0, the Iceberg table spec at apache-iceberg-1.12.0 (Snapshot Retention Policy, Table Metadata), the Iceberg 1.12.0 release notes, and the Trino 484 Iceberg connector docs (table procedures and catalog properties)
+infobox:
+  type: concept
+  also_known_as: Table maintenance; Iceberg table services
+  field: Table formats; operations
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg)"
+  key_parts: expire_snapshots, rewrite_data_files, rewrite_manifests, remove_orphan_files, rewrite_position_delete_files, metadata file cleanup
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Java API and Spark procedures; Flink IcebergSink post-commit tasks; [Trino](/wiki/Trino) ALTER TABLE EXECUTE"
+  related: "[Iceberg snapshot](/wiki/Iceberg_snapshot), [Small files problem](/wiki/Small_files_problem), [Iceberg metadata tables](/wiki/Iceberg_metadata_tables), [Iceberg sort order](/wiki/Iceberg_sort_order)"
+navbox: true
+---
+
+**Iceberg maintenance procedures** are the jobs that keep an [Apache Iceberg](/wiki/Apache_Iceberg) table fast to query and its storage bounded. Iceberg never changes files in place: every commit adds a [snapshot](/wiki/Iceberg_snapshot) and new files, and old files stay in storage while any snapshot references them. Without maintenance, snapshots, small files, delete files and unused files therefore keep piling up.<Ref name="maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Iceberg documentation recommends three routine tasks, expiring snapshots, removing old metadata files and deleting orphan files, and describes compacting data files and rewriting manifests as optional maintenance that some tables need.<Ref name="maint" /> Snapshots, for example, accumulate until an expire operation removes them.<Ref name="maint" /> Most tasks are run as scheduled jobs, through the Java API, Spark SQL procedures or an engine's own commands; some writers, such as the Flink `IcebergSink`, can also run them after each commit.
+
+## The main procedures
+
+| Task | Spark procedure | What it does | Spark default |
+|---|---|---|---|
+| Expire snapshots | `expire_snapshots` | Removes old snapshots from metadata and deletes the files that only they referenced | Snapshots older than 5 days; keeps at least 1 |
+| Compact data files | `rewrite_data_files` | Combines small files into larger ones, optionally sorting, and applies deletes | Bin-pack strategy, 512 MB target file size |
+| Rewrite manifests | `rewrite_manifests` | Regroups manifest entries so planning reads fewer manifests | Sorts entries by all partition fields in spec order |
+| Remove orphan files | `remove_orphan_files` | Deletes files in the table location that no metadata references | Files older than 3 days |
+| Rewrite position deletes | `rewrite_position_delete_files` | Compacts small position delete files and drops entries for dead data files | |
+
+<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="maint" />
+
+## expire_snapshots
+
+Expiring snapshots removes them from table metadata, which ends time travel to them, and then deletes data files that no remaining snapshot needs. The procedure never removes files still required by a snapshot that is kept.<Ref name="procs" /><Ref name="maint" />
+
+```sql
+-- Spark SQL; remove snapshots older than 1 November 2026, but keep the last 100
+CALL prod.system.expire_snapshots('db.events', TIMESTAMP '2026-11-01 00:00:00.000', 100);
+```
+
+If `older_than` and `retain_last` are not given, the table's retention properties apply: `history.expire.max-snapshot-age-ms` (default 5 days) and `history.expire.min-snapshots-to-keep` (default 1).<Ref name="procs" /><Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Snapshots referenced by [branches and tags](/wiki/Iceberg_branching_and_tagging) are kept; references other than `main` expire only when `history.expire.max-ref-age-ms` or a per-reference setting allows it, and by default they never do.<Ref name="procs" /> The full retention algorithm is in the table spec.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Other options remove specific `snapshot_ids`, run deletes on a thread pool (`max_concurrent_deletes`), stream the list of files to delete to the driver in parts (`stream_results`, recommended to avoid driver out-of-memory errors), and clean up partition specs and schemas that no snapshot uses (`clean_expired_metadata`).<Ref name="procs" />
+
+## rewrite_data_files
+
+Many small data files mean more manifest entries and more file-open costs at read time; see [small files problem](/wiki/Small_files_problem). `rewrite_data_files` rewrites groups of files into files near the target size, which defaults to the table's `write.target-file-size-bytes`, 512 MB.<Ref name="procs" />
+
+- **Which files.** By default, files below 75% or above 180% of the target size are candidates, and a group is rewritten when it has at least 5 files (`min-input-files`), or when its data files carry enough deletes (`delete-file-threshold`, `delete-ratio-threshold`, the latter 0.3 by default). A `where` filter limits the rewrite to part of the table.<Ref name="procs" />
+- **How.** The `binpack` strategy only combines and splits files. The `sort` strategy also sorts them, by the table's [sort order](/wiki/Iceberg_sort_order), by given columns, or by a `zorder(...)` or `hilbert(...)` space-filling curve.<Ref name="procs" />
+- **Large tables.** `partial-progress.enabled` commits groups of rewritten files as they finish instead of in one final commit, and `max-concurrent-file-group-rewrites` (default 5) limits how many groups run at once.<Ref name="procs" />
+- **Deletes.** Rewriting a data file applies its deletes. With `remove-dangling-deletes`, the procedure also removes delete files that no longer apply to any live data file, in an extra commit.<Ref name="procs" />
+
+```sql
+CALL prod.system.rewrite_data_files(table => 'db.events', options => map('min-input-files', '2', 'remove-dangling-deletes', 'true'));
+CALL prod.system.rewrite_data_files(table => 'db.events', strategy => 'sort', sort_order => 'zorder(user_id, ts)');
+```
+
+<Ref name="procs" />
+
+Compaction commits a `replace` snapshot, which changes files without changing the table's data. Like every replace operation, it must check at commit time that the files it rewrote are still in the table, so it fails if a concurrent commit removed them.<Ref name="spec" />
+
+## rewrite_manifests
+
+Planning reads the manifest list, prunes manifests by their partition summaries, then reads the remaining [manifests](/wiki/Iceberg_manifest_file). Manifests are compacted in the order data was added, which works well when writes and queries follow the same pattern, such as hourly data queried by time. When they do not, `rewrite_manifests` regroups entries by partition.<Ref name="maint" /> Its `spec_id` argument rewrites the manifests of one partition spec, and `sort_by` chooses which partition fields to cluster by; the 1.12.0 release added `sort_by` for Spark 3.5 and 4.0.<Ref name="procs" /><Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```sql
+CALL prod.system.rewrite_manifests(table => 'db.events', sort_by => array('category'));
+```
+
+<Ref name="procs" />
+
+## remove_orphan_files
+
+Failed tasks and jobs can leave files in the table location that no metadata references, and in some cases snapshot expiration cannot tell that a file is unused. `remove_orphan_files` lists the table location, compares the listing with all files reachable from metadata, and deletes the rest.<Ref name="maint" /> A `dry_run` lists candidates without deleting them.<Ref name="procs" />
+
+```sql
+CALL prod.system.remove_orphan_files(table => 'db.events', dry_run => true);
+```
+
+<Warning>Removing orphan files with a retention interval shorter than the longest running write can delete files that an in-progress write has not committed yet, and corrupt the table. The default interval is 3 days.<Ref name="maint" /> Orphan detection also compares path strings: if the same file is reachable under a different scheme or authority, for example after an HDFS authority change, it can be deleted as an orphan. The procedure throws an error on such prefix mismatches by default (`prefix_mismatch_mode` = `ERROR`), and `equal_schemes` defaults to treating `s3a` and `s3n` as `s3`.<Ref name="maint" /><Ref name="procs" /></Warning>
+
+The listing makes the procedure slow on tables with many files. The Iceberg docs recommend running it periodically, but not necessarily often.<Ref name="maint" />
+
+## Old metadata files
+
+Each commit writes a new table metadata JSON file, and old ones are kept by default. Setting `write.metadata.delete-after-commit.enabled` to `true` (default `false`) makes each commit delete the oldest tracked file beyond `write.metadata.previous-versions-max` (default 100). Metadata files that were already untracked when the setting was turned on can only be removed by orphan file removal.<Ref name="maint" /><Ref name="config" /> Tables with frequent commits, such as streaming tables, are the main case for this setting.<Ref name="maint" />
+
+## Other actions
+
+The maintenance guide also describes `rewrite_position_delete_files` for compacting position delete files, a `removeDanglingDeleteFiles` action, which has no Spark SQL procedure, `compute_table_stats`, which writes number-of-distinct-values statistics to a Puffin file for cost-based optimizers, and `compute_partition_stats`.<Ref name="maint" /> The table property `gc.enabled`, default `true`, must stay on for garbage collection operations such as snapshot expiration and orphan file removal.<Ref name="config" />
+
+## In other engines
+
+| Task | Spark (Iceberg 1.12.0) | Trino 484 | Flink IcebergSink (Iceberg 1.12.0) |
+|---|---|---|---|
+| Expire snapshots | `CALL system.expire_snapshots(...)` | `ALTER TABLE t EXECUTE expire_snapshots(retention_threshold => '7d')` | `expireSnapshots()` post-commit task |
+| Compact data files | `CALL system.rewrite_data_files(...)` | `ALTER TABLE t EXECUTE optimize` | `rewriteDataFiles()` post-commit task |
+| Rewrite manifests | `CALL system.rewrite_manifests(...)` | `ALTER TABLE t EXECUTE optimize_manifests` | |
+| Remove orphan files | `CALL system.remove_orphan_files(...)` | `ALTER TABLE t EXECUTE remove_orphan_files(retention_threshold => '7d')` | `deleteOrphanFiles()` post-commit task |
+
+<Ref name="procs" /><Ref name="trino" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-08" /><Ref name="flink" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/flink-writes.md" title="Flink Writes (docs/docs/flink-writes.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Trino enforces a minimum retention for `expire_snapshots` and `remove_orphan_files`, set by the catalog properties `iceberg.expire-snapshots.min-retention` and `iceberg.remove-orphan-files.min-retention`, both `7d` by default; a shorter `retention_threshold` fails.<Ref name="trino" /> Trino's `optimize` merges files below `file_size_threshold` (default 100MB) in each partition that has more than one such file, or a file with delete files attached.<Ref name="trino" /> The Flink `IcebergSink` can run maintenance after each commit, so no separate maintenance job is needed; it also has a `convertEqualityDeletes()` task that turns [equality deletes](/wiki/Iceberg_equality_delete) into deletion vectors on v3 tables.<Ref name="flink" />
+
+Streaming writers need care with maintenance run from outside. The Iceberg Flink documentation warns that expiring snapshots and deleting orphan files can corrupt a Flink streaming job's state, because the job keeps its last committed checkpoint ID in the snapshot summary and stores uncommitted data as temporary files. It advises keeping the last snapshot written by the job and only deleting orphan files that are old enough.<Ref name="flink" />
+
+## See also
+
+- [Iceberg snapshot](/wiki/Iceberg_snapshot)
+- [Small files problem](/wiki/Small_files_problem)
+- [Iceberg metadata tables](/wiki/Iceberg_metadata_tables)
+- [Iceberg sort order](/wiki/Iceberg_sort_order)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+
+## References
+
+<References />

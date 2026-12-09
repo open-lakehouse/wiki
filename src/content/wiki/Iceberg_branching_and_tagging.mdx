@@ -1,0 +1,108 @@
+---
+title: Iceberg branching and tagging
+description: In Apache Iceberg, branches and tags are named references to snapshots of one table. A branch is a line of snapshots that new commits move forward; a tag is a fixed label on one snapshot. Each has its own retention policy.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Snapshot References, Snapshot Retention Policy), the branching, Spark DDL, Spark writes, Spark queries, Spark procedures, Spark configuration and table configuration docs at apache-iceberg-1.12.0, the Iceberg 1.1.0, 1.2.0 and 1.12.0 release notes, and the Trino 484 Iceberg connector docs
+infobox:
+  type: concept
+  also_known_as: Snapshot references; refs
+  field: Table formats
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg) spec (refs in table metadata); Spark SQL support in Iceberg 1.2.0"
+  key_parts: Branch, tag, main branch, max-ref-age-ms, min-snapshots-to-keep, max-snapshot-age-ms
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Java library, Spark and Flink integrations; [Trino](/wiki/Trino) (reads)"
+  related: "[Iceberg snapshot](/wiki/Iceberg_snapshot), [Write-audit-publish](/wiki/Write-audit-publish), [Project Nessie](/wiki/Project_Nessie), [Time travel (SQL)](</wiki/Time_travel_(SQL)>)"
+navbox: true
+---
+
+In [Apache Iceberg](/wiki/Apache_Iceberg), **branches and tags** are named references to [snapshots](/wiki/Iceberg_snapshot) of one table. A **branch** is a mutable reference to the newest snapshot of a line of snapshots, and committing to the branch moves it forward; a **tag** is a label on one snapshot.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Each reference has its own retention policy, so a tag can keep an important snapshot long after normal snapshot expiration would have removed it, and a branch can hold changes apart from the table's main history until they are checked.<Ref name="branching" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/branching.md" title="Branching and Tagging (docs/docs/branching.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Iceberg references apply to a single table; catalog-level versioning of many tables at once is a different feature, offered for example by [Project Nessie](/wiki/Project_Nessie).
+
+## How references are stored
+
+References live in the `refs` map of the table metadata, keyed by name. Each reference records a snapshot ID, a type (`branch` or `tag`) and optional retention settings.<Ref name="spec" /> There is always a `main` branch, which points to the table's `current-snapshot-id`; ordinary reads and writes that name no branch use `main`.<Ref name="spec" />
+
+| Field | Applies to | Meaning | Default |
+|---|---|---|---|
+| `max-ref-age-ms` | Branches and tags, except `main` | How long the reference itself is kept | Table property `history.expire.max-ref-age-ms`, which defaults to forever |
+| `min-snapshots-to-keep` | Branches | The minimum number of snapshots kept on the branch | `history.expire.min-snapshots-to-keep`, default 1 |
+| `max-snapshot-age-ms` | Branches | The maximum age of snapshots kept on the branch | `history.expire.max-snapshot-age-ms`, default 5 days |
+
+<Ref name="spec" /><Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The settings take effect when snapshot expiration runs. Expiration first drops references older than their `max-ref-age-ms`, then keeps every snapshot that a remaining branch or tag points to, plus each branch's ancestors within its snapshot retention limits, and expires the rest.<Ref name="spec" /> The `main` branch never expires.<Ref name="config" />
+
+## Branches and tags compared
+
+| | Branch | Tag |
+|---|---|---|
+| **Points to** | The newest snapshot of a lineage | One fixed snapshot |
+| **Moves** | Yes, on each commit to the branch, or by fast-forward or replace | Only if replaced explicitly |
+| **Retention settings** | Reference age, plus snapshot count and age for the branch's history | Reference age only |
+| **Schema used when read by name** | The table's current schema | The schema of the tagged snapshot |
+| **Typical use** | Staging and testing writes, [write-audit-publish](/wiki/Write-audit-publish) | Keeping snapshots for audits, reproducible reads |
+
+<Ref name="spec" /><Ref name="branching" />
+
+The schema row follows from how Iceberg tracks schemas: one schema is valid across all branches. Reading or writing a branch uses the table's current schema, and writes to a branch are validated against it. Reading a tag, or time travel to a snapshot ID, uses the schema that was current when that snapshot was created.<Ref name="branching" />
+
+## Use in Spark SQL
+
+Branch and tag support in Spark SQL arrived in Iceberg 1.2.0, released 20 March 2023: DDL to create, replace and drop branches and tags, reads through `VERSION AS OF` or a table identifier, and writes to a branch.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The DDL needs the Iceberg Spark SQL extensions.<Ref name="ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```sql
+-- Tags: keep end-of-month snapshots for six months, end-of-year forever
+ALTER TABLE prod.db.sales CREATE TAG `EOM-2026-11` AS OF VERSION 8109744798576441359 RETAIN 180 DAYS;
+ALTER TABLE prod.db.sales CREATE TAG `EOY-2025`;
+
+-- A branch kept for 7 days, with its 2 newest snapshots retained
+ALTER TABLE prod.db.sales CREATE BRANCH `test-branch` RETAIN 7 DAYS WITH SNAPSHOT RETENTION 2 SNAPSHOTS;
+
+-- Read a branch or a tag
+SELECT * FROM prod.db.sales VERSION AS OF 'test-branch';
+SELECT * FROM prod.db.sales.`branch_test-branch`;
+SELECT * FROM prod.db.sales.`tag_EOY-2025`;
+
+-- Write to a branch
+INSERT INTO prod.db.sales.`branch_test-branch` VALUES (1, 'a');
+
+-- Publish: move main to the head of the branch
+CALL prod.system.fast_forward('prod.db.sales', 'main', 'test-branch');
+
+ALTER TABLE prod.db.sales DROP BRANCH `test-branch`;
+```
+
+<Ref name="ddl" /><Ref name="queries" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="writes" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-writes.md" title="Spark Writes (docs/docs/spark-writes.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+A write fails if the branch does not exist; writes do not create branches.<Ref name="writes" /> If a branch or tag has the same name as a snapshot ID, `VERSION AS OF` with that value selects the snapshot, so the Spark documentation suggests giving references a prefix.<Ref name="queries" /> The `refs` [metadata table](/wiki/Iceberg_metadata_tables) lists a table's branches and tags with their retention settings.<Ref name="queries" />
+
+## Write-audit-publish with a branch
+
+The Iceberg documentation describes an audit branch workflow, one form of [write-audit-publish](/wiki/Write-audit-publish):<Ref name="branching" />
+
+1. Set the table property `write.wap.enabled` to `true`.
+2. Create a branch, for example `audit-branch`, with a retention period.
+3. Set the Spark session property `spark.wap.branch` to `audit-branch`. Writes in the session now commit to that branch, and readers of `main` do not see them.
+4. Run checks, such as data quality tests, against the branch.
+5. Fast-forward `main` to the head of the branch with the `fast_forward` procedure.
+6. The branch reference is removed by snapshot expiration once its retention period has passed.
+
+`fast_forward` moves `main` only if `main` is an ancestor of the branch head, which is why it suits this workflow: nothing has to be copied or merged. Otherwise the Java implementation fails with "Cannot fast-forward: ... is not an ancestor of ...".<Ref name="procs" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/UpdateSnapshotReferencesOperation.java" title="UpdateSnapshotReferencesOperation.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The `spark.wap.branch` setting and naming a branch in the table identifier cannot be used together in one write.<Ref name="writes" />
+
+## Engine support
+
+The Iceberg documentation lists support for creating, querying and writing branches and tags in the Java library and in the Spark and Flink integrations.<Ref name="branching" /> Flink gained branch reads and writes in Iceberg 1.2.0.<Ref name="releases" /> Other engines vary. The Trino 484 Iceberg connector reads branches and tags with `FOR VERSION AS OF` and shows them in its `$refs` metadata table.<Ref name="trino" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+Iceberg 1.12.0 added a check that stops the `main` branch from being set to a tag.<Ref name="releases" />
+
+## See also
+
+- [Iceberg snapshot](/wiki/Iceberg_snapshot)
+- [Write-audit-publish](/wiki/Write-audit-publish)
+- [Project Nessie](/wiki/Project_Nessie)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+
+## References
+
+<References />

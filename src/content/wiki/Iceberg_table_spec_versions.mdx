@@ -1,0 +1,85 @@
+---
+title: Iceberg table spec versions
+description: The Apache Iceberg table spec has numbered format versions. A table records its version in format-version, and the number goes up only when a change would break forward compatibility.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 and at main commit 7c62568c67c8 (8 December 2026), TableMetadata.java and the configuration docs at apache-iceberg-1.12.0, the Iceberg releases page (1.4.0 to 1.12.0), Iceberg spec pull requests 15630, 16025 and 17783, and the Trino 484 Iceberg connector docs
+infobox:
+  type: concept
+  also_known_as: Iceberg format version; format-version
+  field: Table formats
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg) table spec"
+  key_parts: Version 1 (analytic tables), version 2 (row-level deletes), version 3 (extended types and capabilities), version 4 (in development)
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Java library and other Iceberg implementations"
+  related: "[Iceberg format version 3](/wiki/Iceberg_format_version_3), [Open table format](/wiki/Open_table_format), [Iceberg manifest file](/wiki/Iceberg_manifest_file)"
+navbox: true
+---
+
+The [Apache Iceberg](/wiki/Apache_Iceberg) table spec has numbered **format versions**. Each table records its version in the `format-version` field of its table metadata, and the version number goes up only when a change would break forward compatibility, meaning that older readers would not read the newer table features correctly.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Versions 1, 2 and 3 are complete and adopted by the community. Version 4 is under active development and has not been formally adopted.<Ref name="spec" /> A table can stay on an older version so that engines that do not yet support newer features can still read and write it.
+
+## Versions compared
+
+The table summarizes what each version adds, as listed in the spec's "Format Versioning" section and its Appendix E, "Format version changes".
+
+| | Version 1 | Version 2 | Version 3 | Version 4 (in development) |
+|---|---|---|---|---|
+| **Spec title** | Analytic Data Tables | Row-level Deletes | Extended Types and Capabilities | Metadata Structure and Representation |
+| **Main addition** | Large analytic tables of immutable Parquet, Avro and ORC files | Delete files that mark rows in existing data files as deleted | New types, column defaults, row lineage, deletion vectors | A restructured metadata tree and relative paths |
+| **Row-level deletes** | None; changing rows means rewriting files | [Position delete files](/wiki/Iceberg_position_delete) and [equality delete files](/wiki/Iceberg_equality_delete) | [Deletion vectors](/wiki/Deletion_vector) replace position delete files; equality deletes remain | New equality deletes not allowed |
+| **Sequence numbers** | No | Yes, on every commit | Yes | Yes |
+| **New types** | | | `variant`, `geometry`, `geography`, `unknown`, `timestamp_ns`, `timestamptz_ns` | `file` |
+| **Other changes** | | Stricter writer requirements: `table-uuid`, `schemas`, `partition-specs`, `sort-orders` and manifest lists become required | Default values, multi-argument transforms, [row lineage](/wiki/Iceberg_row_lineage), table encryption keys | Relative locations, table constraints, default value expressions, column files, combined data file and deletion vector entries |
+
+<Ref name="spec" /><Ref name="specmain" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Version 1
+
+Version 1 defines how to manage large analytic tables built on immutable files in Parquet, Avro and ORC. It already has the parts that later versions keep: table metadata files, [snapshots](/wiki/Iceberg_snapshot) and [manifests](/wiki/Iceberg_manifest_file) (a v1 snapshot may list its manifests directly or through an optional manifest list), column tracking by [field ID](/wiki/Field_ID), and [hidden partitioning](/wiki/Iceberg_hidden_partitioning).<Ref name="spec" />
+
+All version 1 data and metadata files stay valid after a table is upgraded to version 2. The spec's Appendix E lists the default values a v2 reader uses for fields that v1 metadata does not have, such as a sequence number of 0.<Ref name="spec" />
+
+## Version 2
+
+Version 2 adds row-level updates and deletes to tables of immutable files. Its main change is the delete file, which records rows deleted from existing data files without rewriting them.<Ref name="spec" /> A delete file is either a position delete file, which names a data file and a row position, or an equality delete file, which deletes every row whose columns match given values.<Ref name="spec" />
+
+To order delete files against data files, v2 assigns a sequence number to every successful commit. Data and delete files inherit the sequence number of the snapshot that added them, and a delete applies only to data files that are old enough.<Ref name="spec" /> Version 2 also makes several metadata fields required that were optional in v1, including the table UUID, the list of schemas, the list of partition specs and the manifest list.<Ref name="spec" />
+
+## Version 3
+
+Version 3 adds new data types (nanosecond timestamps with and without time zone, `variant`, `geometry`, `geography` and `unknown`), default values for columns, multi-argument transforms for partitioning and sorting, row lineage, binary deletion vectors and table encryption keys.<Ref name="spec" /> Writers must not add new position delete files to a v3 table; deletion vectors take their place.<Ref name="spec" /> The details are in [Iceberg format version 3](/wiki/Iceberg_format_version_3).
+
+## Version 4
+
+Version 4 is in development. In the 1.12.0 spec, its summary lists one change, relative locations in metadata, which lets a table be moved without rewriting its metadata files.<Ref name="spec" /> The spec on the `main` branch lists more changes that have been merged since: an adaptive metadata tree in which the snapshot's root is itself a manifest, data files stored in one entry with their deletion vector so planning no longer needs two phases, a ban on writing new equality deletes, a `file` data type, table constraints, and default value expressions for write defaults.<Ref name="specmain" /> These came in through separate spec pull requests, for example the relative paths change (merged May 2026), the adaptive metadata tree (October 2026) and the equality delete ban (September 2026).<Ref url="https://github.com/apache/iceberg/pull/15630" title="[SPEC] Add relative paths to v4 spec (#15630)" publisher="GitHub" accessDate="2026-12-08" /><Ref url="https://github.com/apache/iceberg/pull/16025" title="Spec: V4 Adaptive Metadata Tree Spec Changes (#16025)" publisher="GitHub" accessDate="2026-12-08" /><Ref url="https://github.com/apache/iceberg/pull/17783" title="Spec: Forbid writing new equality deletes in v4 (#17783)" publisher="GitHub" accessDate="2026-12-08" />
+
+Because version 4 is not adopted, its contents can still change. The Iceberg 1.12.0 release added early v4 code, such as a v4 manifest reader and writing manifests in the v4 layout.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Choosing and upgrading a version
+
+In the Iceberg Java library, a new table uses format version 2 unless the `format-version` table property says otherwise. Version 2 has been the default since Iceberg 1.4.0, and is still the default in 1.12.0.<Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="releases" /> Other engines set their own defaults: the Trino 484 Iceberg connector also creates v2 tables by default, and describes its v3 support as experimental.<Ref name="trino" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+A table's format version can be raised but not lowered. In Iceberg 1.12.0, `TableMetadata` rejects a downgrade with the error "Cannot downgrade v%s table to v%s", and rejects any version above the highest one the library supports.<Ref name="tablemeta" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The spec requires every implementation to throw an exception when a table's version is higher than the version it supports, so an older reader fails instead of returning wrong results.<Ref name="spec" />
+
+```sql
+-- Spark SQL with an Iceberg catalog: create a v3 table, or upgrade an existing table
+CREATE TABLE demo.db.events (id BIGINT, ts TIMESTAMP)
+USING iceberg
+TBLPROPERTIES ('format-version' = '3');
+
+ALTER TABLE demo.db.orders SET TBLPROPERTIES ('format-version' = '3');
+```
+
+Upgrading changes only table metadata. Existing data and delete files are not rewritten: for example, position delete files in a table upgraded from v2 to v3 stay valid until deletion vectors replace them, and snapshots written before the upgrade have no row IDs.<Ref name="spec" />
+
+## See also
+
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Iceberg position delete](/wiki/Iceberg_position_delete)
+- [Iceberg equality delete](/wiki/Iceberg_equality_delete)
+- [Open table format](/wiki/Open_table_format)
+
+## References
+
+<References />

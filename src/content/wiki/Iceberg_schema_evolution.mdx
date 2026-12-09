@@ -1,0 +1,111 @@
+---
+title: Iceberg schema evolution
+description: Schema evolution in Apache Iceberg is changing a table's columns (adding, dropping, renaming, reordering or widening them, including nested fields) as a metadata change, with columns tracked by field ID so that no change alters another column's values.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Goals, Schemas and Data Types, Default values, Schema Evolution, Column Projection, Appendix A), the evolution and Spark DDL docs at apache-iceberg-1.12.0, and the Delta Lake PROTOCOL.md at v4.4.1 (Column Mapping)
+infobox:
+  type: concept
+  also_known_as: Schema change; in-place table evolution
+  field: Table formats
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg) format version 1"
+  key_parts: Field IDs, schema IDs, type promotion, column projection by ID, name mapping, default values (v3)
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg)"
+  related: "[Field ID](/wiki/Field_ID), [Iceberg partition evolution](/wiki/Iceberg_partition_evolution), [Logical type](/wiki/Logical_type), [Delta column mapping](/wiki/Delta_column_mapping)"
+navbox: true
+---
+
+**Schema evolution** in [Apache Iceberg](/wiki/Apache_Iceberg) is changing a table's columns, by adding, dropping, renaming, reordering or widening them, including fields inside nested structs, maps and lists, without rewriting data files.<Ref name="evolution" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/evolution.md" title="Evolution (docs/docs/evolution.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Iceberg tracks every column by a unique [field ID](/wiki/Field_ID) instead of by name or position, and reads data files by ID, so each schema change is a metadata change that cannot alter the values read from any other column.<Ref name="evolution" /><Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The spec lists safe column add, drop, reorder and rename, in nested structures too, among the format's goals.<Ref name="spec" />
+
+## Supported changes
+
+| Change | What it does | Notes |
+|---|---|---|
+| **Add** | Adds a column to the table or to a nested struct | The new column gets a new ID, as do any fields nested in it |
+| **Drop** | Removes a column or nested field from the current schema | The data stays in old files but is no longer read |
+| **Rename** | Changes a column's name | The ID does not change |
+| **Update** | Widens a type, or makes a required field optional | Only the promotions listed below |
+| **Reorder** | Moves a column or a field within a struct | Values stay with their names |
+
+<Ref name="evolution" /><Ref name="spec" /><Ref name="ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Each change produces a new schema with a new schema ID, which is added to the table's list of schemas and made current. Data files are not rewritten.<Ref name="spec" /> Map keys cannot have struct fields added or dropped, because that would change key equality.<Ref name="evolution" />
+
+## Why field IDs make it safe
+
+The Iceberg docs state four guarantees, none of which needs a file rewrite:<Ref name="evolution" />
+
+1. Added columns never read existing values from another column.
+2. Dropping a column or field does not change the values in any other column.
+3. Updating a column or field does not change values in any other column.
+4. Reordering columns or fields in a struct does not change which values go with which name.
+
+Formats that track columns differently break some of these. When columns are matched by **name**, dropping a column and later adding a new column with the same name can bring the old data back, an "un-delete" that breaks the first rule. When columns are matched by **position**, a column cannot be deleted without shifting the names used for every later column, which breaks the second.<Ref name="evolution" />
+
+Iceberg avoids both because each file stores the field ID of every column. Parquet files store it in the schema's field IDs, Avro files in `field-id` attributes, and ORC files in the `iceberg.id` type attribute.<Ref name="spec" /> At read time, Iceberg selects file columns by ID. The spec's example: a file written with schema `1: a int, 2: b string, 3: c double` and read with the projection `3: measurement, 2: name, 4: a` returns column `c` (now called `measurement`), column `b` (now `name`) and a column of nulls named `a`, because ID 4 is a new column even though an old column was once called `a`.<Ref name="spec" />
+
+## Type promotion
+
+Only widening changes that keep every existing value valid are allowed.<Ref name="spec" />
+
+| From | To (format versions 1 and 2) | To (format version 3 and later) |
+|---|---|---|
+| `int` | `long` | `long` |
+| `float` | `double` | `double` |
+| `decimal(P, S)` | `decimal(P', S)` with P' > P | `decimal(P', S)` with P' > P |
+| `date` | (none) | `timestamp`, `timestamp_ns` (not the `tz` types) |
+| `unknown` | (type not available) | Any type |
+
+<Ref name="spec" />
+
+Type promotion does not rewrite the lower and upper bounds stored in [manifests](/wiki/Iceberg_manifest_file), so readers infer the original type from the length of each stored bound, for example 4 bytes for an `int` in a column that is now `long`.<Ref name="spec" /> A column that is the source of a partition field cannot be promoted if the partition transform would give a different result for the promoted value; the spec names `date` to `timestamp` or `timestamp_ns` as a promotion where this can happen.<Ref name="spec" />
+
+## What is not allowed
+
+- Moving fields into or out of a nested struct, for example between `struct<a, b, c>` and `struct<a, struct<b, c>>`.<Ref name="spec" />
+- Turning a primitive into a struct or a single-field struct into a primitive.<Ref name="spec" />
+- Narrowing or other non-listed type changes, such as `long` to `int` or `int` to `string`.<Ref name="spec" />
+
+A dropped field can only be brought back by rolling back if the field was nullable or the current snapshot has not changed since.<Ref name="spec" />
+
+## Default values in format version 3
+
+In format version 3, a newly added field can have an `initial-default`, which existing rows read as their value, and a `write-default`, used when a writer leaves the field out. A required field can be added only if both defaults are non-null.<Ref name="spec" /> In v1 and v2 tables, and for v3 fields without a default, rows written before an optional column existed read that column as null.<Ref name="spec" /> See [Iceberg format version 3](/wiki/Iceberg_format_version_3).
+
+## Files without field IDs
+
+Data files written outside Iceberg, for example Parquet files from a [Hive](/wiki/Apache_Hive) table that is migrated in place, may have no field IDs. For them, the table property `schema.name-mapping.default` holds a JSON name mapping from column names (including aliases) to field IDs, which readers use as a fallback.<Ref name="spec" /> When a file has no value for a field ID, the spec's order of resolution is: the partition value if the field has an identity partition, then the name mapping, then the field's `initial-default`, and otherwise null.<Ref name="spec" />
+
+## In Spark SQL
+
+```sql
+-- Spark SQL with an Iceberg catalog
+ALTER TABLE prod.db.sample ADD COLUMN point struct<x: double, y: double>;
+ALTER TABLE prod.db.sample ADD COLUMN point.z double;
+ALTER TABLE prod.db.sample ADD COLUMN region string AFTER id;
+ALTER TABLE prod.db.sample RENAME COLUMN data TO payload;
+ALTER TABLE prod.db.sample ALTER COLUMN measurement TYPE double;
+ALTER TABLE prod.db.sample ALTER COLUMN region FIRST;
+ALTER TABLE prod.db.sample DROP COLUMN point.z;
+```
+
+<Ref name="ddl" />
+
+A nested rename changes only the leaf name: renaming `location.lat` to `latitude` gives `location.latitude`.<Ref name="ddl" /> The Spark DDL docs warn that with a Hive catalog, adding a column with `FIRST` or `AFTER` may fail because of the Hive Metastore's positional schema checks.<Ref name="ddl" />
+
+## Compared with other formats
+
+[Delta Lake](/wiki/Delta_Lake) reads Parquet columns by their display names unless a table enables column mapping, which gives each column a physical name and a 32-bit ID and lets Delta tables rename and drop columns without rewriting data.<Ref url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> See [Field ID](/wiki/Field_ID) for a comparison of the approaches.
+
+## See also
+
+- [Field ID](/wiki/Field_ID)
+- [Iceberg partition evolution](/wiki/Iceberg_partition_evolution)
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+- [Logical type](/wiki/Logical_type)
+- [Apache Parquet](/wiki/Apache_Parquet)
+
+## References
+
+<References />
