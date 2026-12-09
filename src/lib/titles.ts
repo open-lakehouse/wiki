@@ -11,6 +11,9 @@ export const HOME_KEY = "Main_Page";
 
 export type Namespace = "main" | "category" | "project" | "special";
 
+/** The special pages there are: Special:AllPages, Special:WhatLinksHere/<title>, ... */
+export const SPECIAL_PAGES = ["AllPages", "Categories", "RecentChanges", "WhatLinksHere", "WantedPages", "Search"] as const;
+
 /** Namespace prefixes, in URL form. Anything else before a colon is part of a main title. */
 const PREFIXES: Record<string, Exclude<Namespace, "main">> = {
   Category: "category",

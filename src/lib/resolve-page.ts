@@ -18,9 +18,9 @@ import {
   type PageSummary,
 } from "./pages";
 import { SITE_NAME } from "./site";
-import { HOME_KEY, displayTitle, parseTitle, shortTitle } from "./titles";
+import { HOME_KEY, SPECIAL_PAGES, displayTitle, parseTitle, shortTitle } from "./titles";
 
-export type SpecialName = "AllPages" | "Categories" | "RecentChanges" | "WhatLinksHere" | "WantedPages" | "Search";
+export type SpecialName = (typeof SPECIAL_PAGES)[number];
 
 export type PageData =
   | {

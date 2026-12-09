@@ -2,7 +2,7 @@
 
 Every wiki page is an MDX file: Markdown with a YAML frontmatter block and a
 few components for things Markdown has no syntax for, such as citations. The
-site builds them into `openlakehouse.io/wiki/<Title>`.
+site builds them into `wiki.openlakehouse.io/wiki/<Title>`.
 
 To change a page, use the **Edit on GitHub** tab on it, which opens its MDX
 file on GitHub, and send a pull request. To start a page, follow a red link

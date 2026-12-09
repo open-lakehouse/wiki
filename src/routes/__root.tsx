@@ -39,9 +39,9 @@ function RootDocument({ children }: { children: ReactNode }) {
       </head>
       <body>
         {children}
-        {/* Vercel Web Analytics. On openlakehouse.io/wiki the script and its
-            events go to the main site's /_vercel/insights, since that site
-            proxies only /wiki/* here. */}
+        {/* Vercel Web Analytics: the script and its events go to this
+            deployment's /_vercel/insights, so page views count in the wiki's
+            own Vercel project. */}
         <Analytics />
         <Scripts />
       </body>

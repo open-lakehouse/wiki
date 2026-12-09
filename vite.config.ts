@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 
 import mdx from "@mdx-js/rollup";
 import tailwindcss from "@tailwindcss/vite";
@@ -6,14 +6,17 @@ import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import { nitro } from "nitro/vite";
 import { defineConfig } from "vite";
+import { parse as parseYaml } from "yaml";
 
 import { contentCollections } from "./plugins/content-collections.ts";
 import { mdxOptions } from "./plugins/mdx.ts";
-import { PREFIX_OF, parseTitle, wikiHref } from "./src/lib/titles.ts";
+import { PREFIX_OF, SPECIAL_PAGES, parseTitle, wikiHref } from "./src/lib/titles.ts";
 
-// Every page's URL, from the files in src/content/. Listed so each page is
-// prerendered even if nothing links to it.
-function pagePaths(): string[] {
+const categoryKey = (name: string) => parseTitle(`${PREFIX_OF.category}:${name}`).key;
+
+// Every page in src/content/: its key, and the categories its frontmatter
+// puts it in.
+function readPages(): Array<{ key: string; categories: string[] }> {
   const dirs = [
     ["src/content/wiki", (name: string) => name],
     ["src/content/category", (name: string) => `${PREFIX_OF.category}:${name}`],
@@ -23,13 +26,30 @@ function pagePaths(): string[] {
     existsSync(dir)
       ? readdirSync(dir)
           .filter((file) => file.endsWith(".mdx"))
-          .map((file) => wikiHref(key(file.slice(0, -".mdx".length))))
+          .map((file) => {
+            const text = readFileSync(`${dir}/${file}`, "utf8");
+            const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
+            const data = (parseYaml(frontmatter) ?? {}) as { categories?: unknown; redirect?: unknown };
+            return {
+              key: parseTitle(key(file.slice(0, -".mdx".length))).key,
+              // A redirect is in no category (src/lib/pages.ts).
+              categories: data.redirect ? [] : [data.categories ?? []].flat().map(String),
+            };
+          })
       : [],
   );
 }
 
-const pages = pagePaths();
-const known = new Set(pages.map((path) => parseTitle(decodeURIComponent(path.slice("/wiki/".length))).key));
+const pageIndex = readPages();
+// Every page's URL, listed so each page is prerendered even if nothing links to it.
+const pages = pageIndex.map((page) => wikiHref(page.key));
+const known = new Set(pageIndex.map((page) => page.key));
+// The categories that exist, as src/lib/resolve-page.ts decides: those with a
+// page of their own, and those with pages or subcategories in them.
+const categories = new Set([
+  ...pageIndex.filter((page) => parseTitle(page.key).ns === "category").map((page) => page.key),
+  ...pageIndex.flatMap((page) => page.categories.map(categoryKey)),
+]);
 
 const SPECIAL = [
   "Special:AllPages",
@@ -39,28 +59,44 @@ const SPECIAL = [
   "Special:Search",
 ].map((key) => wikiHref(key));
 
+/** The files at the site's root, outside /wiki/. */
+const ROOT_FILES = ["/robots.txt", "/sitemap.xml"];
+
 export default defineConfig({
-  // openlakehouse.io proxies /wiki/* to this site, and has its own /assets/.
+  // Everything stays under /wiki/, as when openlakehouse.io proxied /wiki/*
+  // here: only robots.txt and sitemap.xml are at the root.
   build: { assetsDir: "wiki/assets" },
   plugins: [
     contentCollections(),
     { enforce: "pre", ...mdx(mdxOptions) },
     tailwindcss(),
     tanstackStart({
-      pages: [...pages, ...SPECIAL, "/wiki/search-index.json"].map((path) => ({ path })),
+      pages: [...pages, ...SPECIAL, "/wiki/search-index.json", ...ROOT_FILES].map((path) => ({ path })),
       prerender: {
         enabled: true,
         crawlLinks: true,
-        // Skip links to pages that don't exist yet (a 404 fails the build),
-        // categories are prerendered when a page links to them.
+        // Skip links to pages, categories and special pages that don't exist:
+        // they are 404s, and failOnError (on by default) fails the build on a
+        // 404.
         filter: ({ path }) => {
+          if (ROOT_FILES.includes(path)) return true;
           if (!path.startsWith("/wiki/") || /[?#]/.test(path)) return false;
-          const { key, ns } = parseTitle(decodeURIComponent(path.slice("/wiki/".length)));
-          return ns === "category" || ns === "special" || known.has(key) || path.endsWith(".json");
+          const { key, ns, name } = parseTitle(decodeURIComponent(path.slice("/wiki/".length)));
+          if (ns === "special") {
+            const base = name.split("/")[0]!.toLowerCase();
+            return SPECIAL_PAGES.some((special) => special.toLowerCase() === base);
+          }
+          if (ns === "category") return categories.has(key);
+          return known.has(key) || path.endsWith(".json");
         },
       },
     }),
-    nitro(),
+    nitro({
+      // /wiki/ goes to the Main Page in one 301. Without this rule the router
+      // first drops the trailing slash (307 to /wiki), then redirects. On
+      // Vercel, Nitro makes this an edge redirect.
+      routeRules: { "/wiki/": { redirect: { to: "/wiki/Main_Page", status: 301 } } },
+    }),
     viteReact(),
   ],
 });

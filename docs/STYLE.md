@@ -58,7 +58,7 @@ Many articles define one technical term: "Executor", "Logical type", "Stream pro
 - **Say what it is not.** If the same word means different things in different projects, add a section that compares them (for example Spark executor, Trino worker, Flink TaskManager). This is the part docs never cover.
 - **Status.** If the subject is deprecated, in maintenance mode, experimental or removed, put `<Status state="..." since="...">` at the top of the article, with the version and a citation (a JIRA, release note, or deprecation notice). Say what replaces it. "Is X deprecated?" must be answerable from the first screen.
 - **Show it.** One small, correct example (code, config, or a diagram in a table) is worth a paragraph.
-- Put the page in the Concepts or Glossary terms category, and run `bun run build:glossary`: the [Glossary](https://openlakehouse.io/wiki/Open_Lakehouse_Wiki:Glossary) is generated from each such page's first sentence.
+- Put the page in the Concepts or Glossary terms category, and run `bun run build:glossary`: the [Glossary](https://wiki.openlakehouse.io/wiki/Open_Lakehouse_Wiki:Glossary) is generated from each such page's first sentence.
 
 ## Biographies
 
