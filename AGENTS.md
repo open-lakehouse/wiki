@@ -37,7 +37,6 @@ MediaWiki to an MDX site, and its pages are MDX files:
 | Writing guide for MDX pages | [`docs/mdx-content.md`](docs/mdx-content.md) |
 | What to write (neutral tone, citations, living persons) | [`docs/STYLE.md`](docs/STYLE.md) |
 | Glossary, generated from the concept articles | `bun run build:glossary` (`scripts/build-glossary.ts`) |
-| The MediaWiki service, until it is retired | `config/`, `Dockerfile`, `docker-compose.yml`, `scripts/*.sh` |
 
 **The MDX files are the source.** Edit them directly; `bun run check:content`
 checks them. The pages were written in wikitext (`content/**/*.wiki`) until
