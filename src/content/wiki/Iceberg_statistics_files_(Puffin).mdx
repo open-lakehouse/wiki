@@ -1,0 +1,98 @@
+---
+title: Iceberg statistics files (Puffin)
+description: In Apache Iceberg, a statistics file is a Puffin file, registered in the table metadata for one snapshot, that holds table-level column statistics such as Theta sketches for estimating the number of distinct values (NDV).
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: format/spec.md and format/puffin-spec.md at tag apache-iceberg-1.12.0, the Iceberg 1.12.0 docs (spark-procedures.md, spark-configuration.md, maintenance.md), the Iceberg release notes, the Trino 484 Iceberg connector documentation and TableStatisticsWriter.java at Trino tag 484
+infobox:
+  type: concept
+  also_known_as: Puffin statistics, table statistics
+  field: Table formats
+  introduced: Puffin statistics in the Iceberg Table API in Apache Iceberg 1.1.0
+  key_parts: "`statistics` entry in table metadata, Puffin file, `apache-datasketches-theta-v1` blobs, `ndv` property"
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) (Java library and Spark procedures), [Trino](/wiki/Trino)"
+  related: "[Puffin file format](/wiki/Puffin_file_format), [Cost-based optimizer (Spark)](</wiki/Cost-based_optimizer_(Spark)>), [Iceberg metadata tables](/wiki/Iceberg_metadata_tables)"
+navbox: true
+---
+
+In [Apache Iceberg](/wiki/Apache_Iceberg), a **statistics file** is a Puffin file, registered in the table metadata for one snapshot, that holds table-level column statistics such as Theta sketches for estimating the number of distinct values (NDV).<Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="puffin" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/puffin-spec.md" title="Puffin file format (format/puffin-spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Query engines read these statistics for cost-based optimization, for example to estimate join sizes. The file format itself is described in [Puffin file format](/wiki/Puffin_file_format); this page covers how statistics are stored, written and used.
+
+## Why a separate file
+
+Iceberg manifests already carry per-file metrics for each column: value counts, null counts, NaN counts and lower and upper bounds.<Ref name="icespec" /> These are enough for skipping files during planning, but they cannot answer how many distinct values a column has across the whole table, because distinct counts of separate files cannot be added together. A Theta sketch summarizes the set of distinct values in a form that can be stored once for the table and turned into an NDV estimate.<Ref name="puffin" /> The Puffin specification describes its purpose as holding information such as indexes and statistics that cannot be stored directly in the manifest.<Ref name="puffin" />
+
+## How it is stored
+
+Table metadata has an optional `statistics` list in format versions 1, 2 and 3. Each entry describes one statistics file:<Ref name="icespec" />
+
+| Field | Meaning |
+|---|---|
+| `snapshot-id` | The snapshot the statistics file belongs to |
+| `statistics-path` | Location of the Puffin file |
+| `file-size-in-bytes` | Size of the file |
+| `file-footer-size-in-bytes` | Total size of the Puffin footer, so a reader can fetch it directly |
+| `key-metadata` | Optional encryption key metadata |
+| `blob-metadata` | For each blob: `type`, `snapshot-id`, `sequence-number`, the ordered `fields` (field IDs) it was computed on, and optional `properties` |
+
+The blob properties recorded in table metadata are a subset of the blob properties in the Puffin file. A table can have many statistics files, for different snapshots.<Ref name="icespec" />
+
+The spec defines statistics as informational: a reader may ignore them, and support for them is not required to read the table correctly.<Ref name="icespec" />
+
+## Theta sketches and NDV
+
+The statistics blob type defined by Puffin is `apache-datasketches-theta-v1`: a serialized compact Theta sketch from the Apache DataSketches library, built with the default seed from the distinct values of the column, each converted to bytes with Iceberg's single-value serialization. The blob's metadata may include an `ndv` property, the sketch's estimate of the number of distinct values as a decimal integer.<Ref name="puffin" />
+
+An engine that only needs the estimate can read `ndv` from the blob metadata. An engine that needs to combine statistics, for example after new data is inserted, can read the sketch itself. Trino's Iceberg connector does this: after an `INSERT` it merges newly collected sketches into those of the previous statistics file, while `ANALYZE` replaces them.<Ref name="trinosrc" url="https://github.com/trinodb/trino/blob/484/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/TableStatisticsWriter.java" title="TableStatisticsWriter.java (Trino tag 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+## Writing statistics
+
+| Engine or library | How statistics are written |
+|---|---|
+| Iceberg Java library | The `computeTableStats` action collects NDV statistics, writes a Puffin file and registers it in table metadata; by default it covers all top-level primitive columns at the current snapshot<Ref name="maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [Apache Spark](/wiki/Apache_Spark) with Iceberg | The `compute_table_stats` procedure, with optional `snapshot_id` and `columns` arguments; it returns the path of the statistics file<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [Trino](/wiki/Trino) | `ANALYZE`, optionally limited to some columns, and collection on write, controlled by `iceberg.extended-statistics.collect-on-write` (default `true`)<Ref name="trino" url="https://trino.io/docs/current/connector/iceberg.html" title="Iceberg connector (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" />; the connector writes `apache-datasketches-theta-v1` blobs with an `ndv` property, compressed with zstd<Ref name="trinosrc" /> |
+
+```sql
+-- Spark with the Iceberg runtime
+CALL catalog_name.system.compute_table_stats('db.events');
+CALL catalog_name.system.compute_table_stats(table => 'db.events', columns => array('user_id', 'country'));
+
+-- Trino
+ANALYZE events WITH (columns = ARRAY['user_id', 'country']);
+```
+
+The Spark procedure was added in Apache Iceberg 1.8.0, according to the release notes.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Iceberg" accessDate="2026-12-08" /> In Trino, statistics collected for all columns must be dropped with `ALTER TABLE ... EXECUTE drop_extended_stats` before re-analyzing a subset of columns.<Ref name="trino" />
+
+## Reading statistics
+
+In Spark, the Iceberg SQL option `spark.sql.iceberg.report-column-stats` (default `true`) reports Puffin table statistics, when available, to Spark's [cost-based optimizer](</wiki/Cost-based_optimizer_(Spark)>); it only has an effect when the optimizer is enabled.<Ref name="sparkconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (docs/docs/spark-configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In Trino, the property `iceberg.table-statistics-enabled` (default `true`) controls whether the optimizer uses table statistics.<Ref name="trino" />
+
+## Partition statistics are different
+
+Table metadata also has an optional `partition-statistics` list. A partition statistics file holds one row per partition tuple, with counts such as data records, data files, total data file size, delete records and delete files, and is stored in a data file format of the table such as Parquet or ORC, not in Puffin. Each snapshot has at most one partition statistics file, and readers may ignore it.<Ref name="icespec" /> In Spark it is computed with the `compute_partition_stats` procedure.<Ref name="procs" />
+
+| | Manifest column metrics | Statistics file | Partition statistics file |
+|---|---|---|---|
+| Scope | One data or delete file | Whole table at one snapshot | One row per partition at one snapshot |
+| Typical contents | Value, null and NaN counts, lower and upper bounds | Theta sketches and NDV estimates | Record, file and delete counts, sizes |
+| Storage | Inside manifest files | Puffin file listed in `statistics` | Parquet, ORC or another table file format, listed in `partition-statistics` |
+| Main use | File skipping during planning | Cost-based optimization | Partition-level summaries without scanning manifests |
+
+The rows of this table are drawn from the field definitions in the Iceberg table spec.<Ref name="icespec" />
+
+## Lifecycle
+
+A statistics file describes one snapshot, so it becomes stale as the table changes; engines can recompute it or, as Trino does on insert, update it incrementally.<Ref name="trinosrc" /> Snapshot expiration also removes statistics files: the Spark `expire_snapshots` procedure reports a `deleted_statistics_files_count`.<Ref name="procs" />
+
+## See also
+
+- [Puffin file format](/wiki/Puffin_file_format)
+- [Cost-based optimizer (Spark)](</wiki/Cost-based_optimizer_(Spark)>)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+- [Snapshot expiration](/wiki/Snapshot_expiration)
+
+## References
+
+<References />

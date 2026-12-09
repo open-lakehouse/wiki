@@ -1,0 +1,124 @@
+---
+title: Delta Lake transaction log
+description: The Delta Lake transaction log is the ordered record of every change to a Delta table, kept as JSON commit files and Parquet checkpoints in the table's _delta_log directory.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: Delta Lake PROTOCOL.md at tag v4.4.1 (Delta log entries, checkpoints, log compaction files, last checkpoint file, version checksum file, actions, action reconciliation, metadata cleanup), DeltaConfig.scala at v4.4.1 for retention and checkpoint defaults, and the Delta Lake concurrency control, storage configuration and batch (data retention) documentation at v4.4.1
+infobox:
+  type: concept
+  also_known_as: Delta log, _delta_log
+  field: Table formats
+  key_parts: JSON commit files, Parquet checkpoints, _last_checkpoint pointer, actions (protocol, metaData, add, remove, txn, commitInfo, domainMetadata)
+  implementations: "[Delta Lake](/wiki/Delta_Lake)"
+  related: "[Delta Lake checkpoint](/wiki/Delta_Lake_checkpoint), [Delta table features](/wiki/Delta_table_features), [Time travel (SQL)](</wiki/Time_travel_(SQL)>), [Open table format](/wiki/Open_table_format)"
+navbox: true
+---
+
+The **Delta Lake transaction log** is the ordered record of every change to a [Delta Lake](/wiki/Delta_Lake) table, kept as JSON commit files and Parquet checkpoints in the table's `_delta_log` directory. Readers replay the log to find which data files make up a given version of the table, and writers add one new commit file per transaction, which is what gives Delta tables atomic commits, snapshot isolation and [time travel](</wiki/Time_travel_(SQL)>) on top of plain files in object storage.<Ref name="proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> The log is the core of the Delta protocol; the data files themselves are ordinary [Apache Parquet](/wiki/Apache_Parquet) files.
+
+## What is in the _delta_log directory
+
+A Delta table is a directory. Its data files sit in the root or in non-hidden subdirectories, and its log sits in `_delta_log`. The protocol's own example of a table after old log entries were cleaned up looks like this:<Ref name="proto" />
+
+```text
+mytable/_delta_log/00000000000000000042.json
+mytable/_delta_log/00000000000000000042.checkpoint.parquet
+mytable/_delta_log/00000000000000000043.json
+mytable/_delta_log/00000000000000000044.json
+mytable/_delta_log/00000000000000000045.json
+mytable/_delta_log/_last_checkpoint
+mytable/part-00000-3935a07c-416b-4344-ad97-2a38342ee2fc.c000.snappy.parquet
+```
+
+| File | Name pattern | What it holds |
+|---|---|---|
+| Delta log entry (commit) | `<version>.json`, version zero-padded to 20 digits | The actions of one atomic commit, as newline-delimited JSON |
+| Checkpoint | `<version>.checkpoint.parquet` and other forms | The reconciled state of the table at one version |
+| Last checkpoint file | `_last_checkpoint` | A JSON pointer to a recent checkpoint |
+| Log compaction file | `<x>.<y>.compacted.json` | The reconciled actions of commits `x` to `y` |
+| Version checksum file | `<version>.crc` | Table-level totals for one version, used to check integrity |
+| Sidecar files | `_sidecars/<unique>.parquet` | File actions referenced by a V2 checkpoint |
+
+The rows of this table are taken from the file types section of the protocol.<Ref name="proto" />
+
+The partition directories that writers create (`date=2024-01-01/...`) are only a convention. The protocol says the actual partition values of a file must be read from the log, not from its path.<Ref name="proto" />
+
+## Commits and versions
+
+A Delta table has a single serial history of versions, numbered with contiguous, increasing integers. The commit file for version `v` contains a set of actions that, applied to the state at version `v-1`, produce the state at version `v`. Each action is one line of JSON. Commit files are the unit of atomicity: a transaction is visible exactly when its commit file exists.<Ref name="proto" />
+
+Writers work in two phases. They first write new data files, or rewritten copies of existing ones, and then commit by adding the next log entry, which records which files are logically added and removed.<Ref name="proto" /> Because the files of earlier versions stay in place until they are vacuumed, readers of an older version are not disturbed; the protocol calls this multi-version concurrency control (MVCC).<Ref name="proto" />
+
+## Actions
+
+An action changes one aspect of the table's state. The main actions are:<Ref name="proto" />
+
+| Action | What it does |
+|---|---|
+| `protocol` | Sets the minimum reader and writer protocol versions and, from reader version 3 and writer version 7, the lists of [table features](/wiki/Delta_table_features) |
+| `metaData` | Sets the table's ID, schema, partition columns and configuration (table properties); the first version must contain one, and each new one replaces the previous one |
+| `add` | Adds a logical file: a data file path with its partition values, size, statistics and, optionally, a [deletion vector](/wiki/Deletion_vector) |
+| `remove` | Removes a logical file and leaves a tombstone with a deletion timestamp |
+| `txn` | Records an application ID and version, so that an external system such as a streaming sink can make its writes idempotent |
+| `commitInfo` | Optional provenance: what operation ran, when and by whom |
+| `domainMetadata` | Configuration for a named metadata domain, used by table features |
+| `cdc` | Adds a change data file for change data feed |
+
+A small commit that appends one file to an unpartitioned table looks roughly like this (fields shortened):
+
+```json
+{"commitInfo":{"timestamp":1515491537026,"operation":"INSERT","operationParameters":{"mode":"Append","partitionBy":"[]"}}}
+{"add":{"path":"part-00000-...c000.snappy.parquet","partitionValues":{},"size":841454,"modificationTime":1512909768000,"dataChange":true,"stats":"{\"numRecords\":1,...}"}}
+```
+
+The `dataChange` flag on `add` and `remove` can be set to `false` when an operation only rearranges existing data or adds statistics, as compaction does. Streaming readers that tail the log use it to skip such commits.<Ref name="proto" />
+
+The `txn` action is how Delta's Structured Streaming sink achieves [exactly-once](/wiki/Exactly-once_semantics) writes: it checks the last recorded version for its stream ID before writing a batch, and commits the data together with the new `appId` and `version` pair.<Ref name="proto" />
+
+## Reconstructing a snapshot
+
+The state of the table at a version is computed by replaying actions in commit order. The result is one `protocol`, one `metaData`, the latest `txn` per application, the live `domainMetadata` per domain, the set of live `add` actions, and the `remove` tombstones that have not yet expired. A logical file is keyed by its path together with the ID of its deletion vector, and for each key only the newest action counts.<Ref name="proto" />
+
+Reading every commit since version 0 would get slower as a table ages, so the log also has [checkpoints](/wiki/Delta_Lake_checkpoint). A checkpoint holds the full reconciled state at one version, so a reader starts from the newest suitable checkpoint and replays only the commits after it.<Ref name="proto" /> To find that checkpoint without listing a log directory that can hold many thousands of files, a reader first reads `_last_checkpoint`; because file names are zero-padded, it can then list from that version onward on stores with sorted, paginated listing.<Ref name="proto" />
+
+Log compaction files are an optional shortcut. A file named `<x>.<y>.compacted.json` holds the reconciled actions of commits `x` through `y`, and a reader may use it in place of those commits. Writers are not required to produce them.<Ref name="proto" />
+
+Writers should also produce a version checksum file, `<version>.crc`, for each commit. It records totals such as the number of files and the table size, plus the protocol and metadata, so that a reader can detect a log that was changed in a non-compliant way. Readers must keep working when these files are missing.<Ref name="proto" />
+
+## Concurrency control
+
+Delta Lake uses optimistic concurrency control. A writer reads the latest version, writes its new files, and then, before committing, checks whether transactions committed since its read version conflict with its changes. If they do not, it commits the next version; if they do, the operation fails with a concurrent modification exception instead of corrupting the table.<Ref name="cc" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/concurrency-control.mdx" title="Concurrency control (docs at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Whether two operations conflict depends on the files they read and change: two `INSERT` operations cannot conflict, while `UPDATE`, `DELETE` and `MERGE` can conflict with each other.<Ref name="cc" />
+
+The protocol forbids overwriting an existing log entry and asks writers to use the storage system's atomic primitives so concurrent writers cannot overwrite each other.<Ref name="proto" /> The Delta Lake storage documentation states this as two requirements on storage: atomic visibility, and mutual exclusion, meaning only one writer can create a file at its final name. Where the file system supports an atomic rename that fails if the target exists, the default implementation relies on it. For Amazon S3, the documentation says the default mode supports concurrent writes only from a single Spark driver, and offers a multi-cluster mode that uses DynamoDB to provide the mutual exclusion.<Ref name="storage" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-storage.mdx" title="Storage configuration (docs at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+The protocol also defines **catalog-managed tables** (table feature `catalogManaged`). On these, a catalog decides which commit wins, and recently ratified commits may live in the catalog or in `_delta_log/_staged_commits` before they are published as ordinary commit files, so clients must ask the catalog for the latest versions.<Ref name="proto" />
+
+## Retention and cleanup
+
+The log does not grow forever. Writers may delete commit files, checkpoints and checksum files older than a cutoff, but only before a checkpoint they keep, so that the oldest retained version can still be reconstructed.<Ref name="proto" /> In the Delta Lake Spark implementation, log entries older than `delta.logRetentionDuration` (default `interval 30 days`) are cleaned up each time a checkpoint is written.<Ref name="configs" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/DeltaConfig.scala" title="DeltaConfig.scala (v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /><Ref name="batch" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-batch.mdx" title="Table batch reads and writes: data retention (docs at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+Log retention and data file retention are separate. `VACUUM` deletes data files that are no longer referenced and whose `remove` tombstones are older than `delta.deletedFileRetentionDuration` (default `interval 1 week`); it does not delete log files.<Ref name="configs" /><Ref name="batch" /> Time travel to a version needs both its log entries and its data files, and the Delta documentation notes that it needs every log entry since the checkpoint before that version.<Ref name="batch" />
+
+## Comparison with Apache Iceberg metadata
+
+| | Delta Lake | [Apache Iceberg](/wiki/Apache_Iceberg) |
+|---|---|---|
+| Where the current state is found | By listing `_delta_log` from the last checkpoint, or by asking the catalog for catalog-managed tables | The current table metadata file, which each commit replaces with an atomic swap |
+| Unit of commit | One JSON file per version, holding actions | A new metadata file that points to a new snapshot |
+| How file lists are stored | Actions in commits, reconciled into checkpoints | Manifest lists and manifest files per snapshot |
+
+The Delta column comes from the protocol cited above; the Iceberg column summarises the Iceberg table spec, which describes table state as a metadata file whose snapshots point to manifest lists and manifests, and whose every change creates a new metadata file that replaces the old one with an atomic swap.<Ref name="proto" /><Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Delta Lake checkpoint](/wiki/Delta_Lake_checkpoint)
+- [Delta table features](/wiki/Delta_table_features)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Open table format](/wiki/Open_table_format)
+
+## References
+
+<References />

@@ -9,20 +9,100 @@ export const NAVBOX_TITLE = "Open lakehouse";
 export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }> = [
   {
     group: "Concepts",
-    links: ["Open lakehouse", "Agentic lakehouse", "Open table format", "Data catalog", "Medallion architecture"],
+    links: [
+      "Open lakehouse",
+      "Agentic lakehouse",
+      "Open table format",
+      "Data catalog",
+      "Medallion architecture",
+    ],
   },
-  { group: "Table formats", links: ["Apache Iceberg", "Delta Lake", "Apache Hudi", "Apache Parquet"] },
+  {
+    group: "Table formats",
+    links: [
+      "Apache Iceberg",
+      "Delta Lake",
+      "Apache Hudi",
+      "Apache Parquet",
+      "Delta UniForm",
+    ],
+  },
+  {
+    group: "Apache Iceberg in depth",
+    links: [
+      "Iceberg view spec",
+      "Puffin file format",
+      "Iceberg statistics files (Puffin)",
+      "PyIceberg",
+      ["Iceberg-rust", "iceberg-rust"],
+      "Iceberg Go",
+    ],
+  },
+  {
+    group: "Delta Lake in depth",
+    links: [
+      ["Delta Lake transaction log", "Transaction log"],
+      ["Delta Lake checkpoint", "Checkpoint"],
+      ["Delta table features", "Table features"],
+      ["Delta column mapping", "Column mapping"],
+    ],
+  },
   {
     group: "Catalogs",
-    links: ["Unity Catalog", "Apache Polaris", "Iceberg REST catalog", "Hive Metastore", "Project Nessie"],
+    links: [
+      "Unity Catalog",
+      "Apache Polaris",
+      "Iceberg REST catalog",
+      "Hive Metastore",
+      "Project Nessie",
+    ],
   },
-  { group: "Engines", links: ["Apache Spark", "Spark Connect", "DuckDB", "Trino", "Apache Hive"] },
   {
-    group: "Pipelines and orchestration",
-    links: ["Spark Declarative Pipelines", "Structured Streaming", "Apache Airflow"],
+    group: "Engines",
+    links: [
+      "Apache Spark",
+      "Spark Connect",
+      "DuckDB",
+      "Trino",
+      "Apache Hive",
+    ],
   },
-  { group: "Agents", links: ["Agentic lakehouse", "Model Context Protocol"] },
-  { group: "How engines work", links: ["Executor", "Shuffle", "Partition", "Predicate pushdown"] },
+  {
+    group: "How engines work",
+    links: [
+      "Executor",
+      "Shuffle",
+      "Partition",
+      "Predicate pushdown",
+    ],
+  },
+  {
+    group: "Pipelines",
+    links: [
+      "Spark Declarative Pipelines",
+      "Structured Streaming",
+    ],
+  },
+  {
+    group: "Orchestration",
+    links: [
+      "Apache Airflow",
+    ],
+  },
+  {
+    group: "Agents",
+    links: [
+      "Agentic lakehouse",
+      "Model Context Protocol",
+    ],
+  },
+  {
+    group: "Table maintenance",
+    links: [
+      "Snapshot expiration",
+      "Orphan files",
+    ],
+  },
   {
     group: "Data layout",
     links: [
@@ -32,6 +112,8 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Copy-on-write and merge-on-read",
       "Iceberg position delete",
       "Small files problem",
+      "Liquid clustering",
+      "Z-ordering",
       "Iceberg File Format API",
       "INT96 timestamp",
     ],
@@ -66,7 +148,18 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["Category:Deprecated", "All deprecated"],
     ],
   },
-  { group: "Storage and licensing", links: ["MinIO", "Business Source License"] },
+  {
+    group: "Storage",
+    links: [
+      "MinIO",
+    ],
+  },
+  {
+    group: "Open source and licensing",
+    links: [
+      "Business Source License",
+    ],
+  },
   { group: "People", links: [["Category:People", "People"]] },
   {
     group: "Reference",

@@ -1,0 +1,104 @@
+---
+title: PyIceberg
+description: PyIceberg is the Python implementation of Apache Iceberg. It reads and writes Iceberg tables from Python without a Java virtual machine, through REST, SQL, Hive, Glue and DynamoDB catalogs.
+categories: [Table formats]
+verified:
+  date: "2026-12-08"
+  against: the apache/iceberg-python GitHub releases and tag pyiceberg-0.12.0 (README, pyproject.toml, mkdocs/docs/index.md, api.md and configuration.md), the pyiceberg-0.1.0 tag and pull request 8695 in apache/iceberg, pull request 41 in apache/iceberg-python, and the Iceberg implementation status page (site/docs/status.md at commit 8573cc8)
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation) (Apache Iceberg project)"
+  initial_release: "2022 (0.1.0, tagged in apache/iceberg)"
+  latest_release: "0.12.0"
+  latest_release_date: "2026-09-01"
+  written_in: Python
+  type_of: "[Open table format](/wiki/Open_table_format) library"
+  license: Apache License 2.0
+  website: "[py.iceberg.apache.org](https://py.iceberg.apache.org/)"
+  repo: "[github.com/apache/iceberg-python](https://github.com/apache/iceberg-python)"
+  related: "[Apache Iceberg](/wiki/Apache_Iceberg), [iceberg-rust](/wiki/Iceberg-rust), [Iceberg Go](/wiki/Iceberg_Go), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [DuckDB](/wiki/DuckDB)"
+navbox: true
+---
+
+**PyIceberg** is the Python implementation of [Apache Iceberg](/wiki/Apache_Iceberg). It reads and writes Iceberg tables from Python without a Java virtual machine (JVM).<Ref name="index" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/mkdocs/docs/index.md" title="Getting started with PyIceberg (mkdocs/docs/index.md at pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> PyIceberg talks to a catalog to find tables, plans scans from Iceberg metadata, and hands the data to Python tools such as PyArrow, pandas, [DuckDB](/wiki/DuckDB), Polars, Ray and Daft.<Ref name="index" /> It is developed by the Apache Iceberg project of the [Apache Software Foundation](/wiki/Apache_Software_Foundation) under the Apache License 2.0, alongside the Java reference implementation, [iceberg-rust](/wiki/Iceberg-rust), [Iceberg Go](/wiki/Iceberg_Go) and a C++ library.<Ref name="status" url="https://github.com/apache/iceberg/blob/8573cc84b35aae3ef17f17aacc96d20bc08a3809/site/docs/status.md" title="Implementation Status (site/docs/status.md)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## History
+
+PyIceberg started inside the main `apache/iceberg` repository, where the tag `pyiceberg-0.1.0` was created on 30 September 2022.<Ref name="tag010" url="https://github.com/apache/iceberg/releases/tag/pyiceberg-0.1.0" title="pyiceberg-0.1.0 tag" publisher="Apache Software Foundation (GitHub)" accessDate="2026-12-08" /> The code then moved to its own repository, `apache/iceberg-python`, and the `python` directory was removed from the main repository in October 2023.<Ref name="move" url="https://github.com/apache/iceberg/pull/8695" title="Python: Remove python directory and references (#8695)" publisher="Apache Software Foundation (GitHub)" date="2023-10-09" accessDate="2026-12-08" />
+
+Early releases could read tables but not write them. Write support was merged in January 2024 and shipped in release 0.6.0, released on 20 February 2024.<Ref name="write" url="https://github.com/apache/iceberg-python/pull/41" title="Write support (#41)" publisher="Apache Software Foundation (GitHub)" accessDate="2026-12-08" /><Ref name="rel060" url="https://github.com/apache/iceberg-python/releases/tag/pyiceberg-0.6.0" title="PyIceberg 0.6.0 release" publisher="Apache Software Foundation (GitHub)" date="2024-02-20" accessDate="2026-12-08" /> The latest release is 0.12.0, published on 1 September 2026; it requires Python 3.10 or later.<Ref name="rel0120" url="https://github.com/apache/iceberg-python/releases/tag/pyiceberg-0.12.0" title="PyIceberg 0.12.0 release" publisher="Apache Software Foundation (GitHub)" date="2026-09-01" accessDate="2026-12-08" /><Ref name="pyproject" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyproject.toml" title="pyproject.toml at pyiceberg-0.12.0" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Catalogs
+
+PyIceberg has built-in catalog types for REST, SQL, Hive, Glue and DynamoDB, and `rest` is the default type. A custom implementation can be loaded with the `py-catalog-impl` property.<Ref name="config" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/mkdocs/docs/configuration.md" title="Configuration (mkdocs/docs/configuration.md at pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The SQL catalog stores table pointers in a relational database and is the one used in the getting-started guide, backed by a local SQLite file.<Ref name="index" />
+
+The configuration guide gives examples of connecting the REST catalog to AWS Glue, [Unity Catalog](/wiki/Unity_Catalog), [Apache Polaris](/wiki/Apache_Polaris), Lakekeeper, Apache Gravitino and other services that implement the [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) protocol.<Ref name="config" /> Optional dependencies are installed as extras, for example `pyiceberg[hive]`, `pyiceberg[glue]`, `pyiceberg[sql-postgres]` or `pyiceberg[s3fs]`. To read files from object storage PyIceberg needs one of the `s3fs`, `adlfs`, `gcsfs` or `pyarrow` file IO extras.<Ref name="index" />
+
+Iceberg views (the [Iceberg view spec](/wiki/Iceberg_view_spec)) are available through the REST catalog only. The project's status page lists create, drop, list and exists for views in the REST catalog, but not replace or rename.<Ref name="status" /><Ref name="api" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/mkdocs/docs/api.md" title="Python API (mkdocs/docs/api.md at pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Reading and writing
+
+Reads and writes go through Apache Arrow. A scan takes a row filter and a column selection, uses the metadata to skip files, and returns a PyArrow table, a stream of Arrow record batches, a pandas DataFrame or a DuckDB table, among other targets.<Ref name="api" />
+
+```python
+from pyiceberg.catalog import load_catalog
+import pyarrow as pa
+
+catalog = load_catalog("default")  # settings from .pyiceberg.yaml or PYICEBERG_ env vars
+tbl = catalog.load_table("default.cities")
+
+tbl.append(pa.Table.from_pylist([{"city": "Paris", "lat": 48.86, "long": 2.35}]))
+tbl.delete(delete_filter="city == 'Paris'")
+df = tbl.scan(row_filter="lat > 50", selected_fields=("city",)).to_arrow()
+```
+
+PyIceberg 0.12.0 documents these write operations:<Ref name="api" />
+
+| Operation | What it does |
+|---|---|
+| `append` | Adds rows from an Arrow table or a `RecordBatchReader` as new data files |
+| `overwrite` | Replaces the table's data, or only the rows matching an `overwrite_filter` |
+| `dynamic_partition_overwrite` | Replaces only the partitions present in the new data |
+| `delete` | Removes rows matching a filter; whole files are dropped when the metadata shows that every row matches |
+| `upsert` | Merges an Arrow table into the table by the schema's identifier fields |
+| `add_files` | Registers existing Parquet files as data files without rewriting them |
+
+By default PyIceberg commits with a fast append, which writes less data but creates more metadata than a merge commit; unlike the Java implementation, it leaves `commit.manifest-merge.enabled` off by default.<Ref name="api" /><Ref name="config" /> Writing directly from a `RecordBatchReader` is supported only for unpartitioned tables in 0.12.0.<Ref name="api" />
+
+PyIceberg can also evolve the schema (including `union_by_name` from an Arrow schema), evolve the partition spec, change the sort order and table properties, create branches and tags, and expire snapshots through `table.maintenance`.<Ref name="api" /> It has a command-line tool, `pyiceberg`, for browsing catalogs and tables.<Ref name="cli" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/mkdocs/docs/cli.md" title="CLI (mkdocs/docs/cli.md at pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Feature support
+
+The Apache Iceberg implementation status page compares the libraries against released versions; support that exists only on a `main` branch counts as missing. For PyIceberg 0.12.0 it lists the following:<Ref name="status" />
+
+| Capability | PyIceberg 0.12.0 |
+|---|---|
+| Parquet data files | Yes |
+| ORC and Avro data files | No |
+| Read position deletes and [deletion vectors](/wiki/Deletion_vector) | Yes |
+| Read [equality deletes](/wiki/Iceberg_equality_delete) | No |
+| Write position deletes, equality deletes or deletion vectors | No |
+| Rewrite files and rewrite manifests (compaction) | No |
+| Write format version 3 table metadata | No |
+| Format version 3 types `variant`, `geometry`, `geography` | No |
+| Storage: local, HDFS, S3, GCS and ADLS compatible | Yes |
+
+Because PyIceberg does not write delete files, its `delete` and `overwrite` operations rewrite affected data files, the [copy-on-write](/wiki/Copy-on-write_and_merge-on-read) approach. If a table sets `write.delete.mode` to `merge-on-read`, PyIceberg 0.12.0 warns that merge-on-read is not yet supported and falls back to copy-on-write.<Ref name="status" /><Ref name="tablesrc" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyiceberg/table/__init__.py" title="pyiceberg/table/__init__.py at pyiceberg-0.12.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The status page adds that PyIceberg's maintenance operations work on version 3 tables only through a REST catalog whose server writes the version 3 metadata; the SQL, Glue and Hive catalogs cannot persist version 3 metadata with PyIceberg 0.12.0.<Ref name="status" />
+
+PyIceberg timestamps are limited to microsecond precision; nanosecond Arrow timestamps can be downcast on write when the `downcast-ns-timestamp-to-us-on-write` option is set.<Ref name="config" />
+
+## Relation to iceberg-rust
+
+The `pyiceberg-core` extra installs `pyiceberg-core`, a package of Python bindings built from the [iceberg-rust](/wiki/Iceberg-rust) repository. PyIceberg 0.12.0 accepts `pyiceberg-core` versions from 0.10.1 up to but not including 0.11.0.<Ref name="index" /><Ref name="pyproject" /><Ref name="rustpy" url="https://github.com/apache/iceberg-rust/blob/v0.11.0/bindings/python/pyproject.toml" title="bindings/python/pyproject.toml at v0.11.0" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [iceberg-rust](/wiki/Iceberg-rust)
+- [Iceberg Go](/wiki/Iceberg_Go)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+
+## References
+
+<References />
