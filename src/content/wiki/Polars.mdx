@@ -1,0 +1,86 @@
+---
+title: Polars
+description: Polars is an open source DataFrame library with a Rust core and a Python API, offering eager and lazy interfaces, a query optimizer and a streaming engine.
+categories: [Query engines]
+verified:
+  date: "2026-12-08"
+  against: "the py-2.2.0 and rs-0.55.2 release tags and the py-2.0.0 and py-1.0.0 release notes of pola-rs/polars, the py-polars source at the py-2.2.0 tag (lazyframe/frame.py, dataframe/frame.py, io/iceberg/functions.py, io/delta/functions.py, pyproject.toml), the Cargo.toml at the rs-0.55.2 tag, the docs.pola.rs user guide (lazy API, optimizations, cloud storage) and the Version 2.0 upgrade guide"
+infobox:
+  type: software
+  developer: "Ritchie Vink and contributors"
+  latest_release: "2.2.0 (Python package)"
+  latest_release_date: "2026-11-24"
+  written_in: "Rust (core), Python (API)"
+  type_of: DataFrame library and query engine
+  license: MIT License
+  website: "[docs.pola.rs](https://docs.pola.rs)"
+  repo: "[github.com/pola-rs/polars](https://github.com/pola-rs/polars)"
+  related: "[DataFrame](/wiki/DataFrame), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Parquet](/wiki/Apache_Parquet), [Apache DataFusion](/wiki/Apache_DataFusion)"
+navbox: true
+---
+
+**Polars** is an open source [DataFrame](/wiki/DataFrame) library with a Rust core and a Python API.<Ref name="repo" url="https://github.com/pola-rs/polars" title="pola-rs/polars" publisher="GitHub" accessDate="2026-12-08" /> It provides an eager API, which runs each operation when it is called, and a lazy API, which builds a query that Polars optimizes and runs as a whole.<Ref name="lazy" url="https://docs.pola.rs/user-guide/lazy/using/" title="Usage (Polars user guide)" publisher="Polars" accessDate="2026-12-08" /> In an [open lakehouse](/wiki/Open_lakehouse), Polars reads and writes files in cloud storage and, through optional dependencies, [Apache Iceberg](/wiki/Apache_Iceberg) and [Delta Lake](/wiki/Delta_Lake) tables.
+
+## History
+
+The GitHub repository for Polars was created in May 2020.<Ref name="repo" /> Version 1.0.0 of the Python package was published on 1 July 2024.<Ref name="py1" url="https://github.com/pola-rs/polars/releases/tag/py-1.0.0" title="Python Polars 1.0.0 (release)" publisher="Polars (GitHub)" accessDate="2026-12-08" />
+
+Version 2.0.0 was published on 6 October 2026.<Ref name="py2" url="https://github.com/pola-rs/polars/releases/tag/py-2.0.0" title="Python Polars 2.0.0 (release)" publisher="Polars (GitHub)" accessDate="2026-12-08" /> Its main change is that the default engine for lazy queries is now the streaming engine. Before 2.0, `collect()` resolved to the in-memory engine; from 2.0 it resolves to the streaming engine. Eager DataFrame operations are not affected by this change.<Ref name="upgrade2" url="https://docs.pola.rs/releases/upgrade/2/" title="Version 2.0 (Polars user guide)" publisher="Polars" accessDate="2026-12-08" />
+
+## Architecture
+
+The Rust code is a Cargo workspace of crates in the `crates/` directory, and the Python bindings are the `polars-python` crate.<Ref name="repo" /> The Rust workspace is licensed under the MIT License.<Ref name="cargo" url="https://github.com/pola-rs/polars/blob/rs-0.55.2/Cargo.toml" title="Cargo.toml (rs-0.55.2)" publisher="Polars" accessDate="2026-12-08" /> The Python package requires Python 3.11 or later.<Ref name="pyproject" url="https://github.com/pola-rs/polars/blob/py-2.2.0/py-polars/pyproject.toml" title="py-polars/pyproject.toml (py-2.2.0)" publisher="Polars" accessDate="2026-12-08" />
+
+## Eager and lazy APIs
+
+A `DataFrame` executes each operation as soon as it is called. A `LazyFrame` records the operations and runs them at `collect()`. A lazy query starts with a `scan_*` function, such as `scan_csv` or `scan_parquet`, or with `.lazy()` on an existing DataFrame.<Ref name="lazy" />
+
+The user guide lists three reasons to use the lazy API: the query optimizer rewrites the query, streaming allows work on datasets larger than memory, and schema errors are caught before any data is read.<Ref name="lazy" /> The optimizations are predicate pushdown, projection pushdown and slice pushdown, along with smaller rewrites such as constant folding.<Ref name="opt" url="https://docs.pola.rs/user-guide/lazy/optimizations/" title="Optimizations (Polars user guide)" publisher="Polars" accessDate="2026-12-08" />
+
+A small lazy query over Parquet files in S3 looks like this:
+
+```python
+import polars as pl
+
+lf = (
+    pl.scan_parquet("s3://bucket/events/*.parquet")
+    .filter(pl.col("country") == "NL")
+    .group_by("day")
+    .agg(pl.len().alias("events"))
+)
+df = lf.collect()
+```
+
+Nothing is read until `collect()` runs, and the optimizer can push the filter into the scan.
+
+## Streaming engine
+
+`LazyFrame.collect()` accepts an `engine` argument. The values documented for the 2.2.0 release are `"auto"`, `"in-memory"`, `"streaming"` and `"gpu"`. The streaming engine processes the query in batches, which the source describes as reducing memory pressure. The GPU engine needs an Nvidia GPU and `cudf-polars`, and the source marks it as unstable.<Ref name="frame" url="https://github.com/pola-rs/polars/blob/py-2.2.0/py-polars/src/polars/lazyframe/frame.py" title="lazyframe/frame.py (py-2.2.0)" publisher="Polars" accessDate="2026-12-08" />
+
+The streaming engine does not guarantee row order for operations that do not require it. The 2.0 upgrade guide warns that the change to the streaming default may silently impact the results of existing pipelines. The guide describes two ways to keep the previous default, `pl.Config.set_engine_affinity("in-memory")` and the `POLARS_ENGINE_AFFINITY=in-memory` environment variable.<Ref name="upgrade2" />
+
+## Use in an open lakehouse
+
+**Cloud storage and files.** Polars can read and write AWS S3, Azure Blob Storage and Google Cloud Storage, and the API is the same for all three. It reads Parquet, CSV, IPC and NDJSON files from these stores.<Ref name="cloud" url="https://docs.pola.rs/user-guide/io/cloud-storage/" title="Cloud storage (Polars user guide)" publisher="Polars" accessDate="2026-12-08" /> The Parquet reader is described in [Apache Parquet](/wiki/Apache_Parquet).
+
+**Apache Iceberg.** `scan_iceberg` takes a PyIceberg table, a `namespace.table_name` identifier, or an absolute path to table metadata. Its parameters include `snapshot_id` and an incremental append scan between two snapshots.<Ref name="iceberg" url="https://github.com/pola-rs/polars/blob/py-2.2.0/py-polars/src/polars/io/iceberg/functions.py" title="io/iceberg/functions.py (py-2.2.0)" publisher="Polars" accessDate="2026-12-08" /> The `iceberg` extra installs `pyiceberg` (version 0.12.0 or later) and the `polars-iceberg` package.<Ref name="pyproject" /> Writing with `write_iceberg` is marked unstable in the source and may change without notice.<Ref name="dfframe" url="https://github.com/pola-rs/polars/blob/py-2.2.0/py-polars/src/polars/dataframe/frame.py" title="dataframe/frame.py (py-2.2.0)" publisher="Polars" accessDate="2026-12-08" />
+
+**Delta Lake.** `scan_delta` and `read_delta` read a Delta table from a path, a URI or a `DeltaTable` object, and accept a `version` argument for time travel. `write_delta` supports the modes `error`, `append`, `overwrite` and `ignore`, and `merge` mode returns a `TableMerger`. `LazyFrame.sink_delta` writes a lazy query to a table.<Ref name="delta" url="https://github.com/pola-rs/polars/blob/py-2.2.0/py-polars/src/polars/io/delta/functions.py" title="io/delta/functions.py (py-2.2.0)" publisher="Polars" accessDate="2026-12-08" /> The `deltalake` extra installs the `deltalake` package (the delta-rs Python bindings) at version 1.2.0 or later, except 1.5.x.<Ref name="pyproject" />
+
+## Latest release
+
+The latest Python package release is Python Polars 2.2.0, published on 24 November 2026. Its release notes list SQL support for Iceberg catalog tables, including `CALL rewrite_data_files`.<Ref name="py220" url="https://github.com/pola-rs/polars/releases/tag/py-2.2.0" title="Python Polars 2.2.0 (release)" publisher="Polars (GitHub)" accessDate="2026-12-08" /> The Rust crate is versioned separately; its latest tag is `rs-0.55.2`, published on 6 August 2026.<Ref name="rs" url="https://github.com/pola-rs/polars/releases/tag/rs-0.55.2" title="Rust Polars 0.55.2 (release)" publisher="Polars (GitHub)" accessDate="2026-12-08" />
+
+## See also
+
+- [DataFrame](/wiki/DataFrame)
+- [Lazy evaluation](/wiki/Lazy_evaluation)
+- [Predicate pushdown](/wiki/Predicate_pushdown)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache DataFusion](/wiki/Apache_DataFusion)
+
+## References
+
+<References />

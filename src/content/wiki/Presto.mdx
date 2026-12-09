@@ -1,0 +1,76 @@
+---
+title: Presto
+description: "Presto, also called PrestoDB, is an open source distributed SQL query engine for big data, governed by the Presto Foundation, a member of the Linux Foundation."
+categories: [Query engines]
+verified:
+  date: "2026-12-08"
+  against: the prestodb/presto repository at the 0.300 tag (ARCHITECTURE.md, README.md, the release 0.300 notes and the connector and Presto C++ documentation), the GitHub releases for 0.300 and 0.299, the prestodb/tsc technical charter, and the Trino 484 release notes and the Trino rename announcement
+infobox:
+  type: software
+  developer: "Presto Foundation, a member of the Linux Foundation; originally developed by Facebook"
+  latest_release: "0.300"
+  latest_release_date: "2026-11-04"
+  written_in: Java; C++ for the native worker
+  type_of: Distributed SQL query engine
+  license: Apache License 2.0
+  website: "[prestodb.io](https://prestodb.io)"
+  repo: "[github.com/prestodb/presto](https://github.com/prestodb/presto)"
+  related: "[Trino](/wiki/Trino), [Velox](/wiki/Velox), [Apache Hive](/wiki/Apache_Hive), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Hudi](/wiki/Apache_Hudi)"
+navbox: true
+---
+
+**Presto** is an open source distributed SQL query engine for big data. It was originally developed by Facebook and is now governed by the Presto Foundation, a member of the Linux Foundation.<Ref name="arch" url="https://github.com/prestodb/presto/blob/0.300/ARCHITECTURE.md" title="PrestoDB: Mission and Architecture" publisher="prestodb/presto repository" accessDate="2026-12-08" /> This page covers the PrestoDB project. [Trino](/wiki/Trino) is a separate project with the same origin, and it has its own page. Presto reads data in place through connectors to [Apache Hive](/wiki/Apache_Hive), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) and [Apache Hudi](/wiki/Apache_Hudi) tables, and its C++ worker runs on the [Velox](/wiki/Velox) execution library.
+
+## History
+
+The Presto Project's technical charter was adopted on 16 September 2019. It establishes the project as Presto Project, a Series of LF Projects, LLC.<Ref name="charter" url="https://github.com/prestodb/tsc/blob/master/CHARTER.md" title="Technical Charter for Presto Project" publisher="Presto Technical Steering Committee" accessDate="2026-12-08" /> Under the charter, a Technical Steering Committee (TSC) holds the technical oversight of the project. The TSC has nine seats, and its voting members serve one-year terms.<Ref name="tsc" url="https://github.com/prestodb/tsc/blob/master/README.md" title="Presto Technical Steering Committee README" publisher="Presto Technical Steering Committee" accessDate="2026-12-08" />
+
+The Trino project, formerly PrestoSQL, shares this origin. Its creators announced the rename to Trino on 27 December 2020.<Ref name="trinoblog" url="https://trino.io/blog/2020/12/27/announcing-trino.html" title="We're rebranding PrestoSQL as Trino" publisher="Trino Software Foundation" date="2020-12-27" accessDate="2026-12-08" /> The history of that split is covered on the [Trino](/wiki/Trino) page.
+
+## Architecture
+
+Presto follows a distributed model with one coordinator and multiple worker nodes. The project describes its plugin infrastructure as customizable, including pluggable storage connectors.<Ref name="arch" /> Building Presto requires Java 17.<Ref name="readme" url="https://github.com/prestodb/presto/blob/0.300/README.md" title="Presto README (0.300)" publisher="prestodb/presto repository" accessDate="2026-12-08" />
+
+The project's architecture document names moving the evaluation engine to a native library, particularly [Velox](/wiki/Velox), as its top priority for data lakes.<Ref name="arch" />
+
+## Native execution (Presto C++)
+
+Presto C++, also called Prestissimo, is a drop-in replacement for Presto workers. It is written in C++ and based on Velox. It implements the same REST endpoints as the Java workers, so the coordinator and the workers communicate only over REST, and the C++ worker does not use JNI or need a JVM on the worker nodes.<Ref name="prestocpp" url="https://github.com/prestodb/presto/blob/0.300/presto-docs/src/main/sphinx/presto-cpp.rst" title="Presto C++" publisher="prestodb/presto repository" accessDate="2026-12-08" />
+
+Only specific connectors are supported in Presto C++. The Hive connector supports reads and writes, including `CREATE TABLE AS`, and it reads Delta Lake tables that are exposed as symlink tables. Iceberg tables are read-only, and the connector supports version 1 and version 2 tables with positional delete files but not equality delete files.<Ref name="prestocpp" /> Native workers do not load plugins from the plugins directory, and not every built-in function is implemented in C++.<Ref name="cpplim" url="https://github.com/prestodb/presto/blob/0.300/presto-docs/src/main/sphinx/presto_cpp/limitations.rst" title="Presto C++ Limitations" publisher="prestodb/presto repository" accessDate="2026-12-08" />
+
+## Lakehouse connectors
+
+The Hive connector reads data files and metadata from a Hive metastore. Presto uses the data and the metadata of a Hive warehouse, but not HiveQL or Hive's execution environment.<Ref name="hive" url="https://github.com/prestodb/presto/blob/0.300/presto-docs/src/main/sphinx/connector/hive.rst" title="Hive Connector (Presto)" publisher="prestodb/presto repository" accessDate="2026-12-08" />
+
+The Iceberg connector supports four kinds of Iceberg catalog: `HIVE`, `NESSIE`, `REST` and `HADOOP`. The REST type connects to an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog).<Ref name="iceberg" url="https://github.com/prestodb/presto/blob/0.300/presto-docs/src/main/sphinx/connector/iceberg.rst" title="Iceberg Connector (Presto)" publisher="prestodb/presto repository" accessDate="2026-12-08" />
+
+The Delta Lake connector reads Delta Lake tables. It uses the Delta Kernel API to read table metadata.<Ref name="delta" url="https://github.com/prestodb/presto/blob/0.300/presto-docs/src/main/sphinx/connector/deltalake.rst" title="Delta Lake Connector (Presto)" publisher="prestodb/presto repository" accessDate="2026-12-08" />
+
+The Hudi connector queries [Apache Hudi](/wiki/Apache_Hudi) tables that are synced to a Hive metastore. It uses the metastore only to track partition locations, and it lists data files through the Hudi file system and input formats.<Ref name="hudi" url="https://github.com/prestodb/presto/blob/0.300/presto-docs/src/main/sphinx/connector/hudi.rst" title="Hudi Connector (Presto)" publisher="prestodb/presto repository" accessDate="2026-12-08" />
+
+## Releases
+
+Presto release numbers have the form `0.` followed by a number. The latest release, 0.300, was published on GitHub on 4 November 2026.<Ref name="r300" url="https://github.com/prestodb/presto/releases/tag/0.300" title="Presto 0.300" publisher="GitHub" date="2026-11-04" accessDate="2026-12-08" /> Its release notes include the `WINDOW` clause for named window specifications, the `FIRST` and `AFTER` clauses of `ALTER TABLE ... ADD COLUMN`, and the reading of Iceberg `VARIANT` columns as `JSON`.<Ref name="notes" url="https://github.com/prestodb/presto/blob/0.300/presto-docs/src/main/sphinx/release/release-0.300.rst" title="Release 0.300 notes" publisher="prestodb/presto repository" accessDate="2026-12-08" /> The same notes upgrade the Hudi bundle to version 1.1.0 and state that partitioned Hudi 1.x tables require `hive.parquet.use-column-names=true`, because without it columns are read by position.<Ref name="notes" />
+
+The previous release, 0.299, was published on 28 August 2026.<Ref name="r299" url="https://github.com/prestodb/presto/releases/tag/0.299" title="Presto 0.299" publisher="GitHub" date="2026-08-28" accessDate="2026-12-08" />
+
+## Presto and Trino
+
+Presto and Trino are separate projects with separate repositories, governance and release numbering. Presto uses `0.` version numbers, and its governing body is the Presto Foundation. Trino uses single-integer release numbers, and its latest release is 484, dated 15 October 2026.<Ref name="trino484" url="https://trino.io/docs/484/release/release-484.html" title="Release 484" publisher="Trino Software Foundation" accessDate="2026-12-08" /> Both projects are licensed under the Apache License 2.0.<Ref name="license" url="https://github.com/prestodb/presto/blob/0.300/LICENSE" title="LICENSE (0.300)" publisher="prestodb/presto repository" accessDate="2026-12-08" /><Ref name="trinoblog" />
+
+## See also
+
+- [Trino](/wiki/Trino)
+- [Trino connectors](/wiki/Trino_connectors)
+- [Velox](/wiki/Velox)
+- [Apache Hive](/wiki/Apache_Hive)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Hudi](/wiki/Apache_Hudi)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />

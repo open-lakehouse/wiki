@@ -1,0 +1,77 @@
+---
+title: Trino connectors
+description: "In Trino, a connector is a plugin that adapts the query engine to one data source, much like a database driver. This page compares the Iceberg, Delta Lake, Hive and Hudi connectors."
+categories: [Concepts, Glossary terms, Query engines]
+verified:
+  date: "2026-12-08"
+  against: the Trino 484 documentation (overview/concepts, connector/iceberg, connector/delta-lake, connector/hive, connector/hudi, object-storage/metastores and language/sql-support), taken from the docs source at the trinodb/trino 484 tag, and the Trino 484 release notes
+infobox:
+  type: concept
+  also_known_as: Trino catalog (for the configured instance of a connector)
+  field: Distributed query processing
+  key_parts: Connector plugin, catalog properties file, metastore, file system
+  implementations: "[Trino](/wiki/Trino)"
+  related: "[Trino](/wiki/Trino), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Hive](/wiki/Apache_Hive), [Apache Hudi](/wiki/Apache_Hudi), [Presto](/wiki/Presto)"
+navbox: true
+---
+
+In [Trino](/wiki/Trino), a **connector** is a plugin that adapts the query engine to one data source, much like a database driver.<Ref name="concepts" url="https://trino.io/docs/484/overview/concepts.html" title="Trino concepts" publisher="Trino Software Foundation" accessDate="2026-12-08" /> A catalog is a set of configuration properties that uses one connector to access one data source, and a single cluster can define many catalogs.<Ref name="concepts" /> This page compares the four connectors for open table formats and metastore-backed tables: [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), Hive and [Apache Hudi](/wiki/Apache_Hudi).
+
+## What a connector provides
+
+A Trino connector is an implementation of Trino's service provider interface (SPI), which lets Trino interact with a data source through a standard API.<Ref name="concepts" /> Catalogs are defined in properties files in the Trino configuration directory, and the name of a properties file becomes the catalog name. A catalog file names its connector with `connector.name`, as in `connector.name=hudi`.
+
+Each lakehouse connector also depends on a metastore or catalog to find tables. The Iceberg connector keeps most metadata in the table's metadata files, while the Delta Lake, Hive and Hudi connectors rely on a Hive metastore service or AWS Glue.<Ref name="metastores" url="https://trino.io/docs/484/object-storage/metastores.html" title="Metastores" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+## Comparison of lakehouse connectors
+
+The table compares the four connectors as documented for Trino 484. A cell marked "Not documented" means that the Trino 484 documentation for that connector does not describe the feature. It does not mean that the feature is absent from the table format.
+
+| Capability | Iceberg | Delta Lake | Hive | Hudi |
+|---|---|---|---|---|
+| Read access | Yes | Yes | Yes | Yes |
+| Write access | Yes | Yes | Yes, with restrictions | No, read access only |
+| `INSERT` | Yes | Yes | Yes | No |
+| `UPDATE` | Yes | Yes | Transactional ORC tables only | No |
+| `DELETE` | Yes; row-level deletes need format version 2 | Yes | Partition-level on non-transactional tables; row-level on transactional ORC tables | No |
+| `MERGE` | Yes | Yes | ACID tables only | No |
+| `TRUNCATE` | Yes | Not documented | Not documented | No |
+| `CREATE TABLE AS` | Yes | Yes | Yes, except Avro tables that set `avro_schema_url` | No |
+| Time travel | Snapshot ID, timestamp, branch or tag | Table version or timestamp | Not documented | Not documented |
+| Table procedures | `ALTER TABLE EXECUTE`: `optimize`, `optimize_manifests`, `expire_snapshots`, `remove_orphan_files`, `add_files`, `add_files_from_table`, `drop_extended_stats`, `rollback_to_snapshot`. `CALL`: `register_table`, `unregister_table`, `migrate` | `ALTER TABLE EXECUTE`: `optimize`. `CALL`: `vacuum`, `register_table`, `unregister_table`, `flush_metadata_cache`, `drop_extended_stats` | `ALTER TABLE EXECUTE`: `optimize` (disabled by default). `CALL`: `create_empty_partition`, `sync_partition_metadata`, `drop_stats`, `register_partition`, `unregister_partition`, `flush_metadata_cache` | Not documented |
+| Metadata tables | `$properties`, `$history`, `$metadata_log_entries`, `$snapshots`, `$manifests`, `$all_manifests`, `$partitions`, `$files`, `$entries`, `$all_entries`, `$refs` | `$history`, `$partitions`, `$properties` | `$properties`, `$partitions` | `$timeline` |
+| Data file formats | Parquet (default), ORC, Avro | Parquet | ORC, Parquet, Avro and text formats | Parquet |
+| Metastore or catalog | `iceberg.catalog.type`: `hive_metastore`, `glue`, `jdbc`, `rest`, `nessie` or `snowflake` | Hive metastore (Thrift) or AWS Glue | Hive metastore (Thrift) or AWS Glue | Hive metastore (Thrift) or AWS Glue |
+| Table redirection | To a Hive catalog (`iceberg.hive-catalog-name`) | To a Hive catalog (`delta.hive-catalog-name`) | To Iceberg, Delta Lake and Hudi catalogs | Not documented |
+
+The sources for each row are the Trino 484 documentation for the four connectors and the metastore page.<Ref name="iceberg" url="https://trino.io/docs/484/connector/iceberg.html" title="Iceberg connector" publisher="Trino Software Foundation" accessDate="2026-12-08" /><Ref name="delta" url="https://trino.io/docs/484/connector/delta-lake.html" title="Delta Lake connector" publisher="Trino Software Foundation" accessDate="2026-12-08" /><Ref name="hive" url="https://trino.io/docs/484/connector/hive.html" title="Hive connector" publisher="Trino Software Foundation" accessDate="2026-12-08" /><Ref name="hudi" url="https://trino.io/docs/484/connector/hudi.html" title="Hudi connector" publisher="Trino Software Foundation" accessDate="2026-12-08" /><Ref name="sqlsupport" url="https://trino.io/docs/484/language/sql-support.html" title="SQL statement support" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+## Notes on the comparison
+
+The Iceberg connector supports Iceberg table specification versions 1 and 2. Support for version 3 is documented as experimental.<Ref name="iceberg" /> Its `DELETE` supports whole-partition deletes for identity-partitioned columns, and row-level deletes on tables that use version 2 of the specification.<Ref name="iceberg" />
+
+The Delta Lake connector documents `VACUUM` as a procedure. It removes old files that are not in the transaction log, based on a retention period that the caller passes. The `delta.vacuum.min-retention` property sets a minimum for that period.<Ref name="delta" />
+
+The Hive connector's `optimize` command is disabled by default, and it is enabled per catalog with a session property.<Ref name="hive" /> The connector supports `UPDATE` only for transactional ORC tables and `MERGE` only for ACID tables. Tables created with Hive Streaming Ingest are not supported.<Ref name="hive" />
+
+The Hudi connector reads Hudi tables that are synced to a Hive metastore. Its documented table types are copy-on-write tables, which support snapshot queries, and merge-on-read tables, which support read-optimized queries.<Ref name="hudi" />
+
+## Use in an open lakehouse
+
+Several catalogs with different connectors can be defined in one cluster, and one SQL query can use more than one of them.<Ref name="concepts" /> The Hive connector can also redirect operations on a table to the Iceberg, Delta Lake or Hudi catalog that matches the table's format, according to the catalog configuration.<Ref name="hive" />
+
+## See also
+
+- [Trino](/wiki/Trino)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Hudi](/wiki/Apache_Hudi)
+- [Apache Hive](/wiki/Apache_Hive)
+- [Hive Metastore](/wiki/Hive_Metastore)
+- [Presto](/wiki/Presto)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />

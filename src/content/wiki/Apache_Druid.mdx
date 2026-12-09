@@ -1,0 +1,82 @@
+---
+title: Apache Druid
+description: "Apache Druid is an open source, distributed real-time analytics database for OLAP queries on large datasets, originally developed at Metamarkets and now an Apache Software Foundation top-level project."
+categories: [Query engines]
+verified:
+  date: "2026-12-08"
+  against: the apache/druid repository at the druid-39.0.0 tag (docs/design, docs/ingestion, docs/querying, docs/development/extensions-contrib, extensions-contrib/README.md, the publications/whitepaper paper source, LICENSE), the GitHub release druid-39.0.0, and the Apache Software Foundation board minutes and reports for Druid
+infobox:
+  type: software
+  developer: "Apache Software Foundation; originally developed at Metamarkets"
+  latest_release: "39.0.0"
+  latest_release_date: "2026-12-02"
+  written_in: Java
+  type_of: Real-time analytics database
+  license: Apache License 2.0
+  website: "[druid.apache.org](https://druid.apache.org)"
+  repo: "[github.com/apache/druid](https://github.com/apache/druid)"
+  related: "[Apache Kafka](/wiki/Apache_Kafka), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Parquet](/wiki/Apache_Parquet)"
+navbox: true
+---
+
+**Apache Druid** is an open source, distributed real-time analytics database for slice-and-dice analytics (OLAP) queries on large datasets. Its documentation describes it as most often used where real-time ingestion, fast query performance and high uptime are important.<Ref name="index" url="https://github.com/apache/druid/blob/druid-39.0.0/docs/design/index.md" title="Introduction to Apache Druid" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Druid ingests streams such as [Apache Kafka](/wiki/Apache_Kafka) topics and stores its data in segment files on deep storage. It is used as a serving database for analytical applications, and it can ingest some [open table format](/wiki/Open_table_format) tables through community extensions.
+
+## History
+
+Druid was developed at Metamarkets Group, Inc. The paper "Druid: A Real-time Analytical Data Store", written by Metamarkets engineers and others, describes the system. Its source is in the Druid repository, and it was prepared for SIGMOD 2014.<Ref name="paper" url="https://github.com/apache/druid/blob/druid-39.0.0/publications/whitepaper/druid.tex" title="Druid: A Real-time Analytical Data Store (paper source)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Druid entered the Apache Incubator, and in its report to the board the project stated that it had been incubating since 28 February 2018.<Ref name="board" url="https://whimsy.apache.org/board/minutes/Druid.html" title="Apache Druid board reports and decisions" publisher="Apache Software Foundation" accessDate="2026-12-08" /> On 18 December 2019 the board approved the resolution to establish the Apache Druid Project, which made Druid a top-level project.<Ref name="board" /> The project's first post-graduation release, 0.17.0, followed on 26 January 2020.<Ref name="board" />
+
+The latest release is 39.0.0, published on GitHub on 2 December 2026.<Ref name="release" url="https://github.com/apache/druid/releases/tag/druid-39.0.0" title="Druid 39.0.0" publisher="GitHub" date="2026-12-02" accessDate="2026-12-08" /> The project is licensed under the Apache License 2.0.<Ref name="license" url="https://github.com/apache/druid/blob/druid-39.0.0/LICENSE" title="LICENSE (druid-39.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Architecture
+
+Druid is divided into services. The Coordinator and Overlord are master services, and the Broker, Router, Historical, MiddleManager and Indexer are the query and data services.<Ref name="arch" url="https://github.com/apache/druid/blob/druid-39.0.0/docs/design/architecture.md" title="Architecture" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+- The **Coordinator** assigns segments to Historical servers and keeps them balanced across the Historicals.<Ref name="arch" />
+- The **Overlord** controls the assignment of ingestion workloads and coordinates segment publishing.<Ref name="arch" />
+- The **Broker** receives queries from clients, forwards subqueries to the data servers, and merges their results.<Ref name="arch" />
+- The **Router** is an API gateway in front of the Brokers, Coordinators and Overlords. It also serves the web console.<Ref name="arch" />
+- **Historical** services serve queries about segments that they download from deep storage.<Ref name="arch" />
+- **MiddleManager** and Peon processes run ingestion tasks. The **Indexer** is an alternative that runs tasks as threads in one JVM process.<Ref name="arch" />
+
+The documentation lists MiddleManagers, MiddleManager-less ingestion on Kubernetes, and Indexers as the ingestion options, and it advises against deploying more than one of them.<Ref name="arch" />
+
+### Segments and deep storage
+
+Druid stores its data and indexes in segment files that are partitioned by time. Each segment covers a time interval of a datasource. The documentation recommends segment files of 300 to 700 MB so that Druid operates well under heavy query load.<Ref name="segments" url="https://github.com/apache/druid/blob/druid-39.0.0/docs/design/segments.md" title="Segments" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Druid keeps a copy of all ingested data in deep storage, which is typically cloud object storage, HDFS or a shared filesystem. Historical services load segments from deep storage, and the data can be recovered from it if the Druid servers fail.<Ref name="index" />
+
+## Ingestion
+
+Druid ingests data in batches and in streams. The streaming methods use supervisors on the Overlord that manage the ingestion tasks for a stream. The Kafka indexing service requires Kafka 0.11.x or later, and its tasks read events by Kafka partition and offset.<Ref name="kafka" url="https://github.com/apache/druid/blob/druid-39.0.0/docs/ingestion/kafka-ingestion.md" title="Apache Kafka ingestion" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Kinesis indexing service follows the same model, with Kinesis shards and sequence numbers in place of Kafka partitions and offsets.<Ref name="kinesis" url="https://github.com/apache/druid/blob/druid-39.0.0/docs/ingestion/kinesis-ingestion.md" title="Amazon Kinesis ingestion" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The documentation states that both streaming methods guarantee exactly-once ingestion.<Ref name="kafka" /><Ref name="kinesis" />
+
+## Querying with SQL
+
+Druid supports two query languages: Druid SQL, and native JSON queries. Druid SQL translates each statement into the native language, and SQL planning happens on the Broker.<Ref name="sql" url="https://github.com/apache/druid/blob/druid-39.0.0/docs/querying/sql.md" title="Druid SQL overview" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The project's description in the board report of 21 October 2026 lists Apache Calcite for SQL planning.<Ref name="board" />
+
+## Lake formats
+
+Druid's support for lake table formats comes from community extensions, not from the core distribution. The `druid-iceberg-extensions` extension provides an input source that reads an Iceberg table, from a Glue, REST, Hive metastore or local catalog, up to its latest snapshot.<Ref name="iceberg" url="https://github.com/apache/druid/blob/druid-39.0.0/docs/development/extensions-contrib/iceberg.md" title="Iceberg extension" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The `druid-deltalake-extensions` extension provides a Delta Lake input source for ingesting a [Delta Lake](/wiki/Delta_Lake) table.<Ref name="delta" url="https://github.com/apache/druid/blob/druid-39.0.0/docs/development/extensions-contrib/delta-lake.md" title="Delta Lake extension" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The project's README for community extensions states that they are maintained by their contributors and are not packaged with the core Druid distribution.<Ref name="contrib" url="https://github.com/apache/druid/blob/druid-39.0.0/extensions-contrib/README.md" title="Community Extensions" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The documentation describes these extensions as ways to ingest lake tables into Druid. It does not describe Druid writing [Apache Iceberg](/wiki/Apache_Iceberg) or Delta tables.
+
+## Use in an open lakehouse
+
+In an [open lakehouse](/wiki/Open_lakehouse), Druid is a serving layer for real-time and interactive analytics. It is fed from streams such as Kafka, and it can ingest lake tables with the community extensions above. Its documentation notes that Druid works best with event-oriented data.<Ref name="index" />
+
+## See also
+
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Trino](/wiki/Trino)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />
