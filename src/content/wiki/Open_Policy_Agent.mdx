@@ -1,0 +1,96 @@
+---
+title: Open Policy Agent
+description: Open Policy Agent is an open source, general-purpose policy engine. Other software sends it structured input and receives a policy decision, which data platforms such as Trino use for access control.
+categories: [Governance and security]
+verified:
+  date: "2026-12-08"
+  against: the Open Policy Agent documentation and GitHub repository, the CNCF project page and the CNCF graduation announcement, the Trino OPA access control documentation and release notes 438 and 440, and the Apache Polaris repository (CHANGELOG and changelog.d)
+infobox:
+  type: software
+  developer: Open Policy Agent project, a [Cloud Native Computing Foundation](/wiki/Cloud_Native_Computing_Foundation) graduated project
+  latest_release: "1.23.0"
+  latest_release_date: "2026-11-26"
+  written_in: Go
+  type_of: Policy engine
+  license: Apache License 2.0
+  website: "[openpolicyagent.org](https://www.openpolicyagent.org)"
+  repo: "[github.com/open-policy-agent/opa](https://github.com/open-policy-agent/opa)"
+  related: "[Apache Ranger](/wiki/Apache_Ranger), [Trino](/wiki/Trino), [Apache Polaris](/wiki/Apache_Polaris)"
+navbox: true
+---
+
+**Open Policy Agent** (OPA) is an open source, general-purpose policy engine. It separates policy decisions from the software that enforces them.<Ref name="docs" url="https://www.openpolicyagent.org/docs/latest/" title="Open Policy Agent documentation" publisher="Open Policy Agent project" accessDate="2026-12-08" /> Data platforms such as Trino and Apache Polaris can call OPA to decide query, column and row access.
+
+## How it works
+
+OPA separates policy decisions from enforcement. Software sends structured input to OPA and receives a decision. The enforcing software then applies that decision, so the policy logic stays outside the application.<Ref name="docs" />
+
+## Rego
+
+Policies are written in Rego, a declarative language. The OPA documentation describes Rego as purpose-built for expressing policies over complex, hierarchical data structures.<Ref name="docs" /> Rule heads use the `if` keyword, as in `deny if input.token != "secret"`.<Ref name="policylang" url="https://www.openpolicyagent.org/docs/latest/policy-language/" title="Policy Language" publisher="Open Policy Agent project" accessDate="2026-12-08" />
+
+## History
+
+The Cloud Native Computing Foundation (CNCF) describes Torin Sandall as an OPA co-founder and as VP of Open Source at Styra, the company he worked for at the time of the 2021 announcement.<Ref name="cncfgrad" url="https://www.cncf.io/announcements/2021/02/04/cloud-native-computing-foundation-announces-open-policy-agent-graduation/" title="Cloud Native Computing Foundation announces Open Policy Agent graduation" publisher="Cloud Native Computing Foundation" date="2021-02-04" accessDate="2026-12-08" />
+
+CNCF accepted OPA on March 29, 2018, moved it to the incubating maturity level on April 2, 2019, and moved it to the graduated level on January 29, 2021.<Ref name="cncfproject" url="https://www.cncf.io/projects/open-policy-agent-opa/" title="Open Policy Agent (OPA)" publisher="Cloud Native Computing Foundation" accessDate="2026-12-08" /> The CNCF announced the graduation on February 4, 2021.<Ref name="cncfgrad" />
+
+## Releases and license
+
+The project is licensed under the Apache License 2.0.<Ref name="repo" url="https://github.com/open-policy-agent/opa" title="open-policy-agent/opa" publisher="GitHub" accessDate="2026-12-08" /> Its latest release at the time of writing is v1.23.0, published on 26 November 2026.<Ref name="release" url="https://github.com/open-policy-agent/opa/releases/tag/v1.23.0" title="OPA v1.23.0" publisher="Open Policy Agent project" accessDate="2026-12-08" />
+
+## Use with data platforms
+
+### Trino
+
+[Trino](/wiki/Trino) added an OPA access control plugin in release 438, dated 1 February 2024.<Ref name="t438" url="https://github.com/trinodb/trino/blob/master/docs/src/main/sphinx/release/release-438.md" title="Release 438 (1 Feb 2024)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> The coordinator selects it with `access-control.name` set to `opa`, and it needs an OPA endpoint in `opa.policy.uri`.<Ref name="trinoopa" url="https://trino.io/docs/current/security/opa-access-control.html" title="OPA access control" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+For each request, Trino sends OPA a JSON document with the user, the group memberships, the operation and the resource. OPA returns a boolean `allow` field.<Ref name="trinoopa" /> Release 440 added row filtering and column masking to the OPA plugin.<Ref name="t440" url="https://github.com/trinodb/trino/blob/master/docs/src/main/sphinx/release/release-440.md" title="Release 440" publisher="Trino Software Foundation" accessDate="2026-12-08" /> OPA returns SQL expressions that Trino applies as additional `WHERE` clauses, which covers [row-level security](</wiki/Row-level_security>). Masks are set with `opa.policy.column-masking-uri`, or with the batched URI `opa.policy.batch-column-masking-uri` for wide tables. Each column can receive only one mask, which covers [column masking](</wiki/Column_masking>).<Ref name="trinoopa" />
+
+The Trino documentation uses the policy package name `trino`. The following policy is a sketch for the input shape that Trino sends. It allows one user to select columns and denies every other operation.
+
+```rego
+package trino
+
+default allow := false
+
+allow if {
+    input.context.identity.user == "alice"
+    input.action.operation == "SelectFromColumns"
+}
+```
+
+### Apache Polaris
+
+[Apache Polaris](/wiki/Apache_Polaris) supports OPA as an external policy decision point (PDP). Its 1.9.0 release, published on 14 November 2026, allows external principals only when an external identity provider and an external PDP, such as OPA or [Apache Ranger](/wiki/Apache_Ranger), are configured.<Ref name="polaris190" url="https://github.com/apache/polaris/blob/main/CHANGELOG.md" title="Apache Polaris changelog, 1.9.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="polarisrel" url="https://github.com/apache/polaris/releases/tag/apache-polaris-1.9.0" title="Apache Polaris 1.9.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A changelog fragment for unreleased changes states that the OPA authorizer is promoted from preview to a supported feature.<Ref name="polarisopa" url="https://github.com/apache/polaris/blob/main/changelog.d/opa-authorizer-supported.md" title="Promote OPA authorizer to supported" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Comparison with Apache Ranger
+
+Both projects make access decisions for data platforms, and both are open source under the Apache License 2.0. They differ in where the policy lives and who runs the decision.
+
+| | Open Policy Agent | [Apache Ranger](/wiki/Apache_Ranger) |
+|---|---|---|
+| Policy language | Rego | Policies defined in Ranger Admin, through a web UI or REST API |
+| Where decisions are made | The calling software asks OPA and receives a decision | A plugin inside each service authorizes requests locally |
+| Scope | General-purpose policy engine | Authorization and audit across data platforms |
+| Governance | CNCF graduated project | Apache top-level project |
+
+The Apache Ranger column describes the Ranger README and the Apache Incubator project page.<Ref name="rangerreadme" url="https://github.com/apache/ranger#readme" title="Apache Ranger README" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="incubator" url="https://incubator.apache.org/projects/ranger.html" title="Apache Ranger (Incubator project page)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Status
+
+OPA is an active project. Its latest release, v1.23.0, was published on 26 November 2026.<Ref name="release" /> Polaris and Trino both document it as a current option for external authorization.<Ref name="trinoopa" /><Ref name="polaris190" />
+
+## See also
+
+- [Apache Ranger](/wiki/Apache_Ranger)
+- [Attribute-based access control](</wiki/Attribute-based_access_control>)
+- [Row-level security](</wiki/Row-level_security>)
+- [Column masking](</wiki/Column_masking>)
+- [Audit log (data platforms)](</wiki/Audit_log_(data_platforms)>)
+- [Trino](/wiki/Trino)
+- [Apache Polaris](/wiki/Apache_Polaris)
+
+## References
+
+<References />

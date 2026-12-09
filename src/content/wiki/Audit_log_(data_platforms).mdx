@@ -1,0 +1,84 @@
+---
+title: Audit log (data platforms)
+description: In a data platform, an audit log is a record of events that names the action, the object, the actor, the time and the outcome. Catalogs differ in which events they record and where the records go.
+categories: [Concepts, Glossary terms, Catalogs, Governance and security]
+verified:
+  date: "2026-12-08"
+  against: "NIST SP 800-53 Rev. 5 (control AU-3) and NIST SP 800-92, the Unity Catalog default branch (commit e9fd203) and the v0.7.0 tag, the Apache Polaris 1.9.1 events documentation, the Apache Ranger release-ranger-2.9.0 tag, the Trino 484 event listener SPI, the Apache Hive metastore thrift file, and the Delta Lake and Apache Iceberg specifications"
+infobox:
+  type: concept
+  field: Data governance and security
+  key_parts: Event type, actor, object, time, source address, outcome, destination
+  implementations: "[Unity Catalog](/wiki/Unity_Catalog), [Apache Polaris](/wiki/Apache_Polaris), [Apache Ranger](/wiki/Apache_Ranger), [Trino](/wiki/Trino), [Hive Metastore](/wiki/Hive_Metastore)"
+  related: "[Data catalog](/wiki/Data_catalog), [PII detection](/wiki/PII_detection)"
+navbox: true
+---
+
+In a data platform, an **audit log** is a sequence of records in which each record describes one event, such as a read request, a permission change or a commit, and states who or what caused it, when it happened, and whether it succeeded. NIST describes a log as a set of entries, each holding information about one event, and gives audit logs of authentication attempts as a common example.<Ref name="sp92" url="https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-92.pdf" title="Guide to Computer Security Log Management (NIST SP 800-92)" publisher="National Institute of Standards and Technology" accessDate="2026-12-08" /> This article covers the records that catalogs and query platforms write, and how they differ from table history.
+
+## What an audit record contains
+
+NIST control AU-3 asks that audit records establish six things: the type of event, when it occurred, where it occurred, its source, its outcome, and the identity of the individuals, subjects or objects associated with it.<Ref name="au3" url="https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-53r5.pdf" title="Security and Privacy Controls for Information Systems and Organizations (NIST SP 800-53 Rev. 5)" publisher="National Institute of Standards and Technology" accessDate="2026-12-08" /> The product records below use these categories with different field names. For example, the Apache Ranger access event holds the user, the event time, the access type, the resource path, a client address, the matched policy and a numeric access result.<Ref name="ranger-event" url="https://github.com/apache/ranger/blob/release-ranger-2.9.0/agents-audit/core/src/main/java/org/apache/ranger/audit/model/AuthzAuditEvent.java" title="AuthzAuditEvent.java (release-ranger-2.9.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In that event, an access result of 0 means denied and 1 means allowed.<Ref name="ranger-event" />
+
+## What catalogs and platforms record
+
+The table compares the main record types of several open source systems. Each cell reflects the cited source at the version named in the table.
+
+| System | Reads and queries | Grants and other changes | Actor field | Outcome | Destinations |
+|---|---|---|---|---|---|
+| [Unity Catalog](/wiki/Unity_Catalog) OSS (default branch, not in v0.7.0) | Credential issued for READ access | Grants: GRANT, REVOKE, CLEAR_RESOURCE_GRANTS, CLEAR_PRINCIPAL_GRANTS; storage cleanup queued after a drop | user | GRANT when it adds a grant; REVOKE and CLEAR actions after they run without error | Log4j audit logger (a file by default), or a custom sink |
+| [Apache Polaris](/wiki/Apache_Polaris) 1.9.1 | BEFORE and AFTER events for loading tables and credentials | Grant and role events | Authenticated principal, when available | AFTER event on success; denials not recorded | Events table, CloudWatch Logs, Kafka, OpenTelemetry |
+| [Apache Ranger](/wiki/Apache_Ranger) 2.9.0 | One access event per access decision | Not covered by the access event | user, client address, session ID | Access result: allowed or denied | HDFS, Solr, Log4j, Elasticsearch, OpenSearch, CloudWatch, audit server |
+| [Trino](/wiki/Trino) 484 | Query created and query completed events, with query text and referenced tables | Not covered by the query events | user, original user, principal, client address | Query state and failure information | Event listener plugins |
+| [Hive Metastore](/wiki/Hive_Metastore) | Not identified in the notification record | Metadata change events, by event type | None: no user field | None in the record | Read through the notification request API |
+| [Delta Lake](/wiki/Delta_Lake) (DESCRIBE HISTORY) | Not covered | Table writes: operation name and parameters per table version; no grants | userId, userName | Each row is a committed table version | The table's own history |
+| [Apache Iceberg](/wiki/Apache_Iceberg) (snapshots) | Not covered | Table writes: operation in the snapshot summary; no grants | None in the snapshot fields | Each snapshot summarizes one change to the table | Table metadata |
+
+### Unity Catalog OSS
+
+The v0.7.0 source tree has no audit package.<Ref name="uc-tree" url="https://github.com/unitycatalog/unitycatalog/tree/v0.7.0" title="unitycatalog/unitycatalog at v0.7.0" publisher="Unity Catalog project" accessDate="2026-12-08" /> The default branch adds one. Its records cover issued storage credentials, grants and revokes, and the queuing of storage cleanup. Audit records are off by default and turn on when the `server.audit.sink` property is set.<Ref name="uc-doc" url="https://github.com/unitycatalog/unitycatalog/blob/e9fd20383c893d5f0775b71de255c72b4bc5feac/docs/server/configuration.md#audit-records" title="Unity Catalog server configuration: audit records (default branch, commit e9fd203)" publisher="Unity Catalog project" accessDate="2026-12-08" /> This feature is therefore not part of the v0.7.0 release.
+
+The shipped file sink writes each record as one JSON line to the audit logger, which writes to `etc/logs/audit.log` by default. A custom class that implements the audit sink interface can send records elsewhere.<Ref name="uc-sink" url="https://github.com/unitycatalog/unitycatalog/blob/e9fd20383c893d5f0775b71de255c72b4bc5feac/server/src/main/java/io/unitycatalog/server/audit/FileAuditSink.java" title="FileAuditSink.java (default branch, commit e9fd203)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+
+### Apache Polaris
+
+The Polaris events documentation at release 1.9.1 describes each event with a type such as BEFORE_LOAD_TABLE and AFTER_LOAD_TABLE. Each event carries an event ID, a timestamp and the realm, and, when available, the authenticated principal, the request ID and the trace context.<Ref name="polaris" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/events.md" title="Events (Apache Polaris 1.9.1 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The same page states that the events are not a complete audit trail. Polaris does not record authorization denials or authentication failures, and delivery is asynchronous and best effort. The persistence listener writes to an events table with no retention, purge or query API.<Ref name="polaris" />
+
+### Apache Ranger
+
+At release-ranger-2.9.0, the audit model has destination classes for HDFS, Solr, Log4j, Elasticsearch, OpenSearch, CloudWatch, a local file and an audit server.<Ref name="ranger-dest" url="https://github.com/apache/ranger/tree/release-ranger-2.9.0/agents-audit" title="agents-audit (release-ranger-2.9.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### Trino
+
+Trino sends query events to event listener plugins. The query-created and query-completed events are the two event types in the Trino 484 SPI.<Ref name="trino-doc" url="https://trino.io/docs/current/develop/event-listener.html" title="Event listener (Trino documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> The completed event holds metadata, context, create, execution start and end times, and failure information.<Ref name="trino-qce" url="https://github.com/trinodb/trino/blob/484/core/trino-spi/src/main/java/io/trino/spi/eventlistener/QueryCompletedEvent.java" title="QueryCompletedEvent.java (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> Its metadata includes the query ID, query text, query state and referenced tables. Its context includes the user, the original user, the principal and the remote client address.<Ref name="trino-meta" url="https://github.com/trinodb/trino/blob/484/core/trino-spi/src/main/java/io/trino/spi/eventlistener/QueryMetadata.java" title="QueryMetadata.java (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /><Ref name="trino-ctx" url="https://github.com/trinodb/trino/blob/484/core/trino-spi/src/main/java/io/trino/spi/eventlistener/QueryContext.java" title="QueryContext.java (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+### Hive Metastore
+
+The Hive metastore thrift definition has a NotificationEvent record with an event ID, event time, event type, database and table names, and a message. A client asks for events after a given ID with a NotificationEventRequest.<Ref name="hive" url="https://github.com/apache/hive/blob/89a2fbb18e3b556f62ab05d252d15bde1723db1a/standalone-metastore/metastore-common/src/main/thrift/hive_metastore.thrift" title="hive_metastore.thrift (apache/hive commit 89a2fbb)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The record has no field that names the user who caused the change.
+
+## Table history is not an audit log
+
+Delta Lake and Apache Iceberg keep a history of table versions. That history is sometimes used as an audit trail, but its scope is narrower. The DESCRIBE HISTORY output for Delta Lake lists the version, timestamp, user ID, user name, operation, operation parameters and read version of each committed version.<Ref name="delta" url="https://docs.delta.io/latest/delta-utility.html" title="Delta Lake utility functions: history" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+In Iceberg, each snapshot records when it was created and an operation in its summary. The summary requires an operation field.<Ref name="iceberg" url="https://iceberg.apache.org/spec/" title="Apache Iceberg table spec: snapshots" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Both records describe table versions and the changes that produced them. Neither lists reads of a table, so neither answers the question of who read a table.
+
+## Retention and tamper resistance
+
+Retention and protection depend on the system that stores the records. The Polaris documentation states that users with direct database access can change the events table, and that Polaris provides no retention or purge for it. It advises forwarding events to an external system for an audit trail.<Ref name="polaris" /> The Unity Catalog documentation states that audit records are best effort, and that one can be lost when the sink fails or when a request is still running as the server shuts down. It advises shipping the audit file continuously to a log or security service to keep records longer.<Ref name="uc-doc" />
+
+## See also
+
+- [Data catalog](/wiki/Data_catalog)
+- [PII detection](/wiki/PII_detection)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Apache Polaris](/wiki/Apache_Polaris)
+- [Apache Ranger](/wiki/Apache_Ranger)
+- [Data retention and deletion](/wiki/Data_retention_and_deletion)
+
+## References
+
+<References />

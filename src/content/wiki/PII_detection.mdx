@@ -1,0 +1,99 @@
+---
+title: PII detection
+description: PII detection is the automated search for personally identifiable information in data. Tools combine pattern rules with checksums, deny lists, named entity recognition, column-name rules and confidence scores.
+categories: [Concepts, Glossary terms, Governance and security]
+verified:
+  date: "2026-12-08"
+  against: "NIST SP 800-122, Regulation (EU) 2016/679 Article 4, the Presidio repository (main branch, release 2.2.366) and the OpenMetadata repository (main branch)"
+infobox:
+  type: concept
+  field: Data governance and privacy
+  key_parts: Entity types, detection method, confidence score, sampled or full content
+  implementations: "Presidio, OpenMetadata auto-classification"
+  related: "[Data catalog](/wiki/Data_catalog), [Column masking](/wiki/Column_masking)"
+navbox: true
+---
+
+**PII detection** is the automated search for personally identifiable information (PII) in data, so that each finding can be tagged, masked or removed. Detection runs over stored tables and text files, and its results can be kept as tags in a [data catalog](/wiki/Data_catalog) or passed to a masking step. The method depends on the definition of PII that the system applies.
+
+## Definitions of personal data
+
+Two texts define the term, and they differ. NIST Special Publication 800-122 defines PII in two parts: information that can be used to distinguish or trace an individual's identity, and any other information that is linked or linkable to an individual.<Ref name="nist" url="https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-122.pdf" title="Guide to Protecting the Confidentiality of Personally Identifiable Information (PII) (NIST SP 800-122)" publisher="National Institute of Standards and Technology" date="2010-04" accessDate="2026-12-08" />
+
+The General Data Protection Regulation uses the term "personal data" instead. It means any information relating to an identified or identifiable natural person. A person is identifiable if that person can be identified directly or indirectly, for example by a name, an identification number, location data or an online identifier.<Ref name="gdpr" url="https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32016R0679" title="Regulation (EU) 2016/679 (General Data Protection Regulation), Article 4" publisher="Publications Office of the European Union" accessDate="2026-12-08" />
+
+Because the two definitions differ, the same field can be classified differently under each. The tools described below use their own lists of entity types instead.
+
+## Detection approaches
+
+### Pattern rules and checksums
+
+A pattern recognizer uses regular expressions to find candidate values, and it can add validation logic to each match.<Ref name="analyzer" url="https://github.com/data-privacy-stack/presidio/blob/main/docs/analyzer/index.md" title="Presidio Analyzer" publisher="Presidio project" accessDate="2026-12-08" /> The credit card recognizer in Presidio matches a digit pattern and then runs the Luhn checksum on the digits. Its validation method returns whether the checksum holds.<Ref name="cc" url="https://github.com/data-privacy-stack/presidio/blob/main/presidio-analyzer/presidio_analyzer/predefined_recognizers/generic/credit_card_recognizer.py" title="credit_card_recognizer.py" publisher="Presidio project" accessDate="2026-12-08" /> The Presidio supported-entities page lists checksum validation for credit card numbers and International Bank Account Numbers, and RFC 822 validation for email addresses.<Ref name="entities" url="https://github.com/data-privacy-stack/presidio/blob/main/docs/supported_entities.md" title="PII entities supported by Presidio" publisher="Presidio project" accessDate="2026-12-08" />
+
+### Deny lists
+
+A deny list is a fixed set of values that count as a given entity type. The Presidio deny-list tutorial builds a pattern recognizer from a list of personal titles, such as "Mr." and "Dr.", by passing the list as `deny_list`.<Ref name="deny" url="https://github.com/data-privacy-stack/presidio/blob/main/docs/tutorial/01_deny_list.md" title="Example 1: Deny-list based PII recognition" publisher="Presidio project" accessDate="2026-12-08" />
+
+### Named entity recognition
+
+Named entity recognition (NER) labels spans of text, such as person names, with a model. The Presidio analyzer loads a spaCy model by default for this purpose.<Ref name="analyzer" /> In the Presidio decision-process example, a person name is labelled by spaCy's named entity recognition with a score of 0.85.<Ref name="decision" url="https://github.com/data-privacy-stack/presidio/blob/main/docs/analyzer/decision_process.md" title="The Presidio-analyzer decision process" publisher="Presidio project" accessDate="2026-12-08" />
+
+### Context words and confidence scores
+
+Each detection carries a confidence score. A nearby context word can raise it. In the same decision-process example, a credit card pattern starts at a score of 0.3, and the supporting word "credit" raises it to 1.0.<Ref name="decision" /> A match without a supporting word keeps its base score.
+
+### Column names and sampled content
+
+Some tools decide from metadata before they read data. The OpenMetadata ingestion package includes a scanner that matches column names with regular expressions. Its sensitive patterns match names that contain "password", "ssn" or "social", and names that combine "credit" and "card". A separate set of non-sensitive patterns matches names such as "phone" and "address".<Ref name="colscan" url="https://github.com/open-metadata/OpenMetadata/blob/main/ingestion/src/metadata/pii/scanners/column_name_scanner.py" title="column_name_scanner.py" publisher="OpenMetadata project" accessDate="2026-12-08" />
+
+Content-based detection reads values. OpenMetadata's auto-classification workflow uses NLP models on sampled rows. It samples 50 rows by default, and the sample is used even when the store-sample option is off.<Ref name="omui" url="https://github.com/open-metadata/OpenMetadata/blob/main/openmetadata-ui/src/main/resources/ui/public/locales/en-US/Database/workflows/autoClassification.md" title="Auto Classification (OpenMetadata UI documentation)" publisher="OpenMetadata project" accessDate="2026-12-08" /> Its ingestion code imports the Presidio analyzer in its PII recognizer factory.<Ref name="omfactory" url="https://github.com/open-metadata/OpenMetadata/blob/main/ingestion/src/metadata/pii/algorithms/presidio_recognizer_factory.py" title="presidio_recognizer_factory.py" publisher="OpenMetadata project" accessDate="2026-12-08" />
+
+## Where detection runs
+
+The documented cases are batch jobs over stored data. Presidio can run inside a Python process or as an HTTP service in a container.<Ref name="analyzer" /> The Presidio Spark sample calls the analyzer and anonymizer from a pandas user-defined function on one text column, with both engines broadcast to the executors. The sample states that it targets Databricks runtime 8.1, which runs Spark 3.1.1.<Ref name="spark" url="https://github.com/data-privacy-stack/presidio/blob/main/docs/samples/deployments/spark/index.md" title="Anonymize PII using Presidio on Spark" publisher="Presidio project" accessDate="2026-12-08" />
+
+## What happens after detection
+
+Detection results can be stored as tags or passed to a transformation. OpenMetadata's auto-classification can tag columns that may hold sensitive information, using a confidence setting that the user configures.<Ref name="omui" />
+
+Presidio's anonymizer applies an operator to each detected span. The documented operators include replace, mask, redact and encrypt, and the encrypt operator can be reversed with a key through the deanonymizer.<Ref name="anon" url="https://github.com/data-privacy-stack/presidio/blob/main/docs/anonymizer/index.md" title="Presidio Anonymizer" publisher="Presidio project" accessDate="2026-12-08" /> Access control at query time is a separate mechanism; see [Column masking](/wiki/Column_masking).
+
+## Open source tools
+
+Presidio is an MIT-licensed project with analyzer and anonymizer packages and a structured-data guide.<Ref name="presrepo" url="https://github.com/data-privacy-stack/presidio" title="Presidio repository" publisher="Presidio project" accessDate="2026-12-08" /> The repository was previously hosted in the Microsoft GitHub organization, and the address `github.com/microsoft/presidio` now redirects to it.<Ref name="presrepo" /> Its latest release at the time of writing is 2.2.366, published on 27 October 2026.<Ref name="presrel" url="https://github.com/data-privacy-stack/presidio/releases/tag/2.2.366" title="Presidio release 2.2.366" publisher="Presidio project" accessDate="2026-12-08" />
+
+OpenMetadata is a metadata platform whose repository lists the Apache License 2.0 as its license.<Ref name="omrepo" url="https://github.com/open-metadata/OpenMetadata" title="OpenMetadata repository" publisher="OpenMetadata project" accessDate="2026-12-08" /> The file headers in its ingestion package name the Collate Community License, Version 1.0, so that package is licensed under different terms.<Ref name="colscan" />
+
+## Limitations
+
+No detection method is complete. Presidio's evaluation guide names precision, recall and the F-beta score. It notes that recall is often more important than precision in PII detection, and recommends the beta value of 2 for that reason.<Ref name="eval" url="https://github.com/data-privacy-stack/presidio/blob/main/docs/evaluation/index.md" title="Evaluating PII detection with Presidio" publisher="Presidio project" accessDate="2026-12-08" />
+
+Sample size affects accuracy. OpenMetadata's documentation lists a sample count that is too low as a cause of weak detection, and advises raising the sample count for better accuracy.<Ref name="omadd" url="https://github.com/open-metadata/OpenMetadata/blob/main/docs/auto-classification/add-support-for-another-entity.md" title="Add support for another entity (OpenMetadata auto-classification)" publisher="OpenMetadata project" accessDate="2026-12-08" /> OpenMetadata's confidence setting shows the same trade-off. A value closer to 100 gives fewer false positives and possibly more false negatives.<Ref name="omui" />
+
+## Example
+
+The Presidio analyzer returns the detected spans of a text for the requested entity types. The call below follows the analyzer's documented getting-started example.<Ref name="analyzer" />
+
+```python
+from presidio_analyzer import AnalyzerEngine
+
+# Loads the NLP module (spaCy model by default) and the predefined recognizers
+analyzer = AnalyzerEngine()
+
+results = analyzer.analyze(text="My phone number is 212-555-5555",
+                           entities=["PHONE_NUMBER"],
+                           language="en")
+print(results)
+```
+
+## See also
+
+- [Data catalog](/wiki/Data_catalog)
+- [Column masking](/wiki/Column_masking)
+- [Data lineage](/wiki/Data_lineage)
+- [Audit log (data platforms)](</wiki/Audit_log_(data_platforms)>)
+- [Data retention and deletion](/wiki/Data_retention_and_deletion)
+
+## References
+
+<References />
