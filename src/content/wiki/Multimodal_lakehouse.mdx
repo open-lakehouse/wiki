@@ -1,0 +1,94 @@
+---
+title: Multimodal lakehouse
+description: A multimodal lakehouse is an open lakehouse that stores and processes images, audio, video and documents next to its tables, either as binary values or as references to files in object storage.
+categories: [Concepts, Glossary terms, Object storage]
+verified:
+  date: "2026-12-08"
+  against: the Apache Spark 4.3.0 documentation (binary file and image data sources, ML data sources), the Apache Parquet encodings page and parquet-format LogicalTypes.md on the master branch, the Apache Iceberg table specification and Spark queries documentation, the Unity Catalog volumes documentation and README, the Lance, Daft and Ray Data documentation
+infobox:
+  type: concept
+  field: Data engineering, multimedia data management
+  key_parts: Binary values, object-store references, volumes for files, specialised table formats, multimodal dataframe engines
+  implementations: "[Apache Spark](/wiki/Apache_Spark), [Unity Catalog](/wiki/Unity_Catalog), [Apache Parquet](/wiki/Apache_Parquet), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake)"
+  related: "[Open lakehouse](/wiki/Open_lakehouse), [Retrieval-augmented generation](/wiki/Retrieval-augmented_generation), [Embeddings](/wiki/Embeddings), [MinIO](/wiki/MinIO)"
+navbox: true
+---
+
+A **multimodal lakehouse** is an [open lakehouse](/wiki/Open_lakehouse) that holds images, audio, video and documents alongside its tables, so that the same catalog and engines can process both. The term is not a standard one; projects use it for different designs. The design question it raises is where the bytes of a non-tabular file live: inside a table column, or in object storage with the table holding only a reference.
+
+## Storage approaches
+
+There are three common designs.
+
+| Approach | Where the bytes live | Table holds | Strengths | Limits |
+|---|---|---|---|---|
+| Blobs in a table | A binary column in a table file | The file content itself | The metadata and the content are written in the same table commit; one access path | The table files grow with the content; a query that selects the column reads it |
+| URIs and object storage | Object storage, outside the table | A path or URI string, and often size and checksum | Tables stay small; tools that read the object store can read the files directly | The table and the files can drift apart; access control must cover both |
+| Specialised formats | A format built for large values | Depends on the format | The format's own documentation describes support for blobs and embeddings (see Lance below) | Support depends on each engine and catalog |
+
+### Blobs in a table
+
+The Parquet physical type for a byte array is `BYTE_ARRAY`, which stores each value as a 4-byte little-endian length followed by the bytes of the value.<Ref name="parquet-enc" url="https://parquet.apache.org/docs/file-format/data-pages/encodings/" title="Parquet encodings" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Iceberg table specification lists `binary` as a primitive type for an arbitrary-length byte array. Its primitive types table has no blob type.<Ref name="iceberg-spec" url="https://iceberg.apache.org/spec/" title="Iceberg Table Spec" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The parquet-format specification, on its master branch, defines a `FILE` annotation for a group that references a range of bytes, stored inline or in an external file. Its fields are `uri`, `offset`, `size`, `content_type`, `checksum` and `inline`, and it is intended for unstructured data references such as images or audio files in object storage.<Ref name="parquet-logical" url="https://raw.githubusercontent.com/apache/parquet-format/master/LogicalTypes.md" title="Parquet logical types (parquet-format, master branch)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Support for the annotation depends on the reader, and older readers do not know it.
+
+### URIs and object storage
+
+Most lakehouses keep the files in object storage and store a path in the table. The files are then read with a file-level API, and the table answers queries over the metadata. The [Unity Catalog](/wiki/Unity_Catalog) documentation describes volumes for this purpose: "Unity Catalog volumes are good for registering datasets that are non-tabular or not supported as Unity Catalog tables." Volumes can be managed or external, and the documentation gives JSON files, text files and Lance datasets as examples of their contents.<Ref name="uc-volumes" url="https://github.com/unitycatalog/unitycatalog/blob/main/docs/usage/volumes.md" title="Unity Catalog volumes (docs/usage/volumes.md)" publisher="Unity Catalog project (GitHub)" accessDate="2026-12-08" /> The README states that Unity Catalog is licensed under Apache 2.0 and is a sandbox project of the LF AI and Data Foundation, part of the Linux Foundation.<Ref name="uc-readme" url="https://github.com/unitycatalog/unitycatalog" title="Unity Catalog README" publisher="Unity Catalog project (GitHub)" accessDate="2026-12-08" />
+
+## Reading binary files in Spark
+
+Apache Spark reads a directory of files as one row per file with the `binaryFile` data source. The result has these columns: `path` (string), `modificationTime` (timestamp), `length` (long) and `content` (binary). The `pathGlobFilter` option keeps only the paths that match a glob pattern. The source does not write files back.<Ref name="spark-binary" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-binaryFile.html" title="Binary File Data Source (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The page states that the source is supported since Spark 3.0.<Ref name="spark-binary" />
+
+The Spark 4.3.0 documentation also describes an `image` data source, which loads compressed images such as JPEG and PNG into an image representation through the Java ImageIO library.<Ref name="spark-ml" url="https://spark.apache.org/docs/4.3.0/ml-datasource.html" title="ML Data Sources (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.getOrCreate()
+
+pngs = (
+    spark.read.format("binaryFile")
+    .option("pathGlobFilter", "*.png")
+    .load("/data/scans")
+)
+
+# Each row holds one whole file in the content column.
+pngs.select("path", "length", "content").show(truncate=40)
+```
+
+The `content` column holds each file whole, so the size of the largest file sets the size of the largest row.
+
+## Specialised formats and engines
+
+The Lance project describes itself, in its README, as "an open lakehouse format for multimodal AI". Its README says that Lance contains a file format, a table format and a catalog specification, and it claims native support for images, video, audio, text and embeddings together, with "efficient blob encoding and lazy loading". Lance is licensed under Apache 2.0.<Ref name="lance" url="https://github.com/lancedb/lance" title="Lance README" publisher="LanceDB (GitHub)" accessDate="2026-12-08" />
+
+The Daft project describes itself as "a high-performance data engine for AI and multimodal workloads". Its README lists images, audio, video and embeddings alongside structured data in one dataframe, and it is licensed under Apache 2.0.<Ref name="daft" url="https://github.com/Eventual-Inc/Daft" title="Daft README" publisher="Eventual (GitHub)" accessDate="2026-12-08" />
+
+Ray Data provides `read_binary_files`, which creates a dataset from binary files. Each row has a `bytes` column of type binary. A `path` column is added only when `include_paths` is true, and the default is false.<Ref name="ray" url="https://docs.ray.io/en/latest/data/api/doc/ray.data.read_binary_files.html" title="ray.data.read_binary_files" publisher="Ray project" accessDate="2026-12-08" />
+
+## Metadata and indexes
+
+A multimodal table usually needs more than the file path. Common columns are the content type, the size, a checksum, the source system and the time of capture. Embeddings of the media, such as those used for [retrieval](/wiki/Retrieval-augmented_generation), are often stored in a separate column or index that points back to the file. Keeping the embedding and the file reference in one row makes it possible to filter by metadata before a similarity search.
+
+## Limitations
+
+- A binary value read through `binaryFile` arrives whole. The Parquet `FILE` annotation has `offset` and `size` fields that describe a byte range inside a file, but support for that annotation depends on the engine and on the release that includes it.
+- A reference to an object outside the table is not protected by the table's transactions. A deleted or moved file breaks the reference unless the pipeline checks it.
+- Access rules set in the catalog for a table do not automatically cover the files that its rows point to, so the storage must also be restricted.
+
+## See also
+
+- [Open lakehouse](/wiki/Open_lakehouse)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Apache Spark](/wiki/Apache_Spark)
+- [MinIO](/wiki/MinIO)
+- [Embeddings](/wiki/Embeddings)
+- [Retrieval-augmented generation](/wiki/Retrieval-augmented_generation)
+
+## References
+
+<References />

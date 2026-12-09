@@ -1,0 +1,88 @@
+---
+title: Agent sandbox
+description: An agent sandbox is an isolated environment in which an AI agent's code and shell commands run, with limits on the files, processes, network destinations and credentials they can reach.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: "the Claude Code sandboxing and permissions documentation (code.claude.com); the OpenAI Codex agent approvals and security documentation (learn.chatgpt.com); the Firecracker repository (github.com/firecracker-microvm/firecracker); the gVisor documentation (gvisor.dev); the Docker security documentation; the Apache Iceberg REST catalog OpenAPI specification; the Model Context Protocol security best practices page"
+infobox:
+  type: concept
+  field: AI agents, Computer security
+  key_parts: "Process or virtual machine isolation, filesystem limits, network egress limits, credential scoping"
+  implementations: "Firecracker microVMs, gVisor, Docker containers, Claude Code sandbox, Codex CLI sandbox"
+  related: "[Agent harness](/wiki/Agent_harness), [MCP tool safety](/wiki/MCP_tool_safety), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Agentic lakehouse](/wiki/Agentic_lakehouse)"
+navbox: true
+---
+
+An **agent sandbox** is an isolated environment in which the code and shell commands written by an AI agent run, with limits on the files, processes, network destinations and credentials that those commands can reach. A sandbox does not decide whether an action is wise; that is the job of the [agent harness](/wiki/Agent_harness) and its permission policy. The sandbox limits the damage if an action runs anyway, whether the cause is a mistake by the model or an instruction that the model was tricked into following.
+
+## Why agents need sandboxes
+
+A process that runs an agent's command can read any file its user can read and can reach any network host that its user's network path allows. A permission policy decides which commands run, but a sandbox adds a second boundary, enforced by the operating system or a hypervisor, so that a command which is allowed to run still cannot exceed the limits the sandbox sets.
+
+## Isolation technologies
+
+Four families of technology are used, with different trade-offs between isolation strength and cost.
+
+- **Containers.** Docker's security documentation describes Linux namespaces as the first form of isolation: processes in one container cannot see processes in another. It also states that control groups account for and limit resources but do not prevent one container from affecting another's data.<Ref name="docker" url="https://docs.docker.com/engine/security/" title="Docker security" publisher="Docker" accessDate="2026-12-08" />
+- **User-space kernels.** gVisor describes itself as providing "a strong layer of isolation between running applications and the host operating system." It redirects the system calls of the application to a component called the Sentry, which services them, so the application does not call the host kernel directly.<Ref name="gvisor" url="https://gvisor.dev/docs/" title="gVisor documentation" publisher="gVisor project" accessDate="2026-12-08" />
+- **MicroVMs.** Firecracker is a virtual machine monitor that uses Linux KVM to run microVMs. Amazon Web Services created it and it is licensed under the Apache License 2.0. It omits devices that a workload does not need, which reduces the attack surface of each microVM.<Ref name="firecracker" url="https://github.com/firecracker-microvm/firecracker" title="Firecracker" publisher="firecracker-microvm project" accessDate="2026-12-08" />
+- **Operating-system sandboxes.** A coding agent's own tool can wrap each command in an OS-level sandbox. Claude Code uses bubblewrap on Linux and WSL2 and the Seatbelt framework on macOS, and Codex CLI uses Seatbelt on macOS and bubblewrap with seccomp on Linux.<Ref name="cc-sandbox" url="https://code.claude.com/docs/en/sandboxing" title="Sandboxing" publisher="Anthropic" accessDate="2026-12-08" /><Ref name="codex" url="https://learn.chatgpt.com/docs/agent-approvals-security" title="Agent approvals and security" publisher="OpenAI" accessDate="2026-12-08" />
+
+| Technology | Isolation boundary |
+|---|---|
+| Container | Kernel namespaces and resource limits on a shared host kernel |
+| User-space kernel (gVisor) | Application system calls served by a separate user-space kernel |
+| MicroVM (Firecracker) | A separate guest kernel running under KVM |
+| OS sandbox (bubblewrap, Seatbelt) | Per-command restrictions on paths and network |
+
+## Filesystem and network limits
+
+Claude Code's sandbox shows the common controls. Its default write access covers the current working directory and its subdirectories, any directories that the user adds, and the temporary directory. Its default read access covers the whole computer except denied directories. On Linux, sandboxed commands run in a network namespace with no direct connection to the network, and traffic goes through a proxy that runs outside the sandbox and checks each connection's hostname against allowed and denied domains. Allowed domains start empty.<Ref name="cc-sandbox" />
+
+A configuration in that documentation adds a write path and two allowed domains:
+
+```json
+{
+  "sandbox": {
+    "enabled": true,
+    "filesystem": {
+      "allowWrite": ["~/.kube", "/tmp/build"]
+    },
+    "network": {
+      "allowedDomains": ["github.com", "*.npmjs.org"]
+    }
+  }
+}
+```
+
+The same documentation notes the gaps in a proxy design. Programs that ignore proxy variables, such as plain `ssh` and most database drivers, cannot connect even to an allowed host. Traffic that is not TCP, including UDP and HTTP/3 over QUIC, cannot leave the sandbox. By default the proxy does not inspect TLS traffic, so it filters on the requested hostname only.<Ref name="cc-sandbox" />
+
+## Credential isolation
+
+Credentials are a separate risk from code execution. The default read access described above includes files such as `~/.aws/credentials` unless the user protects them, so a command can read a long-lived secret that happens to be on the same machine. The sandbox limits what the process can do with a credential only if the credential is absent from the sandbox in the first place.
+
+Three principles follow. A sandbox should hold no long-lived secrets. Any credential it does hold should be scoped to the task and short-lived. Network egress should be restricted, so a stolen credential has few destinations to reach.
+
+The Model Context Protocol security guidance applies the same idea to tool servers. Servers must not accept tokens that were not explicitly issued for them, a practice the guidance calls token passthrough. It also recommends least-privilege scopes, starting with low-risk operations and requesting more only when an operation needs it.<Ref name="mcp-security" url="https://modelcontextprotocol.io/docs/tutorials/security/security_best_practices" title="Security Best Practices" publisher="Model Context Protocol" accessDate="2026-12-08" />
+
+## Scoped credentials for lakehouse data
+
+In an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), the client may tell the server which access mechanisms it supports, using the `X-Iceberg-Access-Delegation` header. The specification names `vended-credentials`, `remote-signing` and `none` as values. With vended credentials, the catalog returns credentials for the storage location in the `storage-credentials` field of the load-table response. Each credential has a `prefix` that says which storage location it applies to, and a client that holds several should use the longest matching prefix.<Ref name="iceberg-rest" url="https://raw.githubusercontent.com/apache/iceberg/main/open-api/rest-catalog-open-api.yaml" title="rest-catalog-open-api.yaml" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The design means that a client receives only the storage credentials that the catalog returns for the locations it asked for, so the sandbox need not hold a long-lived storage key. The specification does not fix how long vended credentials last, so the lifetime depends on the catalog implementation.
+
+## Limits of a sandbox
+
+A sandbox limits what code can reach. It does not check whether the data written inside its allowed paths is correct, and it does not stop an allowed action, such as writing to a permitted table, from being harmful. Those checks belong to the tool policy described in [MCP tool safety](/wiki/MCP_tool_safety) and to the catalog's grants. A sandbox is also only as strong as its boundary: a kernel or hypervisor flaw can weaken any of the technologies listed above, so operators typically combine several layers.
+
+## See also
+
+- [Agent harness](/wiki/Agent_harness)
+- [MCP tool safety](/wiki/MCP_tool_safety)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+
+## References
+
+<References />

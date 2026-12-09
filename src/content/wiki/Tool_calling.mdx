@@ -1,0 +1,107 @@
+---
+title: Tool calling
+description: Tool calling, also called function calling, is a feature of large language model APIs in which the model requests a named tool with arguments that follow a JSON Schema, and the application runs the tool and returns the result to the model.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the Anthropic Messages API tool use pages (define tools, handle tool calls, parallel tool use, strict tool use, forced tool use, structured outputs), the OpenAI function calling guide, the Gemini API function calling guide and generateContent reference, and the Model Context Protocol specification revision 2026-07-28 (server tools page and server overview)
+infobox:
+  type: concept
+  also_known_as: Function calling
+  field: Large language models, AI agents
+  key_parts: Tool name, description, input schema (JSON Schema), tool-use request, tool result
+  implementations: Anthropic Messages API, OpenAI function calling, Gemini API function calling
+  related: "[Model Context Protocol](/wiki/Model_Context_Protocol), [MCP server](/wiki/MCP_server), [Agent harness](/wiki/Agent_harness)"
+navbox: true
+---
+
+**Tool calling** (also called function calling) is a feature of large language model (LLM) application programming interfaces in which the model asks for a named tool to be run with arguments that follow a JSON Schema. The application runs the tool and sends the output back, and the model continues from that output. The model never executes the tool itself, so tool calling lets a model read current data or change state under the control of the application.
+
+## Tool definition
+
+The application declares each tool in the request. A declaration has a name, a natural-language description and an input schema. In the Anthropic Messages API these are the fields `name`, `description` and `input_schema`, and the schema is a JSON Schema object.<Ref name="anth-define" url="https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools" title="Define tools" publisher="Anthropic" accessDate="2026-12-08" /> The model reads the description when it chooses a tool. The Anthropic documentation calls the description "by far the most important factor in tool performance".<Ref name="anth-define" />
+
+A tool that lets an agent look up a table before it writes a query might be declared as follows.
+
+```json
+{
+  "name": "describe_table",
+  "description": "Returns the columns, column types and partition columns of one table in the catalog. Call it before writing a query against a table whose columns are not known. It does not read table rows.",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "table": {
+        "type": "string",
+        "description": "Fully qualified name in the form catalog.schema.table"
+      }
+    },
+    "required": ["table"],
+    "additionalProperties": false
+  },
+  "strict": true
+}
+```
+
+The schema limits what the model may send, but a model's output is not guaranteed to match it unless the API enforces the schema. Anthropic's `strict: true` option constrains token sampling so that tool inputs follow the schema.<Ref name="anth-strict" url="https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use" title="Strict tool use" publisher="Anthropic" accessDate="2026-12-08" /> The OpenAI function calling guide has a matching `strict` field on each function tool.<Ref name="openai-fc" url="https://developers.openai.com/api/docs/guides/function-calling" title="Function calling" publisher="OpenAI" accessDate="2026-12-08" />
+
+## The request and result loop
+
+Tool calling is a loop run by the application:
+
+1. The application sends the conversation and the tool declarations.
+2. If the model decides to use a tool, the response has a stop reason of `tool_use` and one or more `tool_use` blocks. Each block has an `id`, the tool `name` and an `input` object.<Ref name="anth-handle" url="https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls" title="Handle tool calls" publisher="Anthropic" accessDate="2026-12-08" />
+3. The application runs each named tool with its input. This is the step that reaches the catalog, an engine or an external service.
+4. The application adds the model's turn unchanged, then a user message with one `tool_result` block for each `tool_use` block. Each result carries the `tool_use_id` it answers and its content. If the tool failed, the result is marked with `is_error` set to `true`, and the model may try again.<Ref name="anth-handle" />
+5. The loop repeats until the response has a stop reason other than `tool_use`.
+
+Each provider has its own field names for these steps, and an SDK can run the loop automatically. Anthropic's SDK tool runner is one such helper.<Ref name="anth-handle" />
+
+## Parallel tool calls
+
+A single model turn can request several tools. The Anthropic documentation states that one response "can contain several `tool_use` blocks in a single assistant turn", and that the application may run them concurrently or in sequence, returning all results together in the next user message.<Ref name="anth-parallel" url="https://platform.claude.com/docs/en/agents-and-tools/tool-use/parallel-tool-use" title="Parallel tool use" publisher="Anthropic" accessDate="2026-12-08" /> It suggests parallel execution for independent read-only calls and sequential execution for calls with side effects.<Ref name="anth-parallel" /> OpenAI allows parallel calls by default and offers the `parallel_tool_calls` setting to turn them off.<Ref name="openai-fc" /> The Gemini function calling guide also states that the model can call several functions in one turn.<Ref name="gemini-guide" url="https://aistudio.google.com/docs/function-calling" title="Function calling" publisher="Google" accessDate="2026-12-08" />
+
+## Forced and restricted tool choice
+
+A request can control whether the model must call a tool. The Anthropic `tool_choice` field has four options: `auto`, which lets the model decide and is the default when tools are given; `any`, which requires some tool; `tool`, which requires a named tool; and `none`, which forbids tool use.<Ref name="anth-choice" url="https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use" title="Forcing tool use" publisher="Anthropic" accessDate="2026-12-08" /> On some recent Claude models, `any` and `tool` return an HTTP 400 error, and the documentation recommends `auto` with strict tool use for those models.<Ref name="anth-choice" /> When `any` or `tool` is in effect, the response starts with the tool call and carries no text before it.<Ref name="anth-choice" /> The OpenAI options are `auto`, `required`, `none`, and a named function.<Ref name="openai-fc" />
+
+## Structured outputs
+
+Structured outputs are a separate feature that constrains the model's final response to a schema. Anthropic defines the feature as constraining responses "to follow a specific schema", and lists two parts: JSON outputs for the response, and strict tool use for tool inputs.<Ref name="anth-structured" url="https://platform.claude.com/docs/en/build-with-claude/structured-outputs" title="Structured outputs" publisher="Anthropic" accessDate="2026-12-08" /> Tool calling covers requests for actions and data, whereas structured outputs cover the shape of an answer. Both features support only a subset of JSON Schema, and the Anthropic page lists unsupported keywords such as recursive schemas, `oneOf` and `not`.<Ref name="anth-structured" />
+
+## Field names across APIs
+
+The table compares the names used for the same pieces in three APIs, using only the fields in their current documentation.
+
+| Piece | Anthropic Messages API | OpenAI function calling | Gemini API (generateContent) |
+|---|---|---|---|
+| Tool declaration | Items of `tools`, with `name`, `description`, `input_schema` | Items of `tools` with `type` set to `"function"`, and `name`, `description`, `parameters`, `strict` | Items of `tools[].functionDeclarations`, with `name`, `description`, `parameters` |
+| Model's request | `tool_use` content block with `id`, `name`, `input` | Output item of type `function_call` with `call_id` and `arguments` (a JSON string) | `functionCall` part with `name` and `args` |
+| Result sent back | `tool_result` block with `tool_use_id` and `content` | Item of type `function_call_output` with `output` | `functionResponse` part with `name` and `response` |
+| Forced choice | `tool_choice`: `{"type": "tool", "name": ...}` | `tool_choice`: `{"type": "function", "name": ...}` | Not covered here |
+
+Sources for the table are the Anthropic tool use pages,<Ref name="anth-handle" /> the OpenAI function calling guide,<Ref name="openai-fc" /> and the Gemini generateContent reference, which defines `functionDeclarations`, `functionCall` and `functionResponse`.<Ref name="gemini-ref" url="https://aistudio.google.com/api-reference/generate-content" title="Generate content (Gemini API reference)" publisher="Google" accessDate="2026-12-08" />
+
+## Relation to the Model Context Protocol
+
+Tool calling is a feature of each model API. The [Model Context Protocol](/wiki/Model_Context_Protocol) (MCP) sits one layer above it. An MCP server describes its tools with a name, a description, a JSON Schema input, an optional output schema and annotations, and clients list them with `tools/list` and run them with `tools/call`.<Ref name="mcp-tools" url="https://modelcontextprotocol.io/specification/2026-07-28/server/tools" title="Tools" publisher="Model Context Protocol" accessDate="2026-12-08" /> The MCP tools page describes the flow in the order a client performs it: the model selects a tool, the client calls the server with `tools/call`, and the client passes the result to the model.<Ref name="mcp-tools" /> In that flow the MCP client takes the tool list from the server and supplies it to the model API as that API's tool declarations. MCP therefore standardizes how an application discovers and invokes tools from a server, and tool calling is the mechanism that lets the model request them.
+
+The MCP specification also uses the word "structured" for a different thing. Its `structuredContent` field carries a tool's result as JSON, and the specification notes that this field is unrelated to model-generated structured outputs.<Ref name="mcp-tools" />
+
+## Design notes
+
+- Descriptions should say when a tool applies and what it does not return. The Anthropic guide recommends consolidating related actions into fewer tools with clear names, for example prefixing names with the service.<Ref name="anth-define" />
+- Tool results come from outside the model. Anthropic advises keeping content from web pages, email or third-party APIs inside `tool_result` blocks, because such content can carry instructions that try to redirect the model.<Ref name="anth-handle" />
+- Retries need a limit, because a model may call the same tool again after an error.<Ref name="anth-handle" />
+
+## See also
+
+- [Model Context Protocol](/wiki/Model_Context_Protocol)
+- [MCP server](/wiki/MCP_server)
+- [MCP tool safety](/wiki/MCP_tool_safety)
+- [Agent harness](/wiki/Agent_harness)
+- [Text-to-SQL](/wiki/Text-to-SQL)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+
+## References
+
+<References />

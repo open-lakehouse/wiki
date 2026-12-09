@@ -242,7 +242,27 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     group: "Agents",
     links: [
       "Agentic lakehouse",
+      "Agent harness",
+      "Agent sandbox",
+      "Tool calling",
       "Model Context Protocol",
+      "MCP server",
+      "MCP tool safety",
+      "Text-to-SQL",
+    ],
+  },
+  {
+    group: "AI and ML",
+    links: [
+      "Semantic layer",
+      "Metric view",
+      "Embeddings",
+      "Vector search",
+      "Vector database",
+      ["Retrieval-augmented generation", "RAG"],
+      "Multimodal lakehouse",
+      "Feature store",
+      "Feast",
     ],
   },
   {

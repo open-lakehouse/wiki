@@ -1,0 +1,125 @@
+---
+title: Feast
+description: Feast is an open source feature store for machine learning. It registers feature definitions, retrieves historical features for training and serves the latest features online.
+verified:
+  date: "2026-12-08"
+  against: the v0.69.0 release and source tree of feast-dev/feast (sdk/python/feast, docs/), the GitHub repository and release pages, and the Google Cloud blog post announcing Feast (January 2019)
+infobox:
+  type: software
+  developer: Feast contributors; originally developed by GO-JEK and Google Cloud
+  initial_release: "2019-04-09 (v0.1.0)"
+  latest_release: v0.69.0
+  latest_release_date: "2026-12-04"
+  written_in: Python, with Go and TypeScript components
+  type_of: Feature store
+  license: Apache License 2.0
+  website: "[feast.dev](https://feast.dev)"
+  repo: "[github.com/feast-dev/feast](https://github.com/feast-dev/feast)"
+  related: "[Feature store](/wiki/Feature_store), [Apache Spark](/wiki/Apache_Spark), [Apache Iceberg](/wiki/Apache_Iceberg), [DuckDB](/wiki/DuckDB)"
+navbox: true
+---
+
+**Feast** is an open source [feature store](/wiki/Feature_store) for machine learning, originally developed jointly by GO-JEK and Google Cloud. It stores feature definitions in a registry, builds training datasets from historical feature values, and serves the latest feature values to models through an online store.<Ref name="gcp" url="https://cloud.google.com/blog/products/ai-machine-learning/introducing-feast-an-open-source-feature-store-for-machine-learning" title="Introducing Feast: an open source feature store for machine learning" publisher="Google Cloud" date="2019-01-18" accessDate="2026-12-08" />
+
+## History
+
+Feast was announced on 18 January 2019 in a Google Cloud blog post by Tim Sell of Google Cloud and Willem Pienaar of GO-JEK. The post says that Feast was developed jointly by GO-JEK and Google Cloud, and it describes the project as a centralized platform for defining, storing and accessing features for training and serving.<Ref name="gcp" /> The project's GitHub repository has the first tagged release, v0.1.0, published on 9 April 2019.<Ref name="v010" url="https://github.com/feast-dev/feast/releases/tag/v0.1.0" title="Release v0.1.0" publisher="GitHub" accessDate="2026-12-08" />
+
+The current source repository is [github.com/feast-dev/feast](https://github.com/feast-dev/feast), which describes Feast as "The Open Source Feature Store for AI/ML" and is licensed under the Apache License 2.0.<Ref name="repo" url="https://github.com/feast-dev/feast" title="feast-dev/feast" publisher="GitHub" accessDate="2026-12-08" /><Ref name="lic" url="https://github.com/feast-dev/feast/blob/master/LICENSE" title="LICENSE (feast-dev/feast)" publisher="GitHub" accessDate="2026-12-08" />
+
+## Releases and status
+
+The latest release is v0.69.0, published on 4 December 2026 and not marked as a pre-release.<Ref name="rel" url="https://github.com/feast-dev/feast/releases/tag/v0.69.0" title="Release v0.69.0" publisher="GitHub" accessDate="2026-12-08" /> The repository is not archived, and the project is not marked as deprecated.
+
+## Architecture
+
+Feast has four parts that the project's documentation names.<Ref name="readme" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/README.md" title="Feast README (v0.69.0)" publisher="Feast project" accessDate="2026-12-08" />
+
+| Part | Role |
+|---|---|
+| Registry | The central catalog of feature definitions and their metadata, which stores the applied Feast objects such as feature views and entities.<Ref name="registry" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/getting-started/components/registry.md" title="Feast registry (v0.69.0)" publisher="Feast project" accessDate="2026-12-08" /> |
+| Offline store | The store for historical data, used for model training and batch scoring.<Ref name="readme" /> |
+| Online store | A low-latency store for the latest feature values, used for real-time prediction.<Ref name="readme" /> |
+| Feature server | A deployed service that exposes endpoints to query online features.<Ref name="readme" /> |
+
+A Feast project is a directory, called a feature repository, that holds Python definitions and a `feature_store.yaml` configuration file. The `FeatureStore` class in the Python SDK opens the repository, and the default path is the current working directory.<Ref name="fs" url="https://github.com/feast-dev/feast/blob/v0.69.0/sdk/python/feast/feature_store.py" title="feature_store.py (Feast v0.69.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+## Feature definitions
+
+Feast describes features with entities, data sources and feature views. An **entity** names the join keys used to look up feature values, such as a driver ID. A **feature view** is a logical group of features, and its `schema` lists each feature with its type. The snippet below defines one entity and one feature view over a Parquet file, using the Python SDK at version 0.69.0.<Ref name="fv" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/sdk/python/feast/feature_view.py" title="feature_view.py (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" /><Ref name="entity" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/sdk/python/feast/entity.py" title="entity.py (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" /><Ref name="field" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/sdk/python/feast/field.py" title="field.py (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" /><Ref name="fsrc" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/sdk/python/feast/infra/offline_stores/file_source.py" title="file_source.py (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" />
+
+```python
+from datetime import timedelta
+
+from feast import Entity, FeatureView, Field, FileSource
+from feast.types import Float32, Int64
+
+driver = Entity(name="driver", join_keys=["driver_id"])
+
+driver_stats_source = FileSource(
+    name="driver_hourly_stats_source",
+    path="data/driver_stats.parquet",
+    timestamp_field="event_timestamp",
+    created_timestamp_column="created",
+)
+
+driver_stats_fv = FeatureView(
+    name="driver_hourly_stats",
+    entities=[driver],
+    ttl=timedelta(days=1),
+    schema=[
+        Field(name="conv_rate", dtype=Float32),
+        Field(name="acc_rate", dtype=Float32),
+        Field(name="avg_daily_trips", dtype=Int64),
+    ],
+    online=True,
+    source=driver_stats_source,
+)
+```
+
+The `Entity`, `FeatureView`, `Field` and `FileSource` classes are exported at the top level of the `feast` package.<Ref name="init" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/sdk/python/feast/__init__.py" title="__init__.py (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" />
+
+## Commands and retrieval
+
+The usual workflow applies the definitions to the registry, materializes feature values into the online store, and then reads them. The command-line tool shows these steps in the project's README.<Ref name="readme" />
+
+```text
+feast apply
+feast materialize-incremental $CURRENT_TIME
+```
+
+`feast apply` applies the definitions in the repository to the registry. `feast materialize` and `feast materialize-incremental` copy feature values from the offline store to the online store, and the first takes an explicit start and end time.<Ref name="readme" />
+
+Historical features are read with `get_historical_features`, which takes an entity DataFrame with timestamps and returns a `RetrievalJob` that holds the point-in-time correct values.<Ref name="fs" /> Online features are read with `get_online_features`, which takes a list of feature references in the form `view:feature` and a list of entity rows, and returns the latest values.<Ref name="fs" />
+
+```python
+from feast import FeatureStore
+
+store = FeatureStore(repo_path=".")
+response = store.get_online_features(
+    features=["driver_hourly_stats:conv_rate"],
+    entity_rows=[{"driver_id": 1001}],
+)
+```
+
+## Offline and online stores
+
+The offline store reference lists sources such as BigQuery, Redshift, Snowflake and DuckDB, and the Spark and Trino offline stores are labeled "contrib" in the documentation. The Spark page says that the offline store "does not achieve full test coverage" and asks readers not to assume complete stability. The Trino page makes the same statement.<Ref name="offline" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/reference/offline-stores/README.md" title="Offline stores (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" /><Ref name="spark" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/reference/offline-stores/spark.md" title="Spark offline store (contrib) (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" /><Ref name="trino" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/reference/offline-stores/trino.md" title="Trino offline store (contrib) (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" />
+
+The online store reference lists SQLite, Redis, DynamoDB, Bigtable, Datastore, Postgres, Cassandra and others, including vector stores such as Milvus, Qdrant and Pinecone.<Ref name="online" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/reference/online-stores/README.md" title="Online stores (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" />
+
+## Lakehouse integration
+
+Feast reads lakehouse data in two ways. File sources declare a file format, and the documentation says that only Parquet and Delta formats are currently supported.<Ref name="file" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/reference/data-sources/file.md" title="File source (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" /> The Iceberg data source, which is labeled contrib, reads tables through a catalog. Its documentation lists REST catalogs, including [Apache Polaris](/wiki/Apache_Polaris) and Unity Catalog, along with Hive, AWS Glue, SQL and DynamoDB catalogs. The DuckDB and Spark offline stores can resolve this source.<Ref name="iceberg" url="https://raw.githubusercontent.com/feast-dev/feast/v0.69.0/docs/reference/data-sources/iceberg.md" title="Iceberg source (contrib) (Feast v0.69.0)" publisher="Feast project" accessDate="2026-12-08" />
+
+## See also
+
+- [Feature store](/wiki/Feature_store)
+- [Apache Spark](/wiki/Apache_Spark)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [DuckDB](/wiki/DuckDB)
+- [Embeddings](/wiki/Embeddings)
+
+## References
+
+<References />
