@@ -1,0 +1,89 @@
+---
+title: Lance file format
+description: Lance is an open source columnar data format for machine learning and AI workloads, made of a file format without row groups, a table format built on it, index formats for vector and full-text search, and catalog specifications.
+categories: [Table formats]
+verified:
+  date: "2026-12-08"
+  against: the lance-format/lance repository at tag v15.0.0 (README.md, docs/src/format/index.md, file/index.md, file/encoding.md, file/versioning.md, table/index.md, index/vector/index.md, community/index.md, and rust/lance-file/src/version.rs), the GitHub repository and release records, HoodieFileFormat.java and the release notes of Apache Hudi release-1.2.1, and the DuckDB 2.0 Lance extension documentation
+infobox:
+  type: software
+  developer: Lance community (lance-format GitHub organization)
+  initial_release: 2022 (repository created July 2022)
+  latest_release: v15.0.0 (file format 2.2 by default)
+  latest_release_date: "2026-11-30"
+  written_in: Rust, with Python and Java bindings
+  type_of: Columnar file format and table format
+  license: Apache License 2.0
+  website: "[lance.org](https://lance.org)"
+  repo: "[github.com/lance-format/lance](https://github.com/lance-format/lance)"
+  related: "[Apache Parquet](/wiki/Apache_Parquet), [Vortex file format](/wiki/Vortex_file_format), [File format vs table format](/wiki/File_format_vs_table_format)"
+navbox: true
+---
+
+**Lance** is an open source columnar data format for machine learning and AI workloads, made of a file format without row groups, a table format built on it, index formats for vector and full-text search, and catalog specifications.<Ref name="format" url="https://github.com/lance-format/lance/blob/v15.0.0/docs/src/format/index.md" title="Lance Lakehouse Format Specifications (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" /> The **Lance file format** is designed for cloud object storage and highly selective reads, such as point lookups, vector-search follow-up reads and training jobs that sample rows out of order.<Ref name="file" url="https://github.com/lance-format/lance/blob/v15.0.0/docs/src/format/file/index.md" title="Lance File Format (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" /> The project describes itself as a lakehouse format for multimodal data such as images, video, audio, text and embeddings.<Ref name="readme" url="https://github.com/lance-format/lance/blob/v15.0.0/README.md" title="Lance README (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" /> Because the same name covers both layers, this page uses "Lance file" and "Lance table" where the difference matters.
+
+## Project
+
+The repository was created in July 2022 and is now hosted in the lance-format GitHub organization; the earlier lancedb/lance repository redirects to it.<Ref name="repo" url="https://github.com/lance-format/lance" title="lance-format/lance" publisher="GitHub" accessDate="2026-12-08" /> The project is licensed under the Apache License 2.0 and has a governance model with contributors, maintainers and a project management committee (PMC).<Ref name="gov" url="https://github.com/lance-format/lance/blob/v15.0.0/docs/src/community/index.md" title="Lance Community Governance (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" /> The core library is written in Rust, with `python` and `java` directories in the repository for the bindings; the Python package is published as `pylance`.<Ref name="readme" /><Ref name="repo" /> Release v15.0.0 was published on 30 November 2026.<Ref url="https://github.com/lance-format/lance/releases/tag/v15.0.0" title="Lance v15.0.0" publisher="GitHub" accessDate="2026-12-08" />
+
+## The file format
+
+**No row groups.** A Lance file stores each column as its own sequence of disk pages, and different columns can have different numbers of pages. The specification argues that row groups harm performance on cloud storage: small row groups split columns into small pages, and large ones force writers to buffer a whole row group in memory. To split a file between readers, Lance relies on partial page reads, so a file can be split at any row.<Ref name="file" />
+
+**Large pages, partial reads.** Disk pages are meant to be large enough to justify their own I/O request, typically several megabytes, but are not opaque: a reader can read part of a page when it needs only some rows.<Ref name="file" /> Lance's default encodings pick a page layout per column. Small values go in mini-blocks of under 32 KiB, each decoded as a whole; values of 256 bytes or more, such as vector embeddings, use a "full zip" layout, which avoids per-chunk overhead and requires compression that keeps each value individually addressable.<Ref name="enc" url="https://github.com/lance-format/lance/blob/v15.0.0/docs/src/format/file/encoding.md" title="Lance Encoding Strategy (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" />
+
+**A container, not a fixed set of encodings.** The file container has no built-in type system or list of encodings. It knows only columns, pages and buffers; each column's metadata carries a self-describing protobuf message naming its encoding. New encodings can therefore be added without changing the container or unrelated readers, and a reader that meets an unknown encoding can report it instead of misreading the data.<Ref name="file" />
+
+**Metadata at the tail.** At the end of the file, each column has a standalone protobuf column descriptor, so a reader can read the metadata of only the columns it needs. Buffers are referenced by absolute offsets and in practice aligned to 64 bytes, and "global buffers" can hold a schema, statistics or other auxiliary data. The file ends with the magic bytes `LANC`.<Ref name="file" />
+
+**No statistics in the file.** The file layer keeps table-level statistics and search structures out of the file; they are defined as separate index formats so that they can evolve on their own.<Ref name="file" />
+
+### File format versions
+
+The file format has one version number for the container and encodings together: the major number changes with the container, the minor with the encoding strategy.<Ref name="ver" url="https://github.com/lance-format/lance/blob/v15.0.0/docs/src/format/file/versioning.md" title="Lance file format versioning (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" />
+
+| Version | Introduced in | Notes |
+|---|---|---|
+| 0.1 (`legacy`) | First releases | The original format; no longer writable after Lance 0.34 |
+| 2.0 | Lance 0.16.0 | Removed row groups; added null support for lists, fixed-size lists and primitives |
+| 2.1 | Lance 0.38.1 | Better integer and string compression, nulls in struct fields, faster random access to nested fields |
+| 2.2 | | Newer nested types and encodings, including maps; the default in Lance v15.0.0<Ref name="versionrs" url="https://github.com/lance-format/lance/blob/v15.0.0/rust/lance-file/src/version.rs" title="lance-file/src/version.rs (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" /> |
+| 2.3 | | Unstable; for experimentation only |
+
+Unstable versions, including 2.3 and the `next` alias, carry no compatibility guarantee. Once data is written with a stable version, later releases keep reading it, but older releases may not read newer versions. The project recommends pinning `data_storage_version` explicitly when several Lance versions are in use.<Ref name="ver" /><Ref name="readme" />
+
+## The table format
+
+A Lance table (also called a dataset) is a versioned collection of **fragments**. Each fragment holds a range of rows in one or more data files, each of which stores some of the columns, plus an optional deletion file that lists deleted row positions. Each table version is described by an immutable manifest that holds the schema, the list of fragments and a reference to the indices.<Ref name="table" url="https://github.com/lance-format/lance/blob/v15.0.0/docs/src/format/table/index.md" title="Lance Table Format (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" />
+
+Because a fragment can gain new data files, adding or backfilling a column is mainly a metadata operation that does not rewrite existing data, which the project presents as suited to feature engineering. The table format supports ACID transactions, schema evolution and time travel through multi-version concurrency control, and commits can go directly to object storage or through an external manifest store.<Ref name="table" /> Fields have integer IDs, and data types correspond closely to Apache Arrow types.<Ref name="table" />
+
+## Indices
+
+Indices are part of the table, discovered and versioned through the manifest, and stored as Lance files.<Ref name="format" /> Vector indices combine a clustering step (IVF, using k-means), an optional sub-index such as HNSW, and a quantization method: product quantization (PQ), scalar quantization (SQ) or RabitQ (RQ).<Ref name="vec" url="https://github.com/lance-format/lance/blob/v15.0.0/docs/src/format/index/vector/index.md" title="Vector Indices (Lance v15.0.0)" publisher="Lance community" accessDate="2026-12-08" /> Scalar indices cover skipping structures such as zone maps and secondary structures such as B-trees, bitmap indices and full-text search indices.<Ref url="https://github.com/lance-format/lance/blob/v15.0.0/docs/src/format/index/index.md" title="Lance Index Formats (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" />
+
+## Comparison with Parquet
+
+|  | Lance file | [Apache Parquet](/wiki/Apache_Parquet) |
+|---|---|---|
+| Horizontal slices | None; each column has its own pages<Ref name="file" /> | [Row groups](/wiki/Parquet_row_group), one column chunk per column |
+| Encodings | Extensible; described per column in protobuf<Ref name="file" /> | A fixed list in the specification ([Parquet encodings](/wiki/Parquet_encodings)) |
+| Statistics | Outside the file, as indices<Ref name="file" /> | In the [footer](/wiki/Parquet_footer) and the [page index](/wiki/Parquet_page_and_page_index) |
+| Metadata | One protobuf descriptor per column | One Thrift `FileMetaData` |
+| Table layer | Lance table format | A separate table format, such as Iceberg, Delta Lake or Hudi |
+
+## Integrations
+
+[Apache Hudi](/wiki/Apache_Hudi) 1.2.1 lists Lance as a base file format, supported only with the Spark engine, and its release notes include Lance support for Flink append-only tables.<Ref name="hudi" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/model/HoodieFileFormat.java" title="HoodieFileFormat.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://github.com/apache/hudi/releases/tag/release-1.2.1" title="Apache Hudi release-1.2.1" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [DuckDB](/wiki/DuckDB) 2.0 has a `lance` extension that reads and writes Lance tables and offers vector, full-text and hybrid search.<Ref url="https://duckdb.org/docs/2.0/core_extensions/lance.html" title="Lance Extension (DuckDB 2.0)" publisher="DuckDB" accessDate="2026-12-08" /> The Lance README lists integrations with Apache Arrow, Pandas, Polars, DuckDB, [Apache Spark](/wiki/Apache_Spark), Ray, [Trino](/wiki/Trino), Apache Flink and the catalogs [Apache Polaris](/wiki/Apache_Polaris), [Unity Catalog](/wiki/Unity_Catalog) and Apache Gravitino.<Ref name="readme" />
+
+## See also
+
+- [Vortex file format](/wiki/Vortex_file_format)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Parquet row group](/wiki/Parquet_row_group)
+- [File format vs table format](/wiki/File_format_vs_table_format)
+- [Row-oriented vs column-oriented storage](/wiki/Row-oriented_vs_column-oriented_storage)
+
+## References
+
+<References />

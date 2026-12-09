@@ -1,0 +1,97 @@
+---
+title: Apache Avro
+description: Apache Avro is an open source data serialization system with a row-oriented binary encoding, JSON-defined schemas, and rules for reading data written with one schema using another; Apache Iceberg uses Avro files for its manifests.
+categories: [Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Avro specification at release-1.12.2 (and the 1.11.4 copy in that tree), the AVRO JIRA project versions, the Avro README at release-1.12.2, the ASF projects directory (committee and release records), AVRO-1, the Apache Iceberg spec, configuration docs, SnapshotProducer.java and TableMetadata.java at apache-iceberg-1.12.0
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation)"
+  initial_release: 2009 (1.0.0, July 2009)
+  latest_release: "1.12.2"
+  latest_release_date: "2026-08-12"
+  written_in: Java, C, C++, C#, Python, Ruby, Perl, PHP, JavaScript, Rust
+  type_of: Data serialization system; row-oriented file format
+  license: Apache License 2.0
+  website: "[avro.apache.org](https://avro.apache.org)"
+  repo: "[github.com/apache/avro](https://github.com/apache/avro)"
+  related: "[Apache Iceberg](/wiki/Apache_Iceberg), [Apache Parquet](/wiki/Apache_Parquet), [Row-oriented vs column-oriented storage](/wiki/Row-oriented_vs_column-oriented_storage)"
+navbox: true
+---
+
+**Apache Avro** is an open source data serialization system with a row-oriented binary encoding, JSON-defined schemas, and rules for reading data written with one schema using another; [Apache Iceberg](/wiki/Apache_Iceberg) uses Avro files for its manifests. Avro's binary encoding carries no field names or type tags, so data is compact, but a reader always needs the schema it was written with; Avro files therefore embed that schema.<Ref name="spec" url="https://github.com/apache/avro/blob/release-1.12.2/doc/content/en/docs/%2B%2Bversion%2B%2B/Specification/_index.md" title="Apache Avro Specification (release-1.12.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Where [Apache Parquet](/wiki/Apache_Parquet) and [Apache ORC](/wiki/Apache_ORC) store data by column, Avro stores it by record, which suits writing records one at a time.
+
+## History
+
+The first issue in the Avro JIRA project, AVRO-1, was filed by Doug Cutting on 9 April 2009 and fixed in release 1.0.0, which the Avro JIRA project dates 14 July 2009.<Ref url="https://issues.apache.org/jira/browse/AVRO-1" title="AVRO-1: record fields should not be defined with a JSON object" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" /><Ref url="https://issues.apache.org/jira/projects/AVRO?selectedItem=com.atlassian.jira.jira-projects-plugin:release-page" title="Apache Avro releases (JIRA)" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" /> The Avro project management committee was established in April 2010.<Ref name="committees" url="https://projects.apache.org/json/foundation/committees.json" title="ASF committees (projects directory data)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The ASF projects directory records release 1.12.0 on 26 July 2024 and 1.12.2 on 12 August 2026, and lists implementations in C, C#, C++, Java, JavaScript, Perl, PHP, Python, Ruby and Rust.<Ref name="projects" url="https://projects.apache.org/json/projects/avro.json" title="Apache Avro (projects directory data)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Rust SDK is moving to a separate repository, apache/avro-rs.<Ref url="https://github.com/apache/avro/blob/release-1.12.2/README.md" title="Apache Avro README (release-1.12.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Schemas and encoding
+
+An Avro schema is written in JSON. It combines primitive types (`null`, `boolean`, `int`, `long`, `float`, `double`, `bytes`, `string`) with complex types: records, enums, arrays, maps, unions and fixed-size binary. Logical types such as `decimal`, `uuid`, `date`, the time and [timestamp types](/wiki/Timestamp_types), and `duration` annotate these.<Ref name="spec" />
+
+Avro defines a binary encoding and a JSON encoding. The binary encoding writes values in a depth-first, left-to-right walk of the schema, with no field names, type information or separators, so the reader depends entirely on the schema.<Ref name="spec" />
+
+```json
+{
+  "type": "record",
+  "name": "Order",
+  "fields": [
+    {"name": "id", "type": "long"},
+    {"name": "country", "type": "string"},
+    {"name": "coupon", "type": ["null", "string"], "default": null}
+  ]
+}
+```
+
+## Object container files
+
+An Avro container file starts with the four bytes `Obj` followed by the byte 1, then file metadata and a random 16-byte sync marker. The metadata must include `avro.schema`, the writer's schema as JSON, and may include `avro.codec`. Data follows in blocks, each holding an object count, a byte size, the serialized objects (compressed if a codec is set) and the sync marker. Sync markers let a file be split for parallel processing, and block sizes let a reader skip a block without decoding it.<Ref name="spec" />
+
+Every implementation must support the `null` (no compression) and `deflate` codecs. `bzip2`, `snappy`, `xz` and `zstandard` are optional.<Ref name="spec" />
+
+## Schema evolution
+
+Avro's schema resolution rules say how to read data written with the writer's schema into a different reader's schema:<Ref name="spec" />
+
+- Record fields are matched **by name**, in any order.
+- A field in the writer's schema that the reader does not have is ignored.
+- A field in the reader's schema that the writer did not have takes the reader's default value; if it has no default, reading fails.
+- Some types can be promoted: `int` to `long`, `float` or `double`; `long` to `float` or `double`; `float` to `double`; and `string` and `bytes` to each other.
+- For an enum symbol the reader does not know, the reader's enum default is used if it has one.
+
+Because matching is by name, a renamed field is matched only through aliases, which let a reader's schema list the writer's old names; the specification makes alias support optional for implementations.<Ref name="spec" /> Iceberg avoids this dependence on names by storing its own field IDs in Avro schemas.<Ref name="iceberg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Role in Apache Iceberg metadata
+
+The Iceberg specification defines a manifest, the file that lists data or delete files with their partition values and column statistics, as an immutable Avro file. The manifest stores the partition spec and other metadata in the Avro file's key-value metadata.<Ref name="iceberg" /> The specification requires only that a manifest list be a valid Iceberg data file; the Java implementation in Iceberg 1.12.0 writes manifest lists as Avro files named `snap-*.avro`.<Ref name="iceberg" /><Ref name="producer" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/SnapshotProducer.java" title="SnapshotProducer.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Table metadata itself is JSON.<Ref name="iceberg" />
+
+For format version 4, which the specification says is under active development and not formally adopted, Iceberg 1.12.0 writes manifests in Parquet instead of Avro (`MIN_FORMAT_VERSION_PARQUET_MANIFESTS = 4`).<Ref name="iceberg" /><Ref name="producer" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Avro is also one of Iceberg's three data file formats. In Iceberg Avro files, optional fields are unions with `null`, which is the only union Iceberg allows; field IDs are stored in the Avro schema to support ID-based column projection.<Ref name="iceberg" /> Iceberg writes Avro data files with the `gzip` (deflate level 9) codec by default.<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Timestamps
+
+Avro's `timestamp-millis`, `timestamp-micros` and `timestamp-nanos` represent instants, and `local-timestamp-millis`, `-micros` and `-nanos` represent local wall-clock times. The nanosecond variants are in the 1.12.0 specification but not in 1.11.4.<Ref name="spec" /><Ref url="https://github.com/apache/avro/blob/release-1.12.2/doc/content/en/docs/1.11.4/Specification/_index.md" title="Apache Avro Specification 1.11.4" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Iceberg uses `timestamp-micros` with its own `adjust-to-utc` property instead of the local timestamp types.<Ref name="iceberg" /> See [Timestamp types](/wiki/Timestamp_types).
+
+## Avro compared with columnar formats
+
+|  | Avro | Parquet and ORC |
+|---|---|---|
+| Layout | Row-oriented blocks of records | Columnar within row groups or stripes |
+| Writes | Record at a time, little buffering | Buffered into row groups or stripes |
+| Reading a few columns | Decodes every field of every record | Reads only the needed columns |
+| Schema | Writer's schema embedded as JSON; resolved by field name | Schema in the footer; Iceberg adds field IDs |
+| Example lakehouse use | Iceberg manifests | Table data |
+
+## See also
+
+- [Row-oriented vs column-oriented storage](/wiki/Row-oriented_vs_column-oriented_storage)
+- [File format vs table format](/wiki/File_format_vs_table_format)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Timestamp types](/wiki/Timestamp_types)
+
+## References
+
+<References />

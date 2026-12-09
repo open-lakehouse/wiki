@@ -1,0 +1,73 @@
+---
+title: Parquet dictionary encoding
+description: In Apache Parquet, dictionary encoding stores each distinct value of a column chunk once, in a dictionary page, and replaces the values in the data pages with integer indexes into that dictionary.
+categories: [Concepts, Glossary terms, Apache Parquet]
+verified:
+  date: "2026-12-08"
+  against: Encodings.md, README.md and parquet.thrift at apache-parquet-format-2.14.0; DictionaryValuesWriter.java, FallbackValuesWriter.java, DefaultV1ValuesWriterFactory.java, DefaultV2ValuesWriterFactory.java, ParquetProperties.java, DictionaryFilter.java and the parquet-hadoop README at apache-parquet-1.18.2; column_writer.cc and properties.h at apache-arrow-26.0.1; the Apache Iceberg 1.12.0 configuration docs
+infobox:
+  type: concept
+  also_known_as: RLE_DICTIONARY, PLAIN_DICTIONARY (deprecated)
+  field: Data storage formats
+  key_parts: Dictionary page, dictionary indexes (RLE/bit-packed), size limit, fallback encoding
+  implementations: "[Apache Parquet](/wiki/Apache_Parquet)"
+  related: "[Parquet encodings](/wiki/Parquet_encodings), [Parquet page and page index](/wiki/Parquet_page_and_page_index), [Parquet row group](/wiki/Parquet_row_group)"
+navbox: true
+---
+
+In [Apache Parquet](/wiki/Apache_Parquet), **dictionary encoding** stores each distinct value of a column chunk once, in a dictionary page, and replaces the values in the data pages with integer indexes into that dictionary. It suits columns with few distinct values, such as country codes or status fields, and it is the first encoding most writers try. When the dictionary grows too large, the writer falls back to another encoding for the rest of the column chunk, so a chunk can be partly dictionary-encoded.<Ref name="enc" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/Encodings.md" title="Parquet encoding definitions (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="readme" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/README.md" title="parquet-format README (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## How it works
+
+The writer builds a dictionary of the values it encounters in a column. The dictionary is stored in a single dictionary page, which must be the first page of the column chunk; a column chunk has at most one.<Ref name="readme" /> The dictionary page holds the entries in [PLAIN](/wiki/Parquet_encodings) encoding. Each data page holds one byte with the bit width of the indexes (at most 32), followed by the indexes in the run-length/bit-packing hybrid (RLE) encoding.<Ref name="enc" /> The `DictionaryPageHeader` records the number of entries and can flag the dictionary as sorted.<Ref name="thrift" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/src/main/thrift/parquet.thrift" title="parquet.thrift (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+For example, a column with the values `US, DE, US, US, FR, DE` could get the dictionary `[US, DE, FR]` and the indexes `0, 1, 0, 0, 2, 1`, which need 2 bits each.
+
+There are two enum values for the encoding. `PLAIN_DICTIONARY` (2) is deprecated; new files should label data pages `RLE_DICTIONARY` (8) and the dictionary page `PLAIN`.<Ref name="enc" /> parquet-java's version 1 writer, which is its default, still labels both the dictionary page and the data pages `PLAIN_DICTIONARY`; its version 2 writer uses `PLAIN` for the dictionary page and `RLE_DICTIONARY` for data pages.<Ref name="v1" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-column/src/main/java/org/apache/parquet/column/values/factory/DefaultV1ValuesWriterFactory.java" title="DefaultV1ValuesWriterFactory.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="v2" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-column/src/main/java/org/apache/parquet/column/values/factory/DefaultV2ValuesWriterFactory.java" title="DefaultV2ValuesWriterFactory.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="pjprops" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-column/src/main/java/org/apache/parquet/column/ParquetProperties.java" title="ParquetProperties.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## When dictionaries fall back
+
+The specification says only that if the dictionary grows too big, in size or in number of distinct values, the encoding falls back to plain encoding.<Ref name="enc" /> The exact rules are up to each writer:
+
+| Writer | Falls back when | Falls back to | Size limit default |
+|---|---|---|---|
+| parquet-java 1.18.2 | The dictionary's byte size exceeds the limit, or it would need more than `Integer.MAX_VALUE - 1` entries; or, when the first page is written, the dictionary-encoded page plus the dictionary is not smaller than the raw values<Ref name="dictw" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-column/src/main/java/org/apache/parquet/column/values/dictionary/DictionaryValuesWriter.java" title="DictionaryValuesWriter.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="fallback" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-column/src/main/java/org/apache/parquet/column/values/fallback/FallbackValuesWriter.java" title="FallbackValuesWriter.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Version 1 writer: `PLAIN`. Version 2 writer: `DELTA_BYTE_ARRAY` for BYTE_ARRAY and FIXED_LEN_BYTE_ARRAY, `DELTA_BINARY_PACKED` for INT32 and INT64, `PLAIN` for floating point. With byte stream split enabled, numeric columns fall back to `BYTE_STREAM_SPLIT` instead<Ref name="v1" /><Ref name="v2" /> | 1 MiB (`parquet.dictionary.page.size`)<Ref name="pjreadme" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-hadoop/README.md" title="parquet-hadoop README (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Arrow C++ 26.0.1 | The encoded dictionary size reaches the dictionary page size limit<Ref name="arrowcw" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/cpp/src/parquet/column_writer.cc" title="parquet/column_writer.cc (apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `PLAIN` only<Ref name="arrowcw" /> | 1 MiB (`DEFAULT_DICTIONARY_PAGE_SIZE_LIMIT`)<Ref name="arrowprops" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/cpp/src/parquet/properties.h" title="parquet/properties.h (apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Apache Iceberg 1.12.0 | Writer-dependent | Writer-dependent | 2 MB (`write.parquet.dict-size-bytes`)<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+
+In Arrow C++, falling back writes the dictionary page, flushes the data pages already encoded with it, and switches the rest of the column chunk to `PLAIN`.<Ref name="arrowcw" /> The result is a column chunk whose first pages use the dictionary and whose later pages do not. In parquet-java, the first-page check means a column whose values barely repeat is never dictionary-encoded at all, while the size check can trigger a fallback in the middle of a chunk.<Ref name="fallback" />
+
+The dictionary limit applies per column chunk, so it interacts with the [row group](/wiki/Parquet_row_group) size: a larger row group puts more distinct values into one chunk and makes a fallback more likely. Both parquet-java and Arrow C++ enable dictionary encoding by default, although parquet-java's version 1 writer never applies it to BOOLEAN or FIXED_LEN_BYTE_ARRAY columns.<Ref name="pjprops" /><Ref name="arrowprops" />
+
+## Effect on readers
+
+Readers decode dictionary pages and plain pages alike, so a fallback is invisible to query results. It affects size, and one optimization. The `encoding_stats` field of the column metadata counts the pages of each type and encoding, which tells a reader whether all data pages of a chunk are dictionary-encoded.<Ref name="thrift" /> When they are, parquet-java can skip a whole row group when no dictionary entry can satisfy a filter, such as an equality or `IN` filter on values that are not in the dictionary; its dictionary filter checks for non-dictionary pages first, and is on by default (`parquet.filter.dictionary.enabled`).<Ref name="dictfilter" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-hadoop/src/main/java/org/apache/parquet/filter2/dictionarylevel/DictionaryFilter.java" title="DictionaryFilter.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="pjreadme" /> A chunk that fell back loses that filter.
+
+## Configuration example
+
+Per-column dictionary settings with PyArrow (Arrow C++ writer):
+
+```python
+import pyarrow.parquet as pq
+
+pq.write_table(
+    table,
+    "orders.parquet",
+    use_dictionary=["country", "status"],    # dictionary-encode only these columns
+    dictionary_pagesize_limit=2 * 1024 * 1024,  # raise the fallback threshold to 2 MiB
+)
+```
+
+With parquet-java, and engines that use it such as [Apache Spark](/wiki/Apache_Spark), the Hadoop properties `parquet.enable.dictionary` (which accepts a `#column.path` suffix for one column) and `parquet.dictionary.page.size` control the same behaviour.<Ref name="pjreadme" />
+
+## See also
+
+- [Parquet encodings](/wiki/Parquet_encodings)
+- [Parquet page and page index](/wiki/Parquet_page_and_page_index)
+- [Parquet row group](/wiki/Parquet_row_group)
+- [Parquet compression codecs](/wiki/Parquet_compression_codecs)
+- [Apache Parquet](/wiki/Apache_Parquet)
+
+## References
+
+<References />

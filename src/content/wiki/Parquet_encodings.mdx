@@ -1,0 +1,83 @@
+---
+title: Parquet encodings
+description: Parquet encodings are the ways Apache Parquet turns the values of a column into bytes inside a page, before any compression codec runs, such as PLAIN, dictionary, RLE/bit-packing, delta and byte stream split.
+categories: [Concepts, Glossary terms, Apache Parquet]
+verified:
+  date: "2026-12-08"
+  against: Encodings.md, AlpEncoding.md, README.md, parquet.thrift and CHANGES.md at apache-parquet-format-2.14.0, the parquet-format 2.14.0 release post, DefaultV1ValuesWriterFactory.java, DefaultV2ValuesWriterFactory.java and ParquetProperties.java at apache-parquet-1.18.2, and docs/source/cpp/parquet.rst at apache-arrow-26.0.1
+infobox:
+  type: concept
+  also_known_as: Parquet value encodings
+  field: Data storage formats
+  key_parts: PLAIN, RLE_DICTIONARY, RLE, DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY, BYTE_STREAM_SPLIT, ALP
+  implementations: "[Apache Parquet](/wiki/Apache_Parquet)"
+  related: "[Parquet dictionary encoding](/wiki/Parquet_dictionary_encoding), [Parquet compression codecs](/wiki/Parquet_compression_codecs), [Parquet page and page index](/wiki/Parquet_page_and_page_index)"
+navbox: true
+---
+
+**Parquet encodings** are the ways [Apache Parquet](/wiki/Apache_Parquet) turns the values of a column into bytes inside a page, before any compression codec runs. Each data page records its encoding, so different pages of the same column chunk can use different encodings.<Ref name="readme" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/README.md" title="parquet-format README (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> An encoding exploits the structure of one column's values (repetition, sorted order, small ranges), while a [compression codec](/wiki/Parquet_compression_codecs) then compresses the encoded bytes as a generic stream. The specification defines the encodings in `Encodings.md`.<Ref name="enc" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/Encodings.md" title="Parquet encoding definitions (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Comparison
+
+All rows below are from the parquet-format 2.14.0 specification.<Ref name="enc" />
+
+| Encoding (enum) | Physical types | How it stores values | Fits |
+|---|---|---|---|
+| `PLAIN` (0) | All | Values back to back: fixed-width little-endian numbers; byte arrays as a 4-byte length followed by the bytes; booleans bit-packed | The fallback; every reader must support it |
+| `RLE_DICTIONARY` (8) | All | Indexes into a per-chunk dictionary page, stored with RLE/bit-packing. `PLAIN_DICTIONARY` (2) is the deprecated name | Columns with few distinct values. See [Parquet dictionary encoding](/wiki/Parquet_dictionary_encoding) |
+| `RLE` (3) | BOOLEAN, dictionary indexes, levels | Run-length/bit-packing hybrid: runs of one repeated value, or groups of 8 values bit-packed at a fixed width | Repetition and definition levels, booleans |
+| `DELTA_BINARY_PACKED` (5) | INT32, INT64 | Differences between consecutive values, minus a per-block minimum delta, bit-packed in miniblocks with their own bit width | Sorted or slowly changing integers, such as IDs and timestamps |
+| `DELTA_LENGTH_BYTE_ARRAY` (6) | BYTE_ARRAY | All lengths with `DELTA_BINARY_PACKED`, then all bytes concatenated | Strings that do not repeat; the specification says it is always preferred over `PLAIN` for byte arrays |
+| `DELTA_BYTE_ARRAY` (7) | BYTE_ARRAY, FIXED_LEN_BYTE_ARRAY | Prefix length shared with the previous value, plus the suffix (incremental or front coding) | Sorted strings with common prefixes, such as URLs or keys |
+| `BYTE_STREAM_SPLIT` (9) | FLOAT, DOUBLE, INT32, INT64, FIXED_LEN_BYTE_ARRAY | Byte k of every value goes to stream k; the streams are concatenated. Does not shrink data by itself | Floating-point data that a codec compresses afterwards |
+| `ALP` (10) | FLOAT, DOUBLE | Converts floats to integers by decimal scaling, then frame-of-reference and bit-packing; values that do not convert losslessly are stored as exceptions | Decimal-like floats such as prices and sensor readings. In preview (see below) |
+| `BIT_PACKED` (4) | Levels only | Deprecated bit-packing, superseded by `RLE` | Reading old files |
+
+## Examples from the specification
+
+The specification illustrates the byte-array encodings with small inputs.<Ref name="enc" />
+
+- `DELTA_LENGTH_BYTE_ARRAY` on `"Hello", "World", "Foobar", "ABCDEF"` stores the delta-encoded lengths `5, 5, 6, 6`, then `HelloWorldFoobarABCDEF`.
+- `DELTA_BYTE_ARRAY` on `"axis", "axle", "babble", "babyhood"` stores prefix lengths `0, 2, 0, 3`, suffix lengths `4, 2, 6, 5`, and the suffixes `axislebabbleyhood`.
+- `DELTA_BINARY_PACKED` on `1, 2, 3, 4, 5` computes deltas `1, 1, 1, 1`, subtracts the minimum delta 1, and stores zeros at bit width 0, so the block body needs no data bytes.
+- `BYTE_STREAM_SPLIT` on three 4-byte floats `AA BB CC DD`, `00 11 22 33`, `A3 B4 C5 D6` writes `AA 00 A3 BB 11 B4 CC 22 C5 DD 33 D6`.
+
+## Levels are encoded too
+
+Besides values, a data page can hold repetition and definition levels for [nested and nullable data](/wiki/Parquet_nested_data). Levels use `RLE`; `BIT_PACKED` is no longer used for them.<Ref name="readme" /> In version 1 data pages the RLE level data is prefixed with its 4-byte length, and in version 2 data pages it is not.<Ref name="enc" />
+
+## History
+
+| Change | parquet-format version |
+|---|---|
+| `BYTE_STREAM_SPLIT` added for FLOAT and DOUBLE (PARQUET-1622) | 2.8.0<Ref name="changes" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/CHANGES.md" title="CHANGES.md (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| `DELTA_BYTE_ARRAY` allowed for FIXED_LEN_BYTE_ARRAY (PARQUET-2231) | 2.10.0<Ref name="changes" /> |
+| `BYTE_STREAM_SPLIT` extended to INT32, INT64 and FIXED_LEN_BYTE_ARRAY (PARQUET-2414) | 2.11.0<Ref name="changes" /> |
+| `ALP` encoding added | 2.14.0<Ref name="rel" url="https://parquet.apache.org/blog/2026/09/11/2.14.0/" title="parquet-format 2.14.0" publisher="Apache Software Foundation" date="2026-09-11" accessDate="2026-12-08" /> |
+
+The specification marks `ALP` as in preview as of 2026-08-01: the encoding is finalized, implementations are still in progress, and the community recommends writing it only when all readers are known to support it, with an opt-in flag in writers.<Ref name="enc" /> ALP is adapted from the SIGMOD 2024 paper "ALP: Adaptive Lossless floating-Point Compression" by Afroozeh, Kuffo and Boncz.<Ref name="enc" /><Ref url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/AlpEncoding.md" title="ALP Encoding (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## What writers choose
+
+The format leaves the choice of encoding to the writer, and the defaults differ:
+
+| Writer | Default behaviour |
+|---|---|
+| parquet-java 1.18.2, version 1 writer (the default) | Dictionary encoding for BYTE_ARRAY, INT32, INT64, INT96, FLOAT and DOUBLE columns, falling back to `PLAIN`; BOOLEAN and FIXED_LEN_BYTE_ARRAY columns `PLAIN`<Ref name="v1" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-column/src/main/java/org/apache/parquet/column/values/factory/DefaultV1ValuesWriterFactory.java" title="DefaultV1ValuesWriterFactory.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="pjprops" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-column/src/main/java/org/apache/parquet/column/ParquetProperties.java" title="ParquetProperties.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| parquet-java 1.18.2, version 2 writer | Dictionary encoding, falling back to `DELTA_BYTE_ARRAY` for BYTE_ARRAY and FIXED_LEN_BYTE_ARRAY and to `DELTA_BINARY_PACKED` for INT32 and INT64; booleans `RLE`<Ref name="v2" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-column/src/main/java/org/apache/parquet/column/values/factory/DefaultV2ValuesWriterFactory.java" title="DefaultV2ValuesWriterFactory.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| parquet-java, byte stream split | Off by default (`DEFAULT_IS_BYTE_STREAM_SPLIT_ENABLED = false`)<Ref name="pjprops" /> |
+| Arrow C++ 26.0.1 | Dictionary encoding falling back to `PLAIN`; reads and writes `PLAIN`, both dictionary encodings, `RLE`, `BYTE_STREAM_SPLIT` and the three delta encodings. `RLE_DICTIONARY` is written only with format version 2.4 or later<Ref name="arrow" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/docs/source/cpp/parquet.rst" title="Reading and writing Parquet files (Arrow C++, apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+
+Readers that meet an encoding they do not implement cannot read that page, so writers that choose newer encodings trade compatibility for size. The Parquet project's implementation status page lists which encodings each implementation supports.<Ref url="https://parquet.apache.org/docs/file-format/implementationstatus/" title="Implementation status" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Parquet dictionary encoding](/wiki/Parquet_dictionary_encoding)
+- [Parquet compression codecs](/wiki/Parquet_compression_codecs)
+- [Parquet page and page index](/wiki/Parquet_page_and_page_index)
+- [Parquet nested data](/wiki/Parquet_nested_data)
+- [Apache Parquet](/wiki/Apache_Parquet)
+
+## References
+
+<References />

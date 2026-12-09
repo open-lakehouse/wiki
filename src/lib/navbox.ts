@@ -78,6 +78,30 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "File formats",
+    links: [
+      "File format vs table format",
+      "Row-oriented vs column-oriented storage",
+      "Apache ORC",
+      "Apache Avro",
+      ["Lance file format", "Lance"],
+      ["Vortex file format", "Vortex"],
+    ],
+  },
+  {
+    group: "Parquet internals",
+    links: [
+      ["Parquet row group", "Row group"],
+      ["Parquet page and page index", "Page and page index"],
+      ["Parquet dictionary encoding", "Dictionary encoding"],
+      ["Parquet encodings", "Encodings"],
+      ["Parquet compression codecs", "Compression codecs"],
+      ["Parquet footer", "Footer"],
+      ["Parquet modular encryption", "Modular encryption"],
+      ["Parquet nested data", "Nested data"],
+    ],
+  },
+  {
     group: "Catalogs",
     links: [
       "Unity Catalog",
@@ -175,6 +199,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Type promotion",
       "Default column values",
       "Decimal type",
+      "Timestamp types",
       "Nanosecond timestamps",
       "Geospatial types",
     ],

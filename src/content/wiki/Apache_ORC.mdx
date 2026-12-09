@@ -1,0 +1,83 @@
+---
+title: Apache ORC
+description: Apache ORC (Optimized Row Columnar) is an open source, self-describing, type-aware columnar file format, created for Apache Hive, that stores data in independent stripes with built-in indexes and is the file format behind Hive's ACID tables.
+categories: [Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache ORC site sources at tag v2.3.1 (docs index, acid.md, indexes.md, types.md, core-java-config.md, specification index and ORCv1.md), the ASF projects directory (committee and release records), HIVE-3874 and HIVE-5317, the Apache Hive transactions documentation, the Apache Iceberg spec and configuration docs at apache-iceberg-1.12.0, docs/sql-data-sources-orc.md at Apache Spark v4.3.0, HoodieFileFormat.java at Apache Hudi release-1.2.1, and the Delta Lake protocol at v4.4.1
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation)"
+  initial_release: 2013 (in Apache Hive 0.11.0)
+  latest_release: "2.3.1"
+  latest_release_date: "2026-07-13"
+  written_in: Java, C++
+  type_of: Columnar data file format
+  license: Apache License 2.0
+  website: "[orc.apache.org](https://orc.apache.org)"
+  repo: "[github.com/apache/orc](https://github.com/apache/orc)"
+  related: "[Apache Parquet](/wiki/Apache_Parquet), [Apache Hive](/wiki/Apache_Hive), [Apache Iceberg](/wiki/Apache_Iceberg), [Row-oriented vs column-oriented storage](/wiki/Row-oriented_vs_column-oriented_storage)"
+navbox: true
+---
+
+**Apache ORC** (Optimized Row Columnar) is an open source, self-describing, type-aware columnar file format, created for [Apache Hive](/wiki/Apache_Hive), that stores data in independent stripes with built-in indexes and is the file format behind Hive's ACID tables. Its documentation says ORC was created in January 2013 to speed up Hive and reduce the size of data stored in Apache Hadoop.<Ref name="docs" url="https://github.com/apache/orc/blob/v2.3.1/site/_docs/index.md" title="Background (Apache ORC v2.3.1 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In an [open lakehouse](/wiki/Open_lakehouse), ORC is one of the three data file formats that [Apache Iceberg](/wiki/Apache_Iceberg) supports, alongside [Apache Parquet](/wiki/Apache_Parquet) and [Apache Avro](/wiki/Apache_Avro).<Ref name="iceberg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## History
+
+ORC began as HIVE-3874, "Create a new Optimized Row Columnar file format for Hive", filed by Owen O'Malley on 9 January 2013 and released in Hive 0.11.0.<Ref url="https://issues.apache.org/jira/browse/HIVE-3874" title="HIVE-3874: Create a new Optimized Row Columnar file format for Hive" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" /> The format has two released versions: ORC v0, released in Hive 0.11, and ORC v1, released in Hive 0.12 and in the ORC 1.x libraries. A version 2 of the format is in development.<Ref name="specindex" url="https://github.com/apache/orc/blob/v2.3.1/site/specification/index.md" title="ORC Specification (Apache ORC v2.3.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> ORC moved out of Hive into its own Apache project, whose project management committee was established in April 2015.<Ref name="committees" url="https://projects.apache.org/json/foundation/committees.json" title="ASF committees (projects directory data)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The ASF projects directory records release 2.3.1 on 13 July 2026.<Ref url="https://projects.apache.org/json/projects/orc.json" title="Apache ORC (projects directory data)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## File structure
+
+An ORC file is a series of **stripes** followed by a file tail. Stripes are independent of each other and form the natural unit of distributed work; inside a stripe, each column is stored separately, so a reader reads only the columns it needs.<Ref name="docs" /> The Java library's default stripe size is 64 MiB (`orc.stripe.size` = 67,108,864 bytes).<Ref name="conf" url="https://github.com/apache/orc/blob/v2.3.1/site/_docs/core-java-config.md" title="ORC Java configuration (Apache ORC v2.3.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Within a stripe, each column is made of several **streams**. An integer column, for example, has a `PRESENT` stream with one bit per value marking non-nulls, which is omitted if the stripe has no nulls, and a `DATA` stream with the values; strings add a `LENGTH` stream.<Ref name="spec" url="https://github.com/apache/orc/blob/v2.3.1/site/specification/ORCv1.md" title="ORC Specification v1 (Apache ORC v2.3.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The **file tail** holds the stripe statistics, the footer and the postscript, encoded with Protocol Buffers. The last byte of the file gives the length of the postscript, which is never compressed and must be shorter than 256 bytes; the postscript gives the lengths of the footer and metadata and the compression kind. Readers read the last 16 KB of a file at once, hoping to get the footer and postscript in one read.<Ref name="spec" />
+
+| ORC | Parquet equivalent |
+|---|---|
+| Stripe | [Row group](/wiki/Parquet_row_group) |
+| Stream | Column chunk (a column has several streams) |
+| Row index entry (every 10,000 rows) | [Page index](/wiki/Parquet_page_and_page_index) entry |
+| File tail (Protocol Buffers) | [Footer](/wiki/Parquet_footer) (Thrift) |
+
+## Compression and indexes
+
+ORC defines the compression kinds `NONE`, `ZLIB`, `SNAPPY`, `LZO`, `LZ4` and `ZSTD`.<Ref name="spec" /> With a codec, everything except the postscript is compressed in chunks, 256 KB by default, each with a 3-byte header; each chunk can be decompressed independently, so readers can skip compressed data. A chunk that would grow is stored uncompressed and flagged as original.<Ref name="spec" /> In ORC 2.3.1 the Java library compresses with Zstandard by default (`orc.compress` = `ZSTD`).<Ref name="conf" />
+
+ORC keeps statistics at three levels: for the whole file and for each stripe in the file tail, and for each group of 10,000 rows within a stripe in row indexes. Statistics include counts, null presence, minimum and maximum values and, for numbers, sums; since Hive 1.2 the indexes can also include bloom filters.<Ref name="indexes" url="https://github.com/apache/orc/blob/v2.3.1/site/_docs/indexes.md" title="Indexes (Apache ORC v2.3.1 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Readers apply filters, which ORC calls search arguments (SARGs), to skip files, stripes and row groups.<Ref name="indexes" />
+
+## Column encryption
+
+Since ORC 1.6, a writer can encrypt the data and statistics of chosen columns. A reader that has the keys sees the real data; a reader without them sees masked data, produced by a data mask defined in the file.<Ref name="spec" /> This is ORC's counterpart to [Parquet modular encryption](/wiki/Parquet_modular_encryption).
+
+## ACID tables in Hive
+
+Apache Hive added transactions in Hive 0.13, and `INSERT ... VALUES`, `UPDATE` and `DELETE` in Hive 0.14 (HIVE-5317). The Hive documentation states that only ORC was supported in the first release of transactions, because the integration work was done only for ORC.<Ref name="hivetx" url="https://hive.apache.org/docs/latest/user/hive-transactions/" title="Hive Transactions" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://issues.apache.org/jira/browse/HIVE-5317" title="HIVE-5317: Implement insert, update, and delete in Hive with full ACID support" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" />
+
+Because ORC files are written once, Hive ACID records changes in **delta** directories next to a **base**, such as `delta_0000005_0000005/bucket_00000`. Minor compaction merges deltas, and major compaction rewrites the base. Each row gets an ID made of the original transaction, bucket and row ID, and ACID files add columns for the operation (insert, update or delete) and the current transaction around the user's row. Readers merge base and deltas, keeping only changes from transactions that were committed when the query started.<Ref name="acid" url="https://github.com/apache/orc/blob/v2.3.1/site/_docs/acid.md" title="ACID support (Apache ORC v2.3.1 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Open table formats](/wiki/Open_table_format) handle row-level changes with their own mechanisms; see [copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read).
+
+## Where ORC is used
+
+| System | ORC support |
+|---|---|
+| [Apache Hive](/wiki/Apache_Hive) | Native format; required for full ACID tables<Ref name="hivetx" /> |
+| [Apache Iceberg](/wiki/Apache_Iceberg) | Data file format (`write.format.default` can be `orc`); field IDs stored in ORC type attributes; default ORC codec `zlib` in 1.12.0<Ref name="iceberg" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [Apache Hudi](/wiki/Apache_Hudi) 1.2.1 | Base file format option<Ref url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/model/HoodieFileFormat.java" title="HoodieFileFormat.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [Apache Spark](/wiki/Apache_Spark) 4.3.0 | Built-in data source; `spark.sql.orc.impl` defaults to `native`; default write codec `zstd`<Ref url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-data-sources-orc.md" title="ORC Files (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [Trino](/wiki/Trino) 484 | A supported data file format in the Hive connector; in the Iceberg connector, `iceberg.file-format` can be `ORC` (default `PARQUET`)<Ref url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/hive.md" title="Hive connector (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /><Ref url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> |
+| [Delta Lake](/wiki/Delta_Lake) | Not supported; the protocol stores table data in Parquet<Ref url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> |
+
+Iceberg's ORC mapping illustrates a difference between the formats: ORC resolves schemas by column name, while Iceberg resolves them by field ID, so Iceberg stores its IDs in ORC type attributes (`iceberg.id`).<Ref name="iceberg" />
+
+## See also
+
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Apache Hive](/wiki/Apache_Hive)
+- [Row-oriented vs column-oriented storage](/wiki/Row-oriented_vs_column-oriented_storage)
+- [File format vs table format](/wiki/File_format_vs_table_format)
+- [Timestamp types](/wiki/Timestamp_types)
+
+## References
+
+<References />

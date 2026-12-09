@@ -1,0 +1,101 @@
+---
+title: Parquet modular encryption
+description: Parquet modular encryption is the part of the Apache Parquet format that encrypts and authenticates a file's pages and metadata module by module, with separate keys per column and for the footer, so that encrypted files still support column projection and predicate pushdown.
+categories: [Concepts, Glossary terms, Apache Parquet]
+verified:
+  date: "2026-12-08"
+  against: Encryption.md, parquet.thrift and CHANGES.md at apache-parquet-format-2.14.0; docs/sql-data-sources-parquet.md at Apache Spark v4.3.0; docs/source/python/parquet/parquet_encryption.rst at apache-arrow-26.0.1; parquet/Cargo.toml at arrow-rs 60.2.0; the DuckDB 2.0 Parquet encryption documentation
+infobox:
+  type: concept
+  also_known_as: Parquet columnar encryption, PME
+  field: Data storage formats; data security
+  introduced: parquet-format 2.7.0 (PARQUET-1178)
+  key_parts: Modules, AES-GCM and AES-GCM-CTR algorithms, column keys, footer key, encrypted or plaintext footer, AAD, key metadata
+  implementations: "parquet-java, Arrow C++ and PyArrow, Arrow Rust, [DuckDB](/wiki/DuckDB) (single key), [Apache Spark](/wiki/Apache_Spark) (through parquet-java)"
+  related: "[Parquet footer](/wiki/Parquet_footer), [Apache Parquet](/wiki/Apache_Parquet)"
+navbox: true
+---
+
+**Parquet modular encryption** is the part of the [Apache Parquet](/wiki/Apache_Parquet) format that encrypts and authenticates a file's pages and metadata module by module, with separate keys per column and for the footer, so that encrypted files still support column projection and predicate pushdown. A reader fetches and decrypts the footer, finds the pages it needs, then fetches and decrypts only those pages.<Ref name="spec" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/Encryption.md" title="Parquet Modular Encryption (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Because encryption happens in the client that writes and reads the file, the storage service never sees plaintext data, metadata or keys. The feature entered the format in parquet-format 2.7.0 (PARQUET-1178).<Ref name="changes" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/CHANGES.md" title="CHANGES.md (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Why encrypt inside the format
+
+Encrypting a whole file, or relying on storage-side encryption, also protects Parquet data, but the specification notes that these approaches have security or performance drawbacks. With whole-file encryption a reader must decrypt everything to read one column; with storage-side encryption the storage service holds the keys.<Ref name="spec" /> The specification's goals include:<Ref name="spec" />
+
+- client-side encryption and decryption;
+- authenticated encryption, so that a reader can detect tampered or replaced file parts;
+- different keys for different columns and for the footer;
+- partial encryption, where only sensitive columns are encrypted;
+- compatibility with all Parquet encodings and codecs.
+
+## Modules
+
+The specification calls each separately serialized part of a file a module: data pages, dictionary pages, page headers, column indexes, offset indexes, bloom filter headers and bitsets, and the footer. Each module is encrypted on its own.<Ref name="spec" /> Pages are compressed first and then encrypted. For an encrypted column, all of its modules use the same column key; if that key differs from the footer key, the column's metadata is serialized separately, encrypted with the column key, and becomes a module too.<Ref name="spec" />
+
+## Algorithms and keys
+
+The format uses AES with 128, 192 or 256-bit keys, and defines two algorithms:<Ref name="spec" />
+
+| Algorithm | Pages | Other modules | Trade-off |
+|---|---|---|---|
+| `AES_GCM_V1` | AES-GCM | AES-GCM | Every module is authenticated |
+| `AES_GCM_CTR_V1` | AES-CTR | AES-GCM | Faster page encryption; metadata is still authenticated, but tampering with page data may go unnoticed |
+
+Each module gets a unique random 12-byte nonce. Following NIST SP 800-38D, one key must not be used for more than 2<sup>32</sup> encryptions; since a data page needs two (header and data), that means no more than 2<sup>31</sup> pages per key. Writers should count invocations per key and stop when the limit is reached, and larger systems must hand out keys so that the limit holds across writers.<Ref name="spec" />
+
+Additional authenticated data (AAD) binds each module to its position: the AAD includes a per-file prefix and a suffix built from the module type and the row group, column and page ordinals. This lets a reader detect modules that were swapped between files or positions.<Ref name="spec" />
+
+## Footer modes
+
+| Mode | Footer | Magic bytes | Legacy readers |
+|---|---|---|---|
+| Encrypted footer | Encrypted with the footer key; a `FileCryptoMetaData` structure before it gives the algorithm and key metadata | `PARE` | Cannot read the file, and the magic bytes tell them so immediately |
+| Plaintext footer | Readable, and signed with the footer key so that tampering is detected | `PAR1` | Can read the unencrypted columns |
+
+The plaintext footer mode is meant for transition periods in which some readers have not yet been upgraded; a legacy reader that tries to read an encrypted column fails.<Ref name="spec" /> In this mode, the plaintext `ColumnMetaData` of an encrypted column is stripped of its statistics, and the full metadata is stored encrypted in `encrypted_column_metadata`.<Ref name="spec" /><Ref name="thrift" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/src/main/thrift/parquet.thrift" title="parquet.thrift (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Key management
+
+The format itself only stores optional key metadata: a free-form byte string per key that tells the reader how to obtain the key, for example a key ID in a key management service (KMS) or a key wrapped with a master key.<Ref name="spec" /> parquet-java and Arrow add a key management layer on top that uses envelope encryption: each file and column gets a random data encryption key (DEK), and the DEKs are encrypted with master encryption keys (MEKs) kept in a KMS. By default parquet-java uses double envelope encryption, wrapping DEKs with key encryption keys (KEKs) that are in turn wrapped by MEKs, to reduce calls to the KMS.<Ref name="spark" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-data-sources-parquet.md" title="Parquet Files: Columnar Encryption (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="pyarrow" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/docs/source/python/parquet/parquet_encryption.rst" title="Parquet Modular Encryption (PyArrow, apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The application supplies a KMS client that wraps and unwraps keys.
+
+## Engine support
+
+| Implementation | Support |
+|---|---|
+| parquet-java | Version 1.12 or later; [Apache Spark](/wiki/Apache_Spark) supports columnar encryption through it since Spark 3.2<Ref name="spark" /> |
+| Arrow C++ | Since Arrow 4.0.0<Ref name="pyarrow" /> |
+| PyArrow | Since Arrow 6.0.0<Ref name="pyarrow" /> |
+| Arrow Rust (`parquet` crate) | Optional `encryption` feature (checked at 60.2.0)<Ref url="https://github.com/apache/arrow-rs/blob/60.2.0/parquet/Cargo.toml" title="parquet/Cargo.toml (arrow-rs 60.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [DuckDB](/wiki/DuckDB) | Since 0.10.0, with one footer key for the footer and all columns; per-column keys are not implemented. It reads files encrypted uniformly by Arrow C++ with one key<Ref name="duckdb" url="https://duckdb.org/docs/2.0/data/parquet/encryption.html" title="Parquet Encryption (DuckDB 2.0)" publisher="DuckDB" accessDate="2026-12-08" /> |
+
+## Example
+
+Writing an encrypted Parquet file from Spark, with the parquet-java key tools (the in-memory KMS shown in the Spark documentation is for demonstration only):<Ref name="spark" />
+
+```python
+# spark.hadoop.parquet.crypto.factory.class =
+#   org.apache.parquet.crypto.keytools.PropertiesDrivenCryptoFactory
+# spark.hadoop.parquet.encryption.kms.client.class = <your KmsClient implementation>
+
+(df.write
+   .option("parquet.encryption.column.keys", "keyA:ssn,salary")  # encrypt two columns with master key keyA
+   .option("parquet.encryption.footer.key", "keyB")              # encrypt the footer with master key keyB
+   .parquet("/path/to/employees"))
+
+spark.read.parquet("/path/to/employees")  # decrypts when the KMS grants access to the keys
+```
+
+## Limitations
+
+Encryption hides values but not everything: in plaintext footer mode the schema and the metadata of unencrypted columns stay readable.<Ref name="spec" /> Support differs between implementations, as the table above shows, so a file written with per-column keys may not be readable by every engine. DuckDB measured Parquet reads and writes to be roughly 2.5 times slower with encryption on one benchmark table.<Ref name="duckdb" />
+
+## See also
+
+- [Parquet footer](/wiki/Parquet_footer)
+- [Parquet page and page index](/wiki/Parquet_page_and_page_index)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Apache ORC](/wiki/Apache_ORC) (column encryption and masking)
+
+## References
+
+<References />
