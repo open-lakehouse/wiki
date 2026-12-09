@@ -1,0 +1,88 @@
+---
+title: Geospatial types
+description: Geospatial types are column types for points, lines, polygons and other shapes. Parquet and Apache Iceberg v3 define two, GEOMETRY (planar edges) and GEOGRAPHY (edges on the Earth's surface), stored as Well-Known Binary with a coordinate reference system.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: LogicalTypes.md and Geospatial.md at tag apache-parquet-format-2.14.0 (and their absence at 2.10.0 and presence at 2.11.0), the PARQUET-2471 commit, GeoParquet 1.1.0, the Iceberg table spec at tag apache-iceberg-1.12.0 and the Iceberg release notes (1.9.0, 1.12.0) and PRs 16851 and 17073, PROTOCOL.md at Delta Lake tag v4.4.1, the Spark 4.3.0 data types and geospatial types pages and GeometryType.scala at tags v4.0.0 and v4.1.0, the Trino 484 geospatial functions and Iceberg connector pages, and the DuckDB 2.0 GEOMETRY type page
+infobox:
+  type: concept
+  also_known_as: Spatial types, GEOMETRY and GEOGRAPHY
+  field: Data types
+  introduced: parquet-format 2.11.0; Iceberg format version 3
+  key_parts: Well-Known Binary (WKB) value, coordinate reference system (CRS), edge interpolation algorithm, bounding-box statistics
+  implementations: "[Apache Parquet](/wiki/Apache_Parquet), [Apache Iceberg](/wiki/Apache_Iceberg) v3, [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB)"
+  related: "[Logical type](/wiki/Logical_type), [Variant type](/wiki/Variant_type), [Data skipping](/wiki/Data_skipping)"
+navbox: true
+---
+
+**Geospatial types** are column types for points, lines, polygons and other shapes on a map. [Apache Parquet](/wiki/Apache_Parquet) and [Apache Iceberg](/wiki/Apache_Iceberg) format version 3 define two of them: **GEOMETRY**, whose edges are straight lines on a plane, and **GEOGRAPHY**, whose edges follow the curved surface of the Earth. Both store each value as Well-Known Binary (WKB), the encoding defined by the Open Geospatial Consortium (OGC) Simple Feature Access standard, together with a coordinate reference system (CRS) that says what the coordinates mean.<Ref name="pqlt" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/LogicalTypes.md#geometry" title="Parquet Logical Type Definitions: GEOMETRY and GEOGRAPHY (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="ice" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Before Parquet had these types, the GeoParquet specification described geometry columns, stored as ordinary binary, in the file's key-value metadata.<Ref name="geoparquet" url="https://github.com/opengeospatial/geoparquet/blob/v1.1.0/format-specs/geoparquet.md" title="GeoParquet specification v1.1.0" publisher="Open Geospatial Consortium" accessDate="2026-12-08" />
+
+## GEOMETRY and GEOGRAPHY
+
+The two types hold the same kinds of shapes and differ in how a line between two points is drawn:
+
+- **GEOMETRY** uses linear, planar edge interpolation. In Iceberg, the CRS does not affect calculations on a `geometry` value, which are always Cartesian.<Ref name="ice" />
+- **GEOGRAPHY** uses an explicit, non-planar edge interpolation algorithm, and its CRS must be geographic, with longitudes in [-180, 180] and latitudes in [-90, 90]. The algorithm is one of `spherical` (the default), `vincenty`, `thomas`, `andoyer` or `karney`.<Ref name="pqlt" /><Ref name="ice" />
+
+Both default to the CRS `OGC:CRS84`, which means longitude and latitude on the WGS84 datum.<Ref name="pqlt" /><Ref name="ice" /> The shapes are those of the OGC Simple Feature Access model, with X, Y and optional Z and M coordinates, where X is longitude or easting and Y is latitude or northing.<Ref name="ice" />
+
+## Comparison across formats and engines
+
+| System | Types | Encoding and CRS | Notes |
+|---|---|---|---|
+| Parquet | `GEOMETRY(crs)`, `GEOGRAPHY(crs, algorithm)` logical types on `BYTE_ARRAY`<Ref name="pqlt" /> | WKB; CRS defaults to `OGC:CRS84`<Ref name="pqlt" /> | First in the parquet-format 2.11.0 release (PARQUET-2471)<Ref name="pqgeo211" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.11.0/Geospatial.md" title="Geospatial Definitions (Geospatial.md, parquet-format 2.11.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="pqcommit" url="https://github.com/apache/parquet-format/commit/94b9d631aef332c78b8f1482fb032743a9c3c407" title="PARQUET-2471: Add GEOMETRY and GEOGRAPHY logical types (#240)" publisher="Apache Software Foundation" date="2025-02-10" accessDate="2026-12-08" /> |
+| GeoParquet 1.1.0 | Geometry columns described in a `geo` key in the Parquet file metadata<Ref name="geoparquet" /> | WKB in `BYTE_ARRAY`, or GeoArrow-based encodings<Ref name="geoparquet" /> | A metadata convention on top of ordinary binary columns, not a Parquet logical type |
+| Apache Iceberg | `geometry(C)`, `geography(C, A)`, format version 3 only<Ref name="ice" /> | WKB in Parquet, ORC and Avro; CRS as an identifier such as `EPSG:4326`, or `projjson:<property>` naming a table property<Ref name="ice" /> | Java library types added in Iceberg 1.9.0<Ref name="icerel" url="https://iceberg.apache.org/releases/" title="Apache Iceberg releases" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [Delta Lake](/wiki/Delta_Lake) | None in the protocol<Ref name="delta" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md, Delta Lake v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> | Not applicable | |
+| [Apache Spark](/wiki/Apache_Spark) | `GEOMETRY(srid)`, `GEOGRAPHY(srid)`, or `(ANY)` for mixed SRIDs<Ref name="sparkgeo" url="https://spark.apache.org/docs/4.3.0/sql-ref-geospatial-types.html" title="Geospatial (Geometry/Geography) Types (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | WKB at runtime with a spatial reference identifier (SRID); `GEOGRAPHY` edges are always spherical<Ref name="sparkgeo" /> | `GeometryType` is in the source from tag v4.1.0<Ref name="sparksrc" url="https://github.com/apache/spark/blob/v4.1.0/sql/api/src/main/scala/org/apache/spark/sql/types/GeometryType.scala" title="GeometryType.scala (Apache Spark v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [Trino](/wiki/Trino) 484 | `Geometry`, `SphericalGeography`<Ref name="trinogeo" url="https://trino.io/docs/484/functions/geospatial.html" title="Geospatial functions (Trino 484 documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> | Reads and writes WKT, EWKT, WKB and EWKB<Ref name="trinogeo" /> | The Iceberg connector maps no geospatial types<Ref name="trinoice" url="https://trino.io/docs/484/connector/iceberg.html" title="Iceberg connector (Trino 484 documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> |
+| [DuckDB](/wiki/DuckDB) | `GEOMETRY`, optionally `GEOMETRY('<crs>')`<Ref name="duck" url="https://duckdb.org/docs/2.0/sql/data_types/geometry.html" title="GEOMETRY Type (DuckDB 2.0 documentation)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> | CRS identifiers must be registered in the catalog<Ref name="duck" /> | Built in since DuckDB 1.5; most functions are still in the `spatial` extension<Ref name="duck" /> |
+
+## Statistics and data skipping
+
+The minimum and maximum of WKB byte strings say nothing about where shapes lie. Parquet defines the sort order of `GEOMETRY` and `GEOGRAPHY` as undefined, tells writers not to save min/max statistics for them, and tells readers to ignore such statistics if present.<Ref name="pqlt" />
+
+Instead, Parquet has `GeospatialStatistics` per column chunk: a **bounding box** (minimum and maximum X and Y, and optionally Z and M) and the list of shape types present, as WKB integer codes.<Ref name="pqgeo" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/Geospatial.md" title="Geospatial Definitions (Geospatial.md, parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Iceberg stores the same kind of bounding box as the lower and upper bounds of a `geometry` or `geography` column in its manifests.<Ref name="ice" /> A query engine can skip a file or row group whose box does not intersect the query's area; see [Data skipping](/wiki/Data_skipping).
+
+A box that crosses the antimeridian (longitude 180) would otherwise span almost the whole globe. Both specifications therefore allow `xmin` to be greater than `xmax`, meaning the box wraps around: a value may match if its X is at least `xmin` or at most `xmax`.<Ref name="pqgeo" /><Ref name="ice" />
+
+## Limits in table formats
+
+Iceberg places several restrictions on geospatial columns:<Ref name="ice" />
+
+- They must default to null; a non-null `initial-default` or `write-default` is invalid. See [Default column values](/wiki/Default_column_values).
+- The `identity` partition transform does not accept them.
+- A CRS must not be written inline as PROJJSON; a full definition goes in a table property referenced as `projjson:<property-name>`.
+
+Spark's documentation notes that Parquet, Delta and Iceberg store geospatial columns with one SRID per column, so the mixed-SRID types `GEOMETRY(ANY)` and `GEOGRAPHY(ANY)` exist only for queries and cannot be persisted.<Ref name="sparkgeo" />
+
+Engine support for Iceberg's types is recent. Iceberg 1.12.0, released on 2026-09-29, added reading and writing of geometry and geography values in Parquet for Spark 4.1.<Ref name="icerel" /> The Trino 484 Iceberg connector does not list them among its supported types.<Ref name="trinoice" />
+
+### Example
+
+In Spark SQL, a column is declared with an SRID, and values are built from WKB:<Ref name="sparkgeo" />
+
+```sql
+CREATE TABLE locations (
+    id  BIGINT,
+    loc GEOGRAPHY(4326)
+);
+
+-- POINT (1 2) in little-endian WKB
+SELECT ST_Srid(ST_GeogFromWKB(X'0101000000000000000000F03F0000000000000040'));
+-- 4326
+```
+
+## See also
+
+- [Logical type](/wiki/Logical_type)
+- [Data skipping](/wiki/Data_skipping)
+- [Default column values](/wiki/Default_column_values)
+- [Variant type](/wiki/Variant_type)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Parquet](/wiki/Apache_Parquet)
+
+## References
+
+<References />

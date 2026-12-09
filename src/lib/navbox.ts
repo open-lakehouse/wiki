@@ -128,10 +128,35 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "Schemas and types",
+    links: [
+      "Schema evolution",
+      "Schema enforcement",
+      "Type promotion",
+      "Default column values",
+      "Decimal type",
+      "Nanosecond timestamps",
+      "Geospatial types",
+    ],
+  },
+  {
+    group: "Transactions and commits",
+    links: [
+      "Optimistic concurrency control",
+      "Commit conflict",
+      "Atomic rename and object storage",
+      "S3 conditional writes",
+    ],
+  },
+  {
     group: "Table maintenance",
     links: [
+      "Table maintenance",
+      "Compaction",
       "Snapshot expiration",
       "Orphan files",
+      "Data skipping",
+      "Zone map",
     ],
   },
   {

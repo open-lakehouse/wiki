@@ -1,0 +1,82 @@
+---
+title: Type promotion
+description: "Type promotion, or type widening, is a schema change that replaces a column's type with a wider type, such as int to long, so that every existing value is still representable. Table formats each define which promotions are allowed without rewriting data files."
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Iceberg table spec (schema evolution, type promotion, partition and bounds rules) and Spark DDL docs at tag apache-iceberg-1.12.0, Delta Lake PROTOCOL.md at tag v4.4.1 (Type Widening) and the Delta type widening docs, the Apache Hudi 1.2.1 schema evolution docs, and the Apache Avro 1.12.0 specification (schema resolution)
+infobox:
+  type: concept
+  also_known_as: Type widening, column type change
+  field: "[Schema evolution](/wiki/Schema_evolution)"
+  key_parts: Source type, wider target type, reader-side conversion of old files
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) (`typeWidening` table feature), [Apache Hudi](/wiki/Apache_Hudi), Apache Avro"
+  related: "[Schema evolution](/wiki/Schema_evolution), [Schema enforcement](/wiki/Schema_enforcement), [Decimal type](/wiki/Decimal_type), [Logical type](/wiki/Logical_type)"
+navbox: true
+---
+
+**Type promotion**, also called **type widening**, is a [schema evolution](/wiki/Schema_evolution) change that replaces a column's type with a wider type, such as `int` to `long`, so that every existing value is still representable. In an [open table format](/wiki/Open_table_format), old data files keep the type they were written with; readers convert their values to the new type at read time. Each format lists the promotions it allows, and the lists differ, which matters when a table is shared between formats or engines.
+
+## Why the list of promotions is short
+
+A promotion is allowed only if every value of the old type converts to the new type without loss and without rewriting files. Narrowing changes, such as `long` to `int` or `double` to `float`, can lose values and are not promotions. Some widenings that look safe also have side effects in table metadata:
+
+- **Partition values.** In [Apache Iceberg](/wiki/Apache_Iceberg), a promotion is not allowed on a column that is the source of a partition field if the partition transform would give a different result after the change. `bucket[N]` gives the same hash for `34` and `34L`, so an `int` bucket source can become `long`, but not `string`.<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **File statistics.** Iceberg's manifests store column lower and upper bounds without their type, and promotion does not rewrite them. Readers infer the original type from the length of the stored bound, for example 4 bytes for a `float` bound in a column that is now `double`.<Ref name="ice-spec" />
+- **Integers to decimals.** Delta Lake will not apply `byte`, `short`, `int` or `long` to `decimal` or `double` automatically during a write, only through `ALTER TABLE`, to avoid accidental promotion; the docs warn that a downstream job writing such values back to an integer column would truncate the fractional part.<Ref name="delta-tw" url="https://docs.delta.io/delta-type-widening/" title="Delta type widening (Delta Lake docs)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## Allowed promotions by format
+
+| From | Iceberg v1, v2 | Iceberg v3 | Delta Lake (type widening) | Hudi (schema on write) | Avro (reader vs writer) |
+|---|---|---|---|---|---|
+| `byte`, `short` | n/a (no such Iceberg types) | n/a | wider integers, `double`, `decimal(10 + k1, k2)`<Ref name="delta-proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md, v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> | n/a | n/a |
+| `int` | `long`<Ref name="ice-spec" /> | `long`<Ref name="ice-spec" /> | `long`, `double`, `decimal(10 + k1, k2)`<Ref name="delta-proto" /> | `long`, `float`, `double`, `string`<Ref name="hudi" url="https://hudi.apache.org/docs/schema_evolution/" title="Schema Evolution (Apache Hudi 1.2.1 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `long`, `float`, `double`<Ref name="avro" url="https://avro.apache.org/docs/1.12.0/specification/" title="Apache Avro Specification 1.12.0: Schema Resolution" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| `long` | none | none | `decimal(20 + k1, k2)`<Ref name="delta-proto" /> | `float`, `double`, `string`<Ref name="hudi" /> | `float`, `double`<Ref name="avro" /> |
+| `float` | `double`<Ref name="ice-spec" /> | `double`<Ref name="ice-spec" /> | `double`<Ref name="delta-proto" /> | `double`, `string`<Ref name="hudi" /> | `double`<Ref name="avro" /> |
+| `double` | none | none | none | `string`<Ref name="hudi" /> | none |
+| `decimal(P, S)` | `decimal(P', S)`, `P' > P`<Ref name="ice-spec" /> | `decimal(P', S)`, `P' > P`<Ref name="ice-spec" /> | `decimal(P + k1, S + k2)`, `k1 >= k2 >= 0`<Ref name="delta-proto" /> | not listed on write | n/a |
+| `date` | none | `timestamp`, `timestamp_ns`<Ref name="ice-spec" /> | `timestamp_ntz`<Ref name="delta-proto" /> | not listed on write | n/a |
+| `string` | none | none | none | `bytes`<Ref name="hudi" /> | `bytes`<Ref name="avro" /> |
+| `unknown` | n/a | any type<Ref name="ice-spec" /> | n/a | n/a | n/a |
+
+`k1` and `k2` are any whole numbers with `k1 >= k2 >= 0`. Iceberg's `date` promotion is only to the timestamp types without time zone; promotion to `timestamptz` or `timestamptz_ns` is not allowed, and values out of the new type's range must fail at run time.<Ref name="ice-spec" /> Hudi and Avro also allow `bytes` to `string`.<Ref name="hudi" /><Ref name="avro" />
+
+## Apache Iceberg
+
+The Iceberg spec allows the same three promotions in format versions 1 and 2: `int` to `long`, `float` to `double`, and widening a decimal's precision while its scale stays fixed. Format version 3 adds `date` to `timestamp` or `timestamp_ns`, and promotion of the v3 `unknown` type to any type.<Ref name="ice-spec" /> In Spark, Iceberg runs promotions as `ALTER TABLE ... ALTER COLUMN ... TYPE`; the Iceberg 1.12.0 Spark DDL docs list `int` to `bigint`, `float` to `double`, and decimal precision increases as the safe updates.<Ref name="ice-ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```sql
+ALTER TABLE prod.db.sample ALTER COLUMN measurement TYPE double;
+```
+
+## Delta Lake
+
+Delta Lake supports type changes through the `typeWidening` table feature, a reader and writer feature that needs reader version 3 and writer version 7. Writers must reject widening changes unless the table property `delta.enableTypeWidening` is `true`, and record each change in the column's `delta.typeChanges` metadata. Readers convert values in older files to the current, wider type.<Ref name="delta-proto" /> Supported changes apply to top-level columns and to fields nested in structs, maps and arrays, and the table schema is updated without rewriting Parquet files.<Ref name="delta-tw" />
+
+The set of type changes grew between releases: Delta Lake 3.2 introduced a limited set, and 4.0 expanded it. Tables that enabled the feature with Delta Lake 3.2 carry the `typeWidening-preview` feature instead; from 3.3 the feature is `typeWidening`.<Ref name="delta-tw" /> Dropping the feature with `ALTER TABLE ... DROP FEATURE 'typeWidening'` rewrites files where needed so that their types match the table schema.<Ref name="delta-tw" />
+
+When the table also has Iceberg compatibility enabled ([Delta UniForm](/wiki/Delta_UniForm)), writers must reject the changes that Iceberg v2 does not allow: integers to `double`, integers to `decimal`, `date` to `timestamp_ntz`, and decimal scale increases.<Ref name="delta-proto" />
+
+## Apache Hudi
+
+Hudi's default schema evolution on write accepts promotions for top-level fields, nested fields and the values of maps and arrays, and rejects demotions.<Ref name="hudi" /> The table above shows Hudi's on-write promotion chart. With the experimental schema on read enabled, `ALTER TABLE ... ALTER COLUMN ... TYPE` allows a different set of changes, including `int`, `long`, `float` and `double` to `decimal`, `decimal` and `date` to `string`, and `string` to `decimal` or `date`.<Ref name="hudi" />
+
+## Promotion across engines and formats
+
+A promotion is safe only if every engine that reads the table supports it. Two examples from the sources above:
+
+- An Iceberg v2 table cannot record `date` to `timestamp`, so a Delta table that used that change cannot also produce Iceberg metadata through UniForm.<Ref name="delta-tw" />
+- Delta readers must fail when the table schema lists a type change they do not support.<Ref name="delta-proto" />
+
+## See also
+
+- [Schema evolution](/wiki/Schema_evolution)
+- [Schema enforcement](/wiki/Schema_enforcement)
+- [Decimal type](/wiki/Decimal_type)
+- [Nanosecond timestamps](/wiki/Nanosecond_timestamps)
+- [Logical type](/wiki/Logical_type)
+- [Delta UniForm](/wiki/Delta_UniForm)
+
+## References
+
+<References />

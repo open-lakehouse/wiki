@@ -1,0 +1,88 @@
+---
+title: Compaction
+description: In open table formats, compaction is a maintenance operation that rewrites a table's data files into fewer, larger and often better-ordered files, without changing the rows the table returns.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the maintenance and Spark procedures pages of the Apache Iceberg docs at tag apache-iceberg-1.12.0, the Delta Lake optimizations and deletion vectors docs, and the Apache Hudi 1.2.1 compaction, clustering and configuration docs
+infobox:
+  type: concept
+  also_known_as: File compaction, bin-packing, OPTIMIZE (Delta Lake), clustering (Hudi)
+  field: "[Table maintenance](/wiki/Table_maintenance)"
+  key_parts: Target file size, file selection thresholds, rewrite strategy (bin-pack, sort, z-order, Hilbert), commit of the replaced files
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) `rewrite_data_files`, [Delta Lake](/wiki/Delta_Lake) `OPTIMIZE`, [Apache Hudi](/wiki/Apache_Hudi) clustering and compaction services"
+  related: "[Small files problem](/wiki/Small_files_problem), [Z-ordering](/wiki/Z-ordering), [Data skipping](/wiki/Data_skipping), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)"
+navbox: true
+---
+
+In [open table formats](/wiki/Open_table_format), **compaction** is a maintenance operation that rewrites a table's data files into fewer, larger and often better-ordered files, without changing the rows the table returns. It is the main remedy for the [small files problem](/wiki/Small_files_problem) and, when the rewrite also sorts the data, a way to make [data skipping](/wiki/Data_skipping) more effective. The rewrite is committed as a new table version that replaces the old files with the new ones, so readers of earlier versions are not affected: [Delta Lake](/wiki/Delta_Lake)'s documentation states that `OPTIMIZE` makes no data-related changes, and that a read before and after it has the same results.<Ref name="delta-opt" url="https://docs.delta.io/optimizations-oss/" title="Optimizations" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## Which compaction is meant?
+
+The word means different things in different projects.
+
+- In [Apache Iceberg](/wiki/Apache_Iceberg) and Delta Lake, compaction is a rewrite of data files to fix their size, and optionally their order.<Ref name="ice-proc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (Apache Iceberg 1.12.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="delta-opt" />
+- In [Apache Hudi](/wiki/Apache_Hudi), compaction is the table service that merges the row-based log files of a merge-on-read table into a new columnar base file. It does not apply to copy-on-write tables. The operation that combines small files and sorts data is called **clustering**.<Ref name="hudi-compact" url="https://hudi.apache.org/docs/compaction" title="Compaction (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-08" /><Ref name="hudi-cluster" url="https://hudi.apache.org/docs/clustering" title="Clustering (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-08" /> See [Hudi clustering and compaction](/wiki/Hudi_clustering_and_compaction).
+
+## Strategies compared
+
+|  | Bin-packing | Sort | Z-order and Hilbert |
+|---|---|---|---|
+| **What it does** | Combines files to reach a target size, keeping rows in their existing order | Rewrites rows in a linear sort order on one or more columns | Rewrites rows along a space-filling curve over several columns, so rows close in all of them are stored together |
+| **Cost** | Lowest: no global sort | A sort of the data being rewritten | A sort on a computed curve value |
+| **Helps** | Planning and file-open cost | Range and equality filters on the leading sort column | Filters on any of the chosen columns, with diminishing returns per added column<Ref name="delta-opt" /> |
+| **Iceberg** | `strategy => 'binpack'` (the default)<Ref name="ice-proc" /> | `strategy => 'sort'`, using the table's sort order unless `sort_order` is given<Ref name="ice-proc" /> | `strategy => 'sort'` with `sort_order => 'zorder(c1,c2)'` or `'hilbert(c1,c2)'`<Ref name="ice-proc" /> |
+| **Delta Lake** | `OPTIMIZE` (from 1.2.0)<Ref name="delta-opt" /> | No sort-only mode in the `OPTIMIZE` docs; see [Liquid clustering](/wiki/Liquid_clustering) | `OPTIMIZE ... ZORDER BY` (from 2.0.0)<Ref name="delta-opt" /> |
+| **Hudi** | Clustering, which stitches small files into larger ones<Ref name="hudi-cluster" /> | Clustering with `hoodie.clustering.plan.strategy.sort.columns`, default layout strategy `linear`<Ref name="hudi-cluster" /><Ref name="hudi-conf" url="https://hudi.apache.org/docs/configurations" title="All Configurations (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-08" /> | `hoodie.layout.optimize.strategy` set to `z-order` or `hilbert`<Ref name="hudi-conf" /> |
+| **Idempotent** | Yes in Delta: a second run has no effect<Ref name="delta-opt" /> | n/a | No in Delta: each run reclusters all files in the partition<Ref name="delta-opt" /> |
+
+## Bin-packing
+
+Bin-packing groups small files and writes them out as files close to a target size. Iceberg's `rewrite_data_files` uses it by default and also splits files that are too large. It selects files below `min-file-size-bytes` (75% of the target) or above `max-file-size-bytes` (180% of the target), and rewrites any group of at least `min-input-files` (5) files; the target defaults to the table's `write.target-file-size-bytes`, 512 MB.<Ref name="ice-proc" /> Delta Lake's bin-packing aims for files that are balanced by size on disk, not by number of rows.<Ref name="delta-opt" />
+
+## Sort, z-order and Hilbert compaction
+
+A sorted rewrite clusters similar values in the same files, which narrows each file's minimum and maximum statistics and lets readers skip more files. A linear sort helps mostly the first sort column. [Z-ordering](/wiki/Z-ordering) and Hilbert curves interleave several columns so that each of them gets some locality.
+
+The implementations limit how much of a value takes part in the curve. Iceberg's z-order considers 8 bytes of a string or binary column by default (`var-length-contribution`), while its Hilbert order gives every column its full 8-byte primitive width; the two cannot be combined with each other or with plain sort columns in one rewrite.<Ref name="ice-proc" /> Hudi's documentation states that it truncates strings to 8 bytes for ordering, which loses precision for strings that differ only after that point.<Ref name="hudi-conf" /> Delta Lake's documentation warns that z-ordering on columns without collected statistics is ineffective, because data skipping depends on those statistics.<Ref name="delta-opt" />
+
+## Compacting row-level changes
+
+Under merge-on-read, updates and deletes are written as separate files that readers must merge (see [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)). Compaction applies them and writes clean data files.
+
+- **Iceberg** selects a data file for rewriting when the deletes applied to it reach `delete-file-threshold` or a deleted ratio of `delete-ratio-threshold` (default 0.3). The separate `rewrite_position_delete_files` procedure compacts the delete files themselves.<Ref name="ice-proc" />
+- **Delta Lake** applies changes recorded in [deletion vectors](/wiki/Deletion_vector) when files are rewritten, but `OPTIMIZE` gives no guarantee to apply all of them; `REORG TABLE ... APPLY (PURGE)` rewrites every file that has one.<Ref name="delta-dv" url="https://docs.delta.io/delta-deletion-vectors/" title="What are deletion vectors?" publisher="Delta Lake" accessDate="2026-12-08" />
+- **Hudi** schedules compaction of a merge-on-read table with a trigger strategy, by default `NUM_COMMITS` with 5 delta commits since the last compaction, and runs it asynchronously by default.<Ref name="hudi-compact" /><Ref name="hudi-conf" />
+
+## Example
+
+```sql
+-- Apache Iceberg (Spark SQL): z-order one month of data on two columns
+CALL catalog.system.rewrite_data_files(
+  table      => 'db.events',
+  strategy   => 'sort',
+  sort_order => 'zorder(user_id, event_type)',
+  where      => 'event_date >= "2026-11-01"'
+);
+
+-- Delta Lake: the same idea
+OPTIMIZE events WHERE event_date >= '2026-11-01' ZORDER BY (user_id, event_type);
+```
+
+## Compaction and concurrent writes
+
+Compaction is a commit that removes files, so it can collide with concurrent writes; see [Commit conflict](/wiki/Commit_conflict). Delta Lake's concurrency documentation states that compaction cannot conflict with a concurrent `INSERT`, but can conflict with `UPDATE`, `DELETE`, `MERGE INTO` and another compaction, for example when two compactions rewrite the same files.<Ref name="delta-cc" url="https://docs.delta.io/concurrency-control/" title="Concurrency control" publisher="Delta Lake" accessDate="2026-12-08" /> Iceberg's `partial-progress.enabled` option (default false) commits groups of rewritten files before the whole job ends, so that a long rewrite does not lose all of its work to one failed commit.<Ref name="ice-proc" /> Readers are not interrupted in Delta Lake, because they use snapshot isolation.<Ref name="delta-opt" />
+
+## See also
+
+- [Table maintenance](/wiki/Table_maintenance)
+- [Small files problem](/wiki/Small_files_problem)
+- [Z-ordering](/wiki/Z-ordering)
+- [Iceberg sort order](/wiki/Iceberg_sort_order)
+- [Liquid clustering](/wiki/Liquid_clustering)
+- [Hudi clustering and compaction](/wiki/Hudi_clustering_and_compaction)
+- [Data skipping](/wiki/Data_skipping)
+
+## References
+
+<References />

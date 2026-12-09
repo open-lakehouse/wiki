@@ -1,0 +1,82 @@
+---
+title: Schema evolution
+description: "Schema evolution is changing the schema of an existing table, such as adding, dropping, renaming, reordering or widening columns, so that data written under the old schema stays readable under the new one, usually without rewriting data files."
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Iceberg table spec and the evolution, Spark DDL and Spark writes docs at tag apache-iceberg-1.12.0, Delta Lake PROTOCOL.md at tag v4.4.1 (column mapping, type widening), the Delta Lake docs (table batch reads and writes, column mapping, type widening), the Apache Hudi 1.2.1 schema evolution docs, the Apache Avro 1.12.0 specification (schema resolution), and the Spark 4.3.0 Parquet data source guide
+infobox:
+  type: concept
+  also_known_as: Schema change, table evolution
+  field: "[Open table formats](/wiki/Open_table_format), file formats"
+  key_parts: Add, drop, rename, reorder, [type promotion](/wiki/Type_promotion); column identity by ID, name or position
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Hudi](/wiki/Apache_Hudi), Apache Avro, [Apache Parquet](/wiki/Apache_Parquet)"
+  related: "[Schema enforcement](/wiki/Schema_enforcement), [Type promotion](/wiki/Type_promotion), [Field ID](/wiki/Field_ID), [Delta column mapping](/wiki/Delta_column_mapping), [Default column values](/wiki/Default_column_values)"
+navbox: true
+---
+
+**Schema evolution** is changing the schema of an existing table, such as adding, dropping, renaming, reordering or widening columns, so that data written under the old schema stays readable under the new one, usually without rewriting data files. In an [open lakehouse](/wiki/Open_lakehouse) the table's schema lives in the metadata of an [open table format](/wiki/Open_table_format) while the data sits in immutable files, so each format has to define how a reader maps an old file's columns onto the current schema. The answer to that question, by field ID, by name or by position, decides which changes are safe.
+
+## How do formats match old files to a new schema?
+
+A data file records the columns it was written with. After a schema change, a reader has to decide which file column feeds which table column. There are three approaches:
+
+- **By ID.** Every column gets a permanent numeric ID, and files store that ID. [Apache Iceberg](/wiki/Apache_Iceberg) selects columns in data files by field ID, so table column names and order may change after a file is written.<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See [Field ID](/wiki/Field_ID).
+- **By name.** The file column with the same name is used. Apache Avro's schema resolution matches record fields by name, so field order may differ between writer and reader.<Ref name="avro" url="https://avro.apache.org/docs/1.12.0/specification/" title="Apache Avro Specification 1.12.0: Schema Resolution" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A [Delta Lake](/wiki/Delta_Lake) table without column mapping is read by display names.<Ref name="delta-proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md, v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+- **By position.** The nth file column feeds the nth table column. The Hive Metastore compares column types position by position when a table is altered, which is why both the Iceberg and Hudi docs warn that reordering or inserting columns fails on a Hive catalog unless `hive.metastore.disallow.incompatible.col.type.changes` is turned off.<Ref name="ice-ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="hudi" url="https://hudi.apache.org/docs/schema_evolution/" title="Schema Evolution (Apache Hudi 1.2.1 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The Iceberg docs state the trade-off: a format that tracks columns by name can bring a deleted column's old values back if the name is reused, and a format that tracks columns by position cannot delete a column without shifting the meaning of the ones after it.<Ref name="ice-evo" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/evolution.md" title="Evolution (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Comparison across formats
+
+| Change | Apache Iceberg | Delta Lake | Apache Hudi | Avro (reader vs writer schema) |
+|---|---|---|---|---|
+| **Column identity** | Field ID in every data file<Ref name="ice-spec" /> | Display name; physical name or ID with [column mapping](/wiki/Delta_column_mapping)<Ref name="delta-proto" /> | Avro-based schema; schema on read is opt-in<Ref name="hudi" /> | Field name<Ref name="avro" /> |
+| **Add column** | Yes, top level or nested; gets a new ID<Ref name="ice-spec" /> | Yes, by DDL or by automatic schema update on write<Ref name="delta-batch" url="https://docs.delta.io/delta-batch/" title="Table batch reads and writes (Delta Lake docs)" publisher="Delta Lake project" accessDate="2026-12-08" /> | Nullable column at the end, top level or in a struct<Ref name="hudi" /> | Yes, if the reader's field has a default<Ref name="avro" /> |
+| **Drop column** | Yes, metadata only<Ref name="ice-evo" /> | Metadata only with column mapping; otherwise rewrite with `overwriteSchema`<Ref name="delta-batch" /> | With schema on read (`hoodie.schema.on.read.enable`)<Ref name="hudi" /> | Writer fields absent from the reader are ignored<Ref name="avro" /> |
+| **Rename column** | Yes, the ID stays the same<Ref name="ice-spec" /> | With column mapping; otherwise rewrite<Ref name="delta-batch" /> | With schema on read<Ref name="hudi" /> | Through field aliases, which implementations may optionally support<Ref name="avro" /> |
+| **Reorder columns** | Yes<Ref name="ice-evo" /> | Yes<Ref name="delta-batch" /> | With schema on read; not on the default write path<Ref name="hudi" /> | Order is irrelevant<Ref name="avro" /> |
+| **Widen type** | `int` to `long`, `float` to `double`, decimal precision; more in v3<Ref name="ice-spec" /> | With the `typeWidening` table feature<Ref name="delta-proto" /> | Promotions on write, such as `int` to `long`<Ref name="hudi" /> | `int` to `long`, `float` or `double`, and others<Ref name="avro" /> |
+| **Data rewritten?** | No<Ref name="ice-evo" /> | No for adds, and for renames, drops and widenings with column mapping or type widening<Ref name="delta-cm" url="https://docs.delta.io/delta-column-mapping/" title="Delta column mapping (Delta Lake docs)" publisher="Delta Lake project" accessDate="2026-12-08" /><Ref name="delta-tw" url="https://docs.delta.io/delta-type-widening/" title="Delta type widening (Delta Lake docs)" publisher="Delta Lake project" accessDate="2026-12-08" /> | Schema on read resolves changes at read time<Ref name="hudi" /> | Not applicable |
+
+See [Type promotion](/wiki/Type_promotion) for the full list of widenings each format allows.
+
+## Apache Iceberg
+
+The Iceberg spec allows a schema to evolve by type promotion or by adding, deleting, renaming or reordering fields, in the top-level struct and in nested structs. Each change produces a new schema with a new schema ID, which is added to the table's list of schemas and becomes current. Adding a field assigns new IDs; renaming changes the name but never the ID.<Ref name="ice-spec" /> The spec forbids some structural changes: grouping fields into a new nested struct, moving fields out of a nested struct, and turning a primitive into a struct or back.<Ref name="ice-spec" />
+
+When a reader projects a field ID that a data file does not contain, the spec resolves it in order: an identity partition value from the manifest, a column found through the `schema.name-mapping.default` name mapping, the field's `initial-default`, and otherwise null.<Ref name="ice-spec" /> The `initial-default` lets a new column have a non-null value for old rows without a rewrite; see [Default column values](/wiki/Default_column_values).
+
+In Spark, Iceberg supports these changes as `ALTER TABLE` DDL. It also merges schemas on write when the table property `write.spark.accept-any-schema` is `true` and the writer sets the `mergeSchema` option: new source columns are added to the table, and target columns missing from the source are set to null on insert.<Ref name="ice-ddl" /><Ref name="ice-writes" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-writes.md" title="Spark Writes (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Delta Lake
+
+Delta Lake supports adding columns at any position and reordering columns, either with DDL or as part of a write.<Ref name="delta-batch" /> Automatic schema update on write is turned on per operation with the `mergeSchema` option, or, from Delta Lake 4.3, with `WITH SCHEMA EVOLUTION` in SQL or `.withSchemaEvolution()` in the DataFrame API; the session setting `spark.databricks.delta.schema.autoMerge.enabled` turns it on for every write, which the docs advise against.<Ref name="delta-batch" />
+
+Renaming and dropping columns without rewriting data needs column mapping (`delta.columnMapping.mode` set to `name` or `id`). Column mapping gives each column a physical name and an ID that differ from its display name, so data files keep their physical column names after a rename.<Ref name="delta-proto" /><Ref name="delta-cm" /> The docs note that column mapping cannot be turned off once enabled, and that dropping a column from metadata does not delete its data from files.<Ref name="delta-cm" /><Ref name="delta-batch" /> Without column mapping, changing a column's type or name means rewriting the table with the `overwriteSchema` option.<Ref name="delta-batch" />
+
+## Apache Hudi
+
+Hudi's default path is schema evolution on write: backward-compatible changes such as adding a nullable column at the end, or promoting a type, are accepted on both copy-on-write and merge-on-read tables. Adding a non-nullable column, demoting a type, or adding a column and reordering fields are listed as unsupported on this path.<Ref name="hudi" /> For other changes Hudi has experimental schema on read, enabled with `hoodie.schema.on.read.enable=true`, which adds `ALTER TABLE` support for dropping, renaming, moving and changing columns; once enabled it cannot be disabled.<Ref name="hudi" />
+
+## Plain file formats
+
+A directory of [Apache Parquet](/wiki/Apache_Parquet) files has no table-level schema; each file carries its own. Spark can merge compatible Parquet file schemas when reading, but this is off by default since Spark 1.5.0 and is enabled with the `mergeSchema` read option or `spark.sql.parquet.mergeSchema`.<Ref name="spark-pq" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-parquet.html" title="Parquet Files (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Avro resolves a writer's schema against a reader's schema field by field: extra writer fields are ignored, and a reader field missing from the writer takes the reader's default, or the read fails if there is none.<Ref name="avro" />
+
+## Schema evolution and schema enforcement
+
+Schema evolution is the opposite switch to [schema enforcement](/wiki/Schema_enforcement). By default, table formats reject a write whose schema does not match the table; schema evolution options tell the writer to change the table schema instead. Readers of a table, including streaming readers, may also need to handle the change: the Delta docs note that streams reading a Delta table terminate when its schema is updated and must be restarted.<Ref name="delta-batch" />
+
+## See also
+
+- [Schema enforcement](/wiki/Schema_enforcement)
+- [Type promotion](/wiki/Type_promotion)
+- [Field ID](/wiki/Field_ID)
+- [Iceberg schema evolution](/wiki/Iceberg_schema_evolution)
+- [Delta column mapping](/wiki/Delta_column_mapping)
+- [Default column values](/wiki/Default_column_values)
+- [Open table format](/wiki/Open_table_format)
+
+## References
+
+<References />

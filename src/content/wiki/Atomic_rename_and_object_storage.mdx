@@ -1,0 +1,71 @@
+---
+title: Atomic rename and object storage
+description: "Many file system commit protocols make output visible by renaming it, which is atomic on HDFS but not on object stores such as Amazon S3. Open table formats therefore commit through a catalog's atomic swap, a put-if-absent write or a lock instead of relying on rename."
+categories: [Concepts, Glossary terms, Table formats, Object storage]
+verified:
+  date: "2026-12-08"
+  against: "the Hadoop 3.5.0 S3A documentation (index and committers pages), the Apache Iceberg table spec at tag apache-iceberg-1.12.0 (Overview, File System Tables, Metastore Tables), the Delta Lake PROTOCOL.md at tag v4.4.1 and the Delta Lake storage configuration docs, the Apache Hudi 1.2.1 concurrency control docs, the AWS What's New posts of 2020-12-01, 2024-08-20 and 2024-11-25, and the Amazon S3 user guide page on conditional writes"
+infobox:
+  type: concept
+  also_known_as: Rename-based commit, the rename problem
+  field: "[Object storage](/wiki/Category:Object_storage), [open table formats](/wiki/Open_table_format)"
+  key_parts: Atomic visibility, mutual exclusion, consistent listing
+  implementations: "Hadoop `FileOutputCommitter` and S3A committers, Iceberg file system tables (deprecated), Delta Lake LogStore"
+  related: "[S3 conditional writes](/wiki/S3_conditional_writes), [Optimistic concurrency control](/wiki/Optimistic_concurrency_control), [Data catalog](/wiki/Data_catalog)"
+navbox: true
+---
+
+**Atomic rename** is the file system operation that moves a file or directory to a new name in one step, so that other processes see either the old state or the new one and no two processes can claim the same destination. Classic Hadoop and Spark commit protocols use it to publish output, and early table formats used it to publish a new table version. Object stores such as Amazon S3 have no rename at all, which is why [open table formats](/wiki/Open_table_format) commit through a catalog's atomic swap, a put-if-absent write or a lock instead.<Ref name="committers" url="https://hadoop.apache.org/docs/r3.5.0/hadoop-aws/tools/hadoop-aws/committers.html" title="Committing work to S3 with the S3A Committers (Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Why rename mattered
+
+Hadoop's standard output committers write each task's files to a temporary directory and rename them into the destination when the task and then the job commit. The Hadoop documentation lists what this needs from the file system: a directory listing shows exactly the files that exist, and renaming a directory is an O(1) atomic operation that no other process can perform to the same path at the same time; if the rename fails, the data is either at the source or at the destination.<Ref name="committers" />
+
+HDFS meets those requirements. The Iceberg spec cites HDFS as a file system where an atomic swap of table metadata can be implemented with atomic rename, and Delta Lake states that it supports concurrent writes from multiple clusters on HDFS with no extra configuration.<Ref name="ice-spec" /><Ref name="delta-storage" url="https://docs.delta.io/delta-storage/" title="Storage configuration" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## Why object storage breaks it
+
+An object store has keys, not directories, and no rename call. The Hadoop S3A connector emulates `rename()` by copying each object to its new key and then deleting the original. The Hadoop documentation draws the consequences: the time to rename a directory grows with the number and size of the files under it, a directory rename can fail partway through, and callers "cannot safely rely on atomic renames as part of a commit algorithm". Nothing stops another process from renaming to the same destination at the same time, so two jobs that commit at once can both leave output there.<Ref name="s3a" url="https://hadoop.apache.org/docs/r3.5.0/hadoop-aws/tools/hadoop-aws/index.html" title="Hadoop-AWS module: Integration with Amazon Web Services (Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="committers" />
+
+Consistency was a second problem until December 2020, when AWS announced that S3 delivers strong read-after-write consistency for all requests, including list operations, at no extra cost.<Ref name="s3-consistency" url="https://aws.amazon.com/about-aws/whats-new/2020/12/amazon-s3-now-delivers-strong-read-after-write-consistency-automatically-for-all-applications/" title="Amazon S3 now delivers strong read-after-write consistency automatically for all applications" publisher="Amazon Web Services" date="2020-12-01" accessDate="2026-12-08" /> Strong consistency fixed listings, but not rename: the Hadoop committer documentation notes that although S3 is now consistent, S3A still mimics rename by copy and delete.<Ref name="committers" /> The S3A committers (staging and magic) exist to commit job output to S3 without relying on rename.<Ref name="s3a" /><Ref name="committers" />
+
+## What a table commit needs
+
+The Delta Lake documentation names three guarantees a store must provide for transactional commits: **atomic visibility** (a file is visible in full or not at all), **mutual exclusion** (only one writer can create, or rename to, a given final path) and **consistent listing** (once written, a file appears in every later listing of its directory).<Ref name="delta-storage" /> Atomic rename without overwrite gives all three on a file system. On S3, mutual exclusion was the missing piece: until 2024 S3 had no way to make a `PUT` fail when the key already existed, so a second writer silently replaced the first writer's object.<Ref name="aws-cw" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html" title="How to prevent object overwrites with conditional writes" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+Table formats close the gap in three ways.
+
+### A catalog holds the pointer
+
+The Iceberg spec says tables do not require rename, except tables that use atomic rename for the commit itself, and that data and metadata files are immutable once written. The current version is a pointer to a metadata file, and committing means swapping that pointer from the base version to the new one. In a metastore or database, the swap is a check-and-put that succeeds only if the base version is still current.<Ref name="ice-spec" /> The [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) and other [data catalogs](/wiki/Data_catalog) play this role, so the object store only has to store immutable files.
+
+The spec's rename-based scheme, "file system tables", is marked deprecated, described as unsafe in object stores and local file systems, and scheduled for removal in version 4 of the spec.<Ref name="ice-spec" />
+
+### A put-if-absent write
+
+Delta Lake commits by creating the next numbered file in `_delta_log`, and writers must never overwrite an existing entry.<Ref name="delta-protocol" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md, Delta Lake 4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> Delta routes this through its LogStore API, which picks an implementation per storage scheme. Its storage documentation says that S3 does not provide mutual exclusion, so by default concurrent writes to one table on S3 must come from a single Spark driver, and writes from several drivers can lose data; an experimental multi-cluster LogStore uses DynamoDB to supply the mutual exclusion.<Ref name="delta-storage" /> Since AWS added [conditional writes](/wiki/S3_conditional_writes) to S3 in 2024, a writer can instead create a file with `If-None-Match: *`, which fails if the key already exists.<Ref name="aws-cw" /><Ref name="aws-aug" url="https://aws.amazon.com/about-aws/whats-new/2024/08/amazon-s3-conditional-writes/" title="Amazon S3 now supports conditional writes" publisher="Amazon Web Services" date="2024-08-20" accessDate="2026-12-08" />
+
+### A lock
+
+[Apache Hudi](/wiki/Apache_Hudi) coordinates multiple writers with a lock provider, held briefly at critical sections of the write. Its file-system lock provider relies on atomic create and delete and is documented as not supported on cloud storage such as S3 or GCS; for those, Hudi offers ZooKeeper, Hive Metastore and DynamoDB lock providers, and a storage-based provider that uses conditional writes on a single lock file in the table's `.hoodie/` directory.<Ref name="hudi-cc" url="https://hudi.apache.org/docs/concurrency_control" title="Concurrency Control (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Comparison by storage
+
+| Storage | Atomic rename | How Delta Lake commits<Ref name="delta-storage" /> | Iceberg commit<Ref name="ice-spec" /> |
+|---|---|---|---|
+| HDFS | Yes | Built in, multi-cluster | Catalog swap; rename-based file system tables also work (deprecated) |
+| Amazon S3 (via S3A) | No; copy then delete<Ref name="s3a" /> | Single driver by default; DynamoDB LogStore for multiple clusters | Catalog swap |
+| Azure storage | Yes, with newer Hadoop versions (HADOOP-15156, HADOOP-15086) | Built in, multi-cluster | Catalog swap |
+| Google Cloud Storage | Not stated in the Delta docs | Built in, multi-cluster | Catalog swap |
+
+## See also
+
+- [S3 conditional writes](/wiki/S3_conditional_writes)
+- [Optimistic concurrency control](/wiki/Optimistic_concurrency_control)
+- [Commit conflict](/wiki/Commit_conflict)
+- [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log)
+- [MinIO](/wiki/MinIO)
+
+## References
+
+<References />

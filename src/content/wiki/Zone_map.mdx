@@ -1,0 +1,80 @@
+---
+title: Zone map
+description: A zone map is a lightweight index that stores, for each contiguous block of a table's storage, summary values of a column, usually its minimum and maximum, so that a scan can skip every block whose range cannot match the query's filter.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Oracle Database 23 Data Warehousing Guide chapter "Using Zone Maps", the PostgreSQL 18 BRIN index documentation, the DuckDB 2.0 indexes page and indexing guide, the ClickHouse data skipping indexes guide, parquet.thrift and PageIndex.md at tag apache-parquet-format-2.14.0, the Apache ORC v1 specification, and format/spec.md at tag apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: Min-max index, block range index (BRIN), minmax skipping index
+  field: Database storage; query optimization
+  key_parts: Zone (a contiguous range of rows or blocks), per-zone minimum and maximum, predicate check before the scan
+  implementations: "Oracle Database zone maps, PostgreSQL BRIN, [DuckDB](/wiki/DuckDB) zonemaps, ClickHouse `minmax` skip indexes; in files, [Apache Parquet](/wiki/Apache_Parquet) row-group statistics and page index, ORC row index"
+  related: "[Data skipping](/wiki/Data_skipping), [Predicate pushdown](/wiki/Predicate_pushdown), [Bloom filter (data files)](</wiki/Bloom_filter_(data_files)>), [Z-ordering](/wiki/Z-ordering)"
+navbox: true
+---
+
+A **zone map** is a lightweight index that stores, for each contiguous block of a table's storage, summary values of a column, usually its minimum and maximum, so that a scan can skip every block whose range cannot match the query's filter. A block, or zone, holds many rows, so a zone map has one entry per zone instead of one per row and is far smaller than a B-tree index. Database engines such as Oracle Database and [DuckDB](/wiki/DuckDB) use the term; the same idea appears in columnar file formats such as [Apache Parquet](/wiki/Apache_Parquet) and ORC as row-group and page statistics, and in [open table formats](/wiki/Open_table_format) as per-file statistics. Using zone maps or similar statistics to avoid reading data is called [data skipping](/wiki/Data_skipping).
+
+## How a zone map works
+
+The engine divides a table into zones in the order the rows are stored and records, for each zone and indexed column, the lowest and highest value. For a filter such as `WHERE order_date = DATE '2026-11-01'`, it compares the filter with each zone's range and reads only the zones whose range contains the value. The Oracle documentation describes this as pruning data blocks that cannot satisfy predicates on table columns, and notes that traditional zone maps store the minimum and maximum of a column per disk unit, set of blocks or extent.<Ref name="oracle" url="https://docs.oracle.com/en/database/oracle/oracle-database/23/dwhsg/using-zone-maps.html" title="Using Zone Maps (Oracle Database 23 Data Warehousing Guide)" publisher="Oracle" accessDate="2026-12-08" />
+
+A zone map is lossy. A match only means the zone *may* contain qualifying rows, so the engine still evaluates the filter on every row it reads. PostgreSQL's documentation says this directly of its block range indexes: they return all tuples in the matching ranges, and the executor rechecks them.<Ref name="pg" url="https://www.postgresql.org/docs/18/brin.html" title="BRIN Indexes (PostgreSQL 18 documentation)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" />
+
+## Why the physical order matters
+
+A zone map skips data only when each zone covers a narrow range of the column. That happens when the data is sorted or naturally clustered on the column, as with a load date in an append-only fact table. PostgreSQL describes BRIN as designed for very large tables whose columns correlate with their physical location.<Ref name="pg" /> Oracle notes that data warehouses are often reasonably clustered by time or region as a side effect of loading, and pairs zone maps with attribute clustering, although neither requires the other.<Ref name="oracle" /> DuckDB's guide gives the opposite case: with out-of-order values such as random UUIDs, it has to scan many row groups.<Ref name="duckdb-guide" url="https://duckdb.org/docs/2.0/guides/performance/indexing.html" title="Indexing (DuckDB 2.0 documentation)" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+
+## Zone maps compared with a B-tree index
+
+|  | Zone map | B-tree index |
+|---|---|---|
+| **Entry per** | Zone (many rows)<Ref name="oracle" /> | Row |
+| **Size** | Small | Grows with the number of rows |
+| **Answer** | Zones that may match; rows must be rechecked<Ref name="pg" /> | The exact matching rows |
+| **Best for** | Range and equality filters on clustered columns | Selective lookups, whatever the physical order |
+| **Kept up to date** | Often lazily; Oracle zone maps can be stale for some zones and are still used<Ref name="oracle" /> | Kept in sync with each change<Ref name="oracle" /> |
+
+## Implementations
+
+| System | Name | Zone | Created | Notes |
+|---|---|---|---|---|
+| Oracle Database | Zone map | A range of contiguous blocks | `CREATE MATERIALIZED ZONEMAP` | At most one zone map per table; basic and join zone maps; default refresh mode `REFRESH ON LOAD DATA MOVEMENT`<Ref name="oracle" /> |
+| PostgreSQL | BRIN (block range index) | `pages_per_range` heap pages | `CREATE INDEX ... USING brin` | Operator classes store min and max, a bounding box for geometric types, or a bloom filter; new ranges are summarized by vacuum, or by autovacuum if `autosummarize` is on (off by default)<Ref name="pg" /> |
+| [DuckDB](/wiki/DuckDB) | Min-max index (zonemap) | Row group | Automatically, for general-purpose data types | Used for predicate pushdown into scans and for aggregations; persisted on disk<Ref name="duckdb-idx" url="https://duckdb.org/docs/2.0/sql/indexes.html" title="Indexes (DuckDB 2.0 documentation)" publisher="DuckDB Foundation" accessDate="2026-12-08" /><Ref name="duckdb-guide" /> |
+| ClickHouse | `minmax` data skipping index | `GRANULARITY` granules of the primary index | `ALTER TABLE ... ADD INDEX ... TYPE minmax` | MergeTree tables only; other skip index types include `set` and bloom filters<Ref name="clickhouse" url="https://clickhouse.com/docs/optimize/skipping-indexes" title="Understanding ClickHouse data skipping indexes" publisher="ClickHouse" accessDate="2026-12-08" /> |
+
+## Zone maps in file and table formats
+
+Columnar formats store the same kind of summary inside each file, written once with the data.
+
+- **Parquet** keeps `min_value`, `max_value` and `null_count` statistics for each column chunk of a [row group](/wiki/Parquet_row_group) and, optionally, for each page.<Ref name="pq-thrift" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/src/main/thrift/parquet.thrift" title="parquet.thrift (apache-parquet-format-2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The optional page index (`ColumnIndex` and `OffsetIndex`) gathers the page statistics in one place, so a reader can skip pages without reading each page header first.<Ref name="pq-pageindex" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/PageIndex.md" title="Parquet Page Index (apache-parquet-format-2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See [Parquet page and page index](/wiki/Parquet_page_and_page_index).
+- **ORC** describes its indexes as lightweight indexes holding the minimum and maximum of each column for each set of 10,000 rows and for the whole file; the row group size is set by the writer and defaults to 10,000 rows.<Ref name="orc" url="https://orc.apache.org/specification/ORCv1/" title="ORC Specification v1" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Table formats** keep a zone map with one zone per data file. [Apache Iceberg](/wiki/Apache_Iceberg) manifests store each file's lower and upper bounds and null counts by field ID, and the spec uses them to filter data and delete files during scan planning.<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Delta Lake](/wiki/Delta_Lake) and [Apache Hudi](/wiki/Apache_Hudi) keep equivalent per-file statistics; see [Data skipping](/wiki/Data_skipping) for a comparison.
+
+In all of these, "zone map" is a description rather than the formats' own term: the Parquet, ORC and Iceberg specifications speak of statistics, indexes and bounds.
+
+## Example
+
+```sql
+-- Oracle Database: a zone map on two columns of a fact table
+CREATE MATERIALIZED ZONEMAP sales_zmap ON sales (cust_id, prod_id);
+
+-- PostgreSQL: a block range index on an append-ordered timestamp
+CREATE INDEX orders_ts_brin ON orders USING brin (created_at);
+```
+
+## See also
+
+- [Data skipping](/wiki/Data_skipping)
+- [Predicate pushdown](/wiki/Predicate_pushdown)
+- [Bloom filter (data files)](</wiki/Bloom_filter_(data_files)>)
+- [Parquet row group](/wiki/Parquet_row_group)
+- [Z-ordering](/wiki/Z-ordering)
+- [Compaction](/wiki/Compaction)
+
+## References
+
+<References />
