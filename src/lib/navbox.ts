@@ -431,6 +431,22 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     group: "Open source and licensing",
     links: [
       "Business Source License",
+      ["Project Management Committee", "PMC"],
+      "Committer",
+    ],
+  },
+  {
+    group: "Organizations",
+    links: [
+      "Apache Software Foundation",
+      "Apache Incubator",
+      "Linux Foundation",
+      "LF AI & Data Foundation",
+      "Agentic AI Foundation",
+      "Databricks",
+      "Snowflake",
+      "Netflix",
+      ["Category:Organizations", "All organizations"],
     ],
   },
   { group: "People", links: [["Category:People", "People"]] },
