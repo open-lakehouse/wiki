@@ -430,6 +430,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     group: "Spark SQL and PySpark features",
     links: [
       ["Python UDF profiling (Spark)", "Python UDF profiling"],
+      ["DataFrame plotting API (PySpark)", "DataFrame plotting"],
     ],
   },
   {

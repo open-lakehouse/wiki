@@ -1,0 +1,100 @@
+---
+title: DataFrame plotting API (PySpark)
+description: In PySpark, the DataFrame plotting API is the DataFrame.plot accessor, added in Apache Spark 4.0.0, that draws line, bar, scatter, area, pie, box, histogram and density charts from a Spark DataFrame with Plotly.
+categories: [Concepts, Glossary terms, Apache Spark, Experimental]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (python/pyspark/sql/plot/core.py, python/pyspark/sql/plot/plotly.py, python/pyspark/sql/dataframe.py, python/pyspark/sql/connect/dataframe.py, python/pyspark/sql/utils.py, python/pyspark/pandas/config.py, SQLConf.scala, python/docs/source/getting_started/install.rst), python/pyspark/sql/plot at the v4.0.0, v4.1.0 and v4.2.0 tags, python/pyspark/pandas/config.py at v3.2.0, the Spark 4.0.0 and 4.2.0 release notes, and SPARK-49530, SPARK-49531, SPARK-49626, SPARK-50054, SPARK-49185 and SPARK-50111 in the ASF JIRA
+infobox:
+  type: concept
+  also_known_as: "`DataFrame.plot`, PySpark plotting, `PySparkPlotAccessor`"
+  field: Data visualization, Python DataFrames
+  introduced: Apache Spark 4.0.0 (SPARK-49530)
+  key_parts: "`df.plot` accessor, Plotly backend, `spark.sql.pyspark.plotting.max_rows`, top-n, sampled and Spark-computed plots"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (PySpark, classic and [Spark Connect](/wiki/Spark_Connect))"
+  related: "[Pandas API on Spark](/wiki/Pandas_API_on_Spark), [DataFrame](/wiki/DataFrame)"
+navbox: true
+---
+
+<Status state="experimental" since="Apache Spark 4.0.0">The docstring of `DataFrame.plot` at the v4.0.0 and v4.3.0 tags says "This API is experimental."<Ref name="dfpy" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py" title="pyspark/sql/dataframe.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It is not deprecated in any release.</Status>
+
+In PySpark, the **DataFrame plotting API** is the `DataFrame.plot` accessor that draws charts directly from a Spark [DataFrame](/wiki/DataFrame), using Plotly as its backend. It was added in [Apache Spark](/wiki/Apache_Spark) 4.0.0 (SPARK-49530) and supports line, bar, horizontal bar, scatter, area, pie, box, histogram and kernel density charts.<Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="core" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/plot/core.py" title="pyspark/sql/plot/core.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Before 4.0, plotting was available only on [pandas API on Spark](/wiki/Pandas_API_on_Spark) DataFrames; SPARK-49530 gave the same ability to ordinary PySpark DataFrames.<Ref name="j49530" url="https://issues.apache.org/jira/browse/SPARK-49530" title="SPARK-49530: Introducing PySpark Plotting API" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## How it works
+
+A chart is drawn in the Python driver, but a DataFrame may hold billions of rows. The plotting API therefore never collects a whole DataFrame. Each chart kind uses one of three strategies to reduce the data first:<Ref name="core" /><Ref name="plotly" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/plot/plotly.py" title="pyspark/sql/plot/plotly.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Strategy | Chart kinds | What Spark sends to the driver |
+|---|---|---|
+| **Top n** | `bar`, `barh`, `pie` | The first `spark.sql.pyspark.plotting.max_rows` rows |
+| **Sampled** | `line`, `scatter`, `area` | A random sample of at most `max_rows` rows, kept in the original row order |
+| **Computed in Spark** | `box`, `hist`, `kde` (alias `density`) | Summary values computed by Spark SQL: approximate percentiles for box plots, bucket counts for histograms, density estimates for KDE |
+
+`spark.sql.pyspark.plotting.max_rows` is a SQL configuration, added in 4.0.0, with a default of 1000.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The top-n and sampled kinds convert the reduced rows to a pandas DataFrame and pass it to Plotly. Histogram and KDE plots were reimplemented on Spark SQL during the 4.0 development cycle (SPARK-49201, SPARK-49185), so their statistics are computed on the cluster.<Ref name="r400" /><Ref name="j49185" url="https://issues.apache.org/jira/browse/SPARK-49185" title="SPARK-49185: Reimplement kde plot with Spark SQL" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+Each call returns a `plotly.graph_objs.Figure`, which a notebook displays and code can change further.<Ref name="core" />
+
+## Backends
+
+Plotly is the only backend. `df.plot(..., backend=...)` defaults to `plotly`, and any other value raises `UNSUPPORTED_PLOT_BACKEND`.<Ref name="core" /> Plotly is not installed with PySpark; the installation guide lists it as an extra library for `DataFrame.plot`, and PySpark checks for Plotly 4.8 or later.<Ref name="install" url="https://spark.apache.org/docs/4.3.0/api/python/getting_started/install.html" title="Installation (PySpark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="utils" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/utils.py" title="pyspark/sql/utils.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The KDE plot also needs pandas.<Ref name="plotly" />
+
+## Chart kinds
+
+| Method | Signature (Spark 4.3) | Notes |
+|---|---|---|
+| `line` | `line(x, y)` | `y` may be a list of columns |
+| `bar`, `barh` | `bar(x, y)`, `barh(x, y)` | Vertical or horizontal bars |
+| `scatter` | `scatter(x, y)` | |
+| `area` | `area(x, y)` | `y` may be a list of columns |
+| `pie` | `pie(x, y)` | `y` may be omitted with `subplots=True`, which draws one pie per numeric column |
+| `box` | `box(column=None, precision=0.01)` | `precision` controls the approximate percentiles; whiskers reach 1.5 times the interquartile range |
+| `hist` | `hist(column=None, bins=10)` | |
+| `kde` | `kde(bw_method, column=None, ind=None)` | Gaussian kernels; 1000 evaluation points by default |
+
+The table follows the method definitions in `core.py` at v4.3.0, where `column=None` means all numeric columns.<Ref name="core" /> The same nine methods are present at the v4.0.0, v4.1.0 and v4.2.0 tags.<Ref name="core400" url="https://github.com/apache/spark/blob/v4.0.0/python/pyspark/sql/plot/core.py" title="pyspark/sql/plot/core.py (v4.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Both a method style, `df.plot.line(...)`, and a `kind` style, `df.plot(kind="line", ...)`, are accepted; `kind` defaults to `line`.<Ref name="dfpy" />
+
+## Example
+
+```python
+df = spark.createDataFrame(
+    [("A", 10, 1.5), ("B", 30, 2.5), ("C", 20, 3.5)],
+    ["category", "int_val", "float_val"],
+)
+
+fig = df.plot.line(x="category", y=["int_val", "float_val"])
+fig = df.plot(kind="bar", x="category", y="int_val")
+fig = df.plot.hist(column="int_val", bins=5)
+fig.show()
+```
+
+The first two calls follow the example in the `DataFrame.plot` docstring.<Ref name="dfpy" />
+
+## Spark Connect
+
+The Spark Connect DataFrame has the same `plot` property, returning the same `PySparkPlotAccessor`, so plots work from a [Spark Connect client](/wiki/Spark_Connect_client).<Ref name="connectdf" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/dataframe.py" title="pyspark/sql/connect/dataframe.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Because the accessor only uses DataFrame operations (limits, sampling, aggregation and `toPandas`), the reduction runs on the server and only the reduced rows reach the client.<Ref name="core" />
+
+## Compared with pandas API on Spark plotting
+
+|  | PySpark `DataFrame.plot` | pandas-on-Spark `DataFrame.plot` |
+|---|---|---|
+| **Since** | Spark 4.0.0<Ref name="r400" /> | Spark 3.2.0, when pandas API on Spark was added<Ref name="psconf320" url="https://github.com/apache/spark/blob/v3.2.0/python/pyspark/pandas/config.py" title="pyspark/pandas/config.py (v3.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| **Backends** | Plotly only<Ref name="core" /> | `plotting.backend`, default `plotly`; matplotlib is also a known option<Ref name="psconf" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pandas/config.py" title="pyspark/pandas/config.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| **Row limit** | SQL configuration `spark.sql.pyspark.plotting.max_rows` (1000)<Ref name="sqlconf" /> | pandas-on-Spark option `plotting.max_rows` (1000), plus `plotting.sample_ratio` for sampled plots<Ref name="psconf" /> |
+
+The two APIs share an approach (top-n and sampled plots, with a 1000-row default), but they are separate code paths with separate settings. Spark 4.2.0 added subplots and layout support for pie charts to the pandas-on-Spark Plotly backend (SPARK-50111).<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Limitations
+
+- Top-n plots show only the first `max_rows` rows, and sampled plots show a random subset, so a chart of a large DataFrame is not a chart of all its rows.<Ref name="sqlconf" /> Aggregating first (for example with `groupBy`) gives an exact chart of the aggregate.
+- The API is marked experimental, so its signatures may change between releases.<Ref name="dfpy" />
+
+## See also
+
+- [Pandas API on Spark](/wiki/Pandas_API_on_Spark)
+- [DataFrame](/wiki/DataFrame)
+- [Spark Connect](/wiki/Spark_Connect)
+- [Python UDF profiling (Spark)](</wiki/Python_UDF_profiling_(Spark)>)
+
+## References
+
+<References />
