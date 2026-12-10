@@ -1,0 +1,97 @@
+---
+title: Spark Connect error handling
+description: "Spark Connect error handling is how server-side errors in Apache Spark reach a Spark Connect client: a gRPC status with a google.rpc.ErrorInfo carrying the error class, SQLSTATE and an error ID, which the client turns into a native exception, with full details from FetchErrorDetails."
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (ErrorUtils.scala, SparkConnectFetchErrorDetailsHandler.scala, SessionHolder.scala, SparkConnectService.scala, config/Connect.scala, SQLConf.scala, base.proto, the Scala client GrpcExceptionConverter.scala and RetryPolicy.scala, python/pyspark/errors/exceptions/connect.py, python/pyspark/sql/connect/client/core.py and retries.py, error-conditions.json), base.proto at tags v3.5.0 and v4.0.0, SPARK-44622 and SPARK-45251
+infobox:
+  type: concept
+  also_known_as: Spark Connect errors, error enrichment
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 3.4.0 (ErrorInfo); FetchErrorDetails in 4.0.0
+  key_parts: "gRPC status `INTERNAL`, `google.rpc.ErrorInfo` metadata (`classes`, `errorClass`, `messageParameters`, `sqlState`, `errorId`, `stackTrace`), `FetchErrorDetails` RPC, client exception converters, retry policies"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Spark error classes](/wiki/Spark_error_classes), [Spark Connect protocol](/wiki/Spark_Connect_protocol), [Spark Connect server](/wiki/Spark_Connect_server), [Spark Connect client](/wiki/Spark_Connect_client)"
+navbox: true
+---
+
+**Spark Connect error handling** is how errors raised on a [Spark Connect server](/wiki/Spark_Connect_server) in [Apache Spark](/wiki/Apache_Spark) reach the client: the server returns a gRPC status with a `google.rpc.ErrorInfo` that carries the error class, SQLSTATE and an error ID, and the client turns it into a native Spark exception, fetching full details with the `FetchErrorDetails` RPC.<Ref name="errutils" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/utils/ErrorUtils.scala" title="ErrorUtils.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="base" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> In classic PySpark, a JVM exception crosses to Python through Py4J; a [Spark Connect client](/wiki/Spark_Connect_client) has no JVM to ask, so everything it knows about an error must travel over the network. The design keeps the structured parts of [Spark error classes](/wiki/Spark_error_classes) intact, so code that checks an error's condition or SQLSTATE works the same way with Spark Connect.
+
+## What does the server send?
+
+When a request fails, the server converts the exception into a `google.rpc.Status` and sends it as the gRPC error. For any Spark error or other non-fatal exception, the status code is `INTERNAL`, the status message is the exception message cut to 2,048 characters, and the status details hold one `ErrorInfo` message.<Ref name="errutils" /><Ref name="service" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectService.scala" title="SparkConnectService.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A fatal JVM error is instead sent as `UNKNOWN` with a shortened message and no `ErrorInfo`.<Ref name="errutils" />
+
+The `ErrorInfo` has the reason set to the exception's class name, the domain `org.apache.spark`, and these metadata entries:<Ref name="errutils" />
+
+| Key | Contents | Sent when |
+|---|---|---|
+| `classes` | JSON list of the exception class and its superclasses | Always |
+| `sqlState` | The SQLSTATE | The exception is a `SparkThrowable` with a SQLSTATE |
+| `errorClass` | The error condition, such as `UNRESOLVED_COLUMN.WITH_SUGGESTION` | A `SparkThrowable` whose parameters fit in the metadata limit |
+| `messageParameters` | JSON object of the message parameters | Same as `errorClass` |
+| `errorId` | A random UUID under which the server keeps the full exception | `spark.sql.connect.enrichError.enabled` is true |
+| `stackTrace` | The server-side stack trace, shortened | `spark.sql.pyspark.jvmStacktrace.enabled` is true |
+
+Each metadata value is limited by the static configuration `spark.connect.grpc.maxMetadataSize` (default 1024 bytes, since 4.0.0). The error class and parameters are left out if the parameters are larger than that, and the stack trace is cut to the smaller of this limit and `spark.connect.jvmStacktrace.maxSize` (default 1024, since 3.5.0).<Ref name="errutils" /><Ref name="connectconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The session setting `spark.sql.pyspark.jvmStacktrace.enabled` dates from Spark 3.0.0 and is off by default outside tests.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+Errors from Python user code get special treatment. When a `SparkException` wraps a `PythonException` from a Python worker, the server reports the `PythonException` itself, so the client sees the Python traceback rather than a generic Spark error.<Ref name="errutils" />
+
+## How does FetchErrorDetails work?
+
+Because gRPC metadata is small, the first error response is often truncated. The `FetchErrorDetails` RPC lets the client fetch the rest. It was added by SPARK-44622, fixed in Spark 4.0.0, and is not in the protocol at tag v3.5.0.<Ref name="jira44622" url="https://issues.apache.org/jira/browse/SPARK-44622" title="SPARK-44622: Implement FetchErrorDetails RPC" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref url="https://github.com/apache/spark/blob/v3.5.0/connector/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+1. With `spark.sql.connect.enrichError.enabled` (session configuration, default true, since 4.0.0), the server stores the exception in a cache of the session under a new `errorId` and adds the ID to `ErrorInfo`.<Ref name="connectconf" /><Ref name="errutils" />
+2. The client sends a `FetchErrorDetailsRequest` with the session ID, user context and `error_id`. SPARK-45251 added an optional `client_type` field.<Ref name="base" /><Ref url="https://issues.apache.org/jira/browse/SPARK-45251" title="SPARK-45251: Add client_type field for FetchErrorDetails" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+3. The server answers with the exception chain: a list of `Error` messages and a `root_error_idx`. Each `Error` has the class hierarchy, the full message, the stack trace, a `cause_idx` pointing at its cause, and, for Spark errors, a `SparkThrowable` with the error class, message parameters, query contexts, SQLSTATE and breaking-change information.<Ref name="base" /> The chain is limited to five errors.<Ref name="errutils" />
+
+The cache is small and short-lived. It holds at most 20 errors per session, drops an entry 60 seconds after it was last accessed, and removes an error as soon as it is fetched, so each error can be fetched only once. If the ID is unknown, the server returns an empty response.<Ref name="sessionholder" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SessionHolder.scala" title="SessionHolder.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="fetch" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectFetchErrorDetailsHandler.scala" title="SparkConnectFetchErrorDetailsHandler.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The server always includes stack traces in this response; whether the user sees them is decided by the client.<Ref name="fetch" />
+
+## How do clients rebuild exceptions?
+
+**PySpark.** The client reads the `ErrorInfo`, calls `FetchErrorDetails` if an `errorId` is present, and maps the server class names to Python exception classes in `pyspark.errors.exceptions.connect`, such as `AnalysisException`, `ParseException`, `IllegalArgumentException`, `ArithmeticException`, `SparkRuntimeException`, `PythonException` and `StreamingQueryException`. A class with no mapping becomes `UnknownException`.<Ref name="pyconnect" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/errors/exceptions/connect.py" title="pyspark/errors/exceptions/connect.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="core" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/core.py" title="pyspark/sql/connect/client/core.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> These classes also derive from the matching classic PySpark exceptions, so an `except AnalysisException` written for classic PySpark still matches. When `spark.sql.connect.serverStacktrace.enabled` (default true, since 4.0.0) or `spark.sql.pyspark.jvmStacktrace.enabled` is true, the client adds the server's JVM stack trace to the exception message.<Ref name="core" /><Ref name="connectconf" /><Ref name="pyconnect" /> Each exception also exposes the gRPC status code through `getGrpcStatusCode()`.<Ref name="pyconnect" />
+
+**Scala.** `GrpcExceptionConverter` does the same for the JVM client. If `FetchErrorDetails` succeeds, it rebuilds the whole chain, with causes and server stack traces set on the exceptions. If the call fails, it builds the exception from `ErrorInfo` alone, with a possibly truncated message and no causes. Without `ErrorInfo` it throws a `SparkException` with the condition `CONNECT_CLIENT_UNEXPECTED_MISSING_SQL_STATE`.<Ref name="converter" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/GrpcExceptionConverter.scala" title="GrpcExceptionConverter.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Known classes, such as `AnalysisException`, `NoSuchTableException` and `SparkNumberFormatException`, are rebuilt as those types; others become `SparkException`.<Ref name="converter" />
+
+## Which errors are retried?
+
+Both official clients retry some failed RPCs on their own, using the same default policy. The Python code asks for changes to be kept in step with the Scala side.<Ref name="pyretries" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/retries.py" title="pyspark/sql/connect/client/retries.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="scalaretry" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/RetryPolicy.scala" title="RetryPolicy.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> In 4.3.0 the default policy retries:
+
+- status `UNAVAILABLE`;
+- status `INTERNAL` with `INVALID_CURSOR.DISCONNECTED` in the message, which happens when another RPC takes over the same execution;
+- any error whose status details include a `google.rpc.RetryInfo`.
+
+It makes up to 15 retries, starting at a 50 ms backoff and multiplying it by 4 each time, up to 1 minute, with up to 500 ms of random jitter once the wait reaches 2 seconds. It honours a server-supplied retry delay of up to 10 minutes. Other errors, including user errors such as `AnalysisException`, are not retried, and `DEADLINE_EXCEEDED` is retried only on the [reattachable execution](</wiki/Reattachable_execution_(Spark_Connect)>) path.<Ref name="pyretries" /><Ref name="scalaretry" /> The policies can be replaced: PySpark has `SparkConnectClient.set_retry_policies()` and the Scala client builder has `retryPolicy()`.<Ref name="core" /><Ref name="scalaclient" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/SparkConnectClient.scala" title="SparkConnectClient.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Example
+
+A query that names a missing column fails during analysis. The client raises the Spark Connect `AnalysisException`, which keeps the error condition and SQLSTATE from the server:
+
+```python
+# pip install pyspark-client==4.3.0
+from pyspark.sql import SparkSession
+from pyspark.errors import AnalysisException
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+
+try:
+    spark.range(3).select("missing").collect()
+except AnalysisException as e:
+    print(e.getCondition())          # UNRESOLVED_COLUMN.WITH_SUGGESTION
+    print(e.getSqlState())           # 42703
+    print(e.getMessageParameters())  # includes objectName and proposal
+```
+
+`UNRESOLVED_COLUMN` has SQLSTATE `42703`, and its `WITH_SUGGESTION` sub-condition lists close matches in the `proposal` parameter.<Ref name="conditions" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> `getCondition()` is the PySpark 4.0 name for what earlier versions called `getErrorClass()`.<Ref name="pybase" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/errors/exceptions/base.py" title="pyspark/errors/exceptions/base.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## See also
+
+- [Spark error classes](/wiki/Spark_error_classes)
+- [Spark Connect protocol](/wiki/Spark_Connect_protocol)
+- [ExecutePlan (Spark Connect)](</wiki/ExecutePlan_(Spark_Connect)>)
+- [Reattachable execution (Spark Connect)](</wiki/Reattachable_execution_(Spark_Connect)>)
+- [Spark Connect interceptors](/wiki/Spark_Connect_interceptors)
+
+## References
+
+<References />
