@@ -438,6 +438,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["MERGE INTO (Spark SQL)", "MERGE INTO"],
       ["Metadata columns (Spark)", "Metadata columns"],
       ["XML data source (Spark)", "XML data source"],
+      ["Variant shredding (Spark)", "Variant shredding"],
     ],
   },
   {
