@@ -62,6 +62,9 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["Iceberg root manifest", "Root manifest"],
       ["Iceberg single-file commits", "Single-file commits"],
       ["Iceberg tracked_file", "tracked_file"],
+      ["Iceberg Parquet manifests", "Parquet manifests"],
+      ["Iceberg multi-spec manifests", "Multi-spec manifests"],
+      ["Iceberg columnar statistics", "Columnar statistics"],
     ],
   },
   {
