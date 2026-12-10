@@ -1,0 +1,102 @@
+---
+title: Iceberg v3 engine support
+description: Engine support for Apache Iceberg format version 3 varies by feature. This page compares Spark and Flink (through the Iceberg 1.12.0 runtimes), Trino 484, PyIceberg 0.12.0, iceberg-rust 0.11.0 and DuckDB 1.5.3 for each v3 feature.
+categories: [Concepts, Table formats, Query engines]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg source and docs at tag apache-iceberg-1.12.0 (Spark 3.5, 4.0 and 4.1 and Flink 2.3 integrations; spark-getting-started.md, flink.md, flink-maintenance.md, encryption.md; DeleteFilter.java and BaseDeleteLoader.java), the Iceberg releases page (1.8.0 to 1.12.0); the Trino 484 Iceberg connector docs, TestIcebergV3.java at tag 484 and the release notes for Trino 480 to 484; PyIceberg 0.12.0 source and docs (metadata.py, table/__init__.py, table/update/__init__.py, table/update/snapshot.py, types.py, io/pyarrow.py, deletion_vector.py, api.md, geospatial.md); iceberg-rust 0.11.0 source and release notes (datatypes.rs, delete_file_index.rs, row_lineage.rs, record_batch_transformer.rs, writer/); the DuckDB 1.5.3 announcement and the DuckDB-Iceberg v1.5.3 features post
+infobox:
+  type: concept
+  also_known_as: Iceberg v3 compatibility
+  field: Table formats
+  key_parts: Spark, Flink, Trino, PyIceberg, iceberg-rust, DuckDB
+  related: "[Iceberg format version 3](/wiki/Iceberg_format_version_3), [Iceberg v3 in Spark](/wiki/Iceberg_v3_in_Spark), [Iceberg v2 vs v3](/wiki/Iceberg_v2_vs_v3)"
+navbox: true
+---
+
+Support for [Iceberg format version 3](/wiki/Iceberg_format_version_3) differs from engine to engine and from feature to feature: an engine can read a v3 table and still lack one of the new types, or write deletion vectors without supporting encryption. This page compares six widely used implementations of the [Apache Iceberg](/wiki/Apache_Iceberg) spec, each at its latest release on the date in `verified`. The spec says that an implementation must refuse to load a table whose format version is higher than it supports, so a v2-only engine cannot read a v3 table at all.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Versions compared
+
+| Implementation | Version | Notes |
+|---|---|---|
+| [Apache Spark](/wiki/Apache_Spark) | Iceberg 1.12.0 runtime for Spark 3.5, 4.0 and 4.1 | Some features depend on the Spark version; see [Iceberg v3 in Spark](/wiki/Iceberg_v3_in_Spark) |
+| [Apache Flink](/wiki/Apache_Flink) | Iceberg 1.12.0 runtime for Flink 1.20, 2.1, 2.2 and 2.3 | Variant needs Flink 2.x |
+| [Trino](/wiki/Trino) | 484 | The connector calls v3 support experimental |
+| [PyIceberg](/wiki/PyIceberg) | 0.12.0 | |
+| [iceberg-rust](/wiki/Iceberg-rust) | 0.11.0 | The `iceberg` crate |
+| [DuckDB](/wiki/DuckDB) | 1.5.3 (Iceberg extension) | The most recent DuckDB source describing v3 support |
+
+<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="trinodoc" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-10" />
+
+## Feature comparison
+
+"Yes" means the source cited for that engine documents or implements the feature at the version above; "No" means the source says it is not supported or the implementation has no code for it; "Not documented" means no source was found either way.
+
+| v3 feature | Spark | Flink | Trino 484 | PyIceberg 0.12.0 | iceberg-rust 0.11.0 | DuckDB 1.5.3 |
+|---|---|---|---|---|---|---|
+| Create v3 tables | Yes | Yes (table property) | Yes, experimental | Yes | Yes | Yes |
+| Upgrade v2 to v3 | Yes | Not documented | Yes | No | Yes | Yes |
+| Read [deletion vectors](/wiki/Iceberg_deletion_vectors) | Yes | Yes | Yes | Yes | Yes | Yes |
+| Write deletion vectors | Yes (merge-on-read) | Yes (`IcebergSink`) | Yes | No (no DV writer) | No (no DV writer) | Yes |
+| [Row lineage](/wiki/Iceberg_row_lineage): read row IDs | Yes (`_row_id`) | Yes (`_row_id`) | Yes (`$row_id`) | Not documented | Yes (`_row_id`) | Listed as supported |
+| Row lineage: keep IDs on update and compaction | Yes | Compaction only | Yes | Not documented | Not documented | Not documented |
+| [Default values](/wiki/Default_column_values): read `initial-default` | Yes | Yes | Yes | Yes | Yes | Yes |
+| Default values: set when adding a column | No | Not documented | Yes | Yes (`add_column` with `default_value`) | Not documented | Not documented |
+| [`variant`](/wiki/Variant_type) | Spark 4.0 and later | Flink 2.x | Yes, experimental | No | Yes | Yes |
+| Write [shredded variant](/wiki/Iceberg_variant_shredding) | Spark 4.0 and later | Flink 2.1 to 2.3 | Not documented | No | Not documented | Not documented |
+| `timestamp_ns`, `timestamptz_ns` | No | Yes | Yes | Types defined; writes not implemented | Yes | `TIMESTAMP_NS` |
+| [`unknown`](/wiki/Iceberg_unknown_type) | Yes | Yes | Yes | Yes | No | No |
+| [`geometry`, `geography`](/wiki/Geospatial_types) | Spark 4.1 only | No | Yes | Yes | No | Geography not supported |
+| [Table encryption](/wiki/Iceberg_table_encryption) | Yes (Hive and REST catalogs) | Not documented | Read only | Not documented | In development | Not documented |
+| [Multi-argument transforms](/wiki/Iceberg_multi-argument_transforms) | No | No | Not documented | No | Not documented | Not documented |
+
+No implementation can support multi-argument transforms yet, because the spec does not define one.<Ref name="spec" /> The sections below give the source for each cell.
+
+## Spark and Flink
+
+Spark and Flink both use the Iceberg Java library, so they share its core: format version 3 is accepted from Iceberg 1.7.0, and deletion vectors are read through the shared delete loader in the `iceberg-data` module.<Ref name="loader" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/data/src/main/java/org/apache/iceberg/data/BaseDeleteLoader.java" title="BaseDeleteLoader.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Spark details are on [Iceberg v3 in Spark](/wiki/Iceberg_v3_in_Spark).
+
+For Flink, the Iceberg 1.12.0 type table maps `variant` to Flink `variant` on Flink 2.x only, nanosecond timestamps to `timestamp(9)` and `timestamp_ltz(9)`, and `unknown` to `null`, and lists `geometry` and `geography` as not supported.<Ref name="flinkdoc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/flink.md" title="Flink (docs/docs/flink.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Flink reads Parquet default values from 1.8.0 and Avro and Parquet `unknown` and defaults from 1.9.0. Iceberg 1.11.0 added `_row_id` and `_last_updated_sequence_number` readers for Flink, kept row lineage in Flink's `RewriteDataFiles`, and let `IcebergSink` and the dynamic sink write deletion vectors. Iceberg 1.12.0 added shredded variant writes for Flink 2.1 to 2.3 and the `ConvertEqualityDeletes` maintenance task, which turns equality deletes into deletion vectors.<Ref name="releases" /> The Flink maintenance documentation notes that this task does not yet support row lineage.<Ref name="flinkmaint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/flink-maintenance.md" title="Flink Maintenance (docs/docs/flink-maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Flink upserts write [equality deletes](/wiki/Iceberg_equality_delete), and the spec does not track lineage through those.<Ref name="spec" />
+
+## Trino
+
+The Trino 484 Iceberg connector supports format versions 1 and 2 and calls version 3 experimental. A table is created as v3 with `format_version = 3` (the default is 2); row-level updates and deletes on v3 tables write deletion vectors; v3 is required for `VARIANT` columns; `TIMESTAMP(9)`, `TIMESTAMP(9) WITH TIME ZONE` and `UNKNOWN` are v3-only; the `add_files` and `add_files_from_table` procedures do not work on v3 tables; and writing to encrypted tables is not supported.<Ref name="trinodoc" /> The release notes add the rest:
+
+| Trino release | Iceberg v3 change |
+|---|---|
+| 480 | Creating, writing to and deleting from v3 tables; column default values; row lineage; v3 in `optimize`, `expire_snapshots` and `remove_orphan_files`<Ref name="t480" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/release/release-480.md" title="Release 480 (24 Mar 2026)" publisher="Trino Software Foundation" accessDate="2026-12-10" /> |
+| 481 | Experimental `variant`; `timestamp(9)` and `timestamp(9) with time zone`<Ref name="t481" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/release/release-481.md" title="Release 481 (11 May 2026)" publisher="Trino Software Foundation" accessDate="2026-12-10" /> |
+| 482 | Reading and writing `geometry` and `geography` in v3 tables<Ref name="t482" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/release/release-482.md" title="Release 482 (25 Jun 2026)" publisher="Trino Software Foundation" accessDate="2026-12-10" /> |
+| 483 | Reading tables with encrypted Parquet files<Ref name="t483" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/release/release-483.md" title="Release 483 (17 Jul 2026)" publisher="Trino Software Foundation" accessDate="2026-12-10" /> |
+| 484 | Removing a fully deleted data file instead of writing a deletion vector for it<Ref name="t484" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/release/release-484.md" title="Release 484 (15 Oct 2026)" publisher="Trino Software Foundation" accessDate="2026-12-10" /> |
+
+The connector's v3 tests at tag 484 cover upgrading v1 and v2 tables to v3, refusing a downgrade, reading row IDs through the hidden `$row_id` column, keeping them through `UPDATE`, `MERGE` and `optimize`, and setting and dropping defaults with `ALTER COLUMN`.<Ref name="trinotest" url="https://github.com/trinodb/trino/blob/484/plugin/trino-iceberg/src/test/java/io/trino/plugin/iceberg/TestIcebergV3.java" title="TestIcebergV3.java (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-10" /> The connector's type mapping table in the 484 documentation does not list the geospatial types, although release 482 added them.<Ref name="trinodoc" /><Ref name="t482" />
+
+## PyIceberg
+
+PyIceberg 0.12.0 has v3 table metadata and can create v3 tables; its geospatial guide creates one with `format-version` 3.<Ref name="pygeo" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/mkdocs/docs/geospatial.md" title="Geospatial (mkdocs/docs/geospatial.md at pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Its `upgrade_table_version` accepts only versions 1 and 2, so it cannot upgrade a table to v3.<Ref name="pytable" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyiceberg/table/__init__.py" title="table/__init__.py (pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> When it commits a snapshot to a v3 table, it sets the snapshot's `first-row-id` from the table's `next-row-id` and records the added rows.<Ref name="pysnap" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyiceberg/table/update/snapshot.py" title="table/update/snapshot.py (pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Its schema update API's `add_column` takes a `default_value`.<Ref name="pyschema" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyiceberg/table/update/schema.py" title="table/update/schema.py (pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Scans read deletion vectors from Puffin files, and fill missing columns from `initial-default`.<Ref name="pyarrow" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyiceberg/io/pyarrow.py" title="io/pyarrow.py (pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+PyIceberg 0.12.0 defines `unknown`, nanosecond timestamp, `geometry` and `geography` types, but no variant type.<Ref name="pytypes" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyiceberg/types.py" title="types.py (pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Its documentation says that writing nanosecond timestamps to v3 tables is not yet implemented, and that geospatial columns do not contribute to data file bounds.<Ref name="pyapi" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/mkdocs/docs/api.md" title="Python API (mkdocs/docs/api.md at pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pygeo" /> The Iceberg project's implementation status page, at the 1.12.0 tag, marks variant as supported and geometry as unsupported in PyIceberg, the reverse of what the 0.12.0 source contains.<Ref name="status" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/site/docs/status.md" title="Implementation Status (site/docs/status.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## iceberg-rust
+
+iceberg-rust 0.11.0 reads v3 table metadata, and its metadata builder can create or upgrade to v3, setting `next-row-id` to 0 on upgrade.<Ref name="rustbuilder" url="https://github.com/apache/iceberg-rust/blob/v0.11.0/crates/iceberg/src/spec/table_metadata_builder.rs" title="table_metadata_builder.rs (iceberg-rust v0.11.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Version 0.9.0 fixed upgrades from v2 to v3 for tables with existing snapshots.<Ref name="rust090" url="https://github.com/apache/iceberg-rust/releases/tag/v0.9.0" title="Release v0.9.0" publisher="GitHub" accessDate="2026-12-10" /> The 0.11.0 release added variant support, decoding and applying deletion vectors in scans, inheriting `first_row_id` on manifest read and synthesizing `_row_id` on read, and listed encryption work in progress.<Ref name="rust" url="https://github.com/apache/iceberg-rust/releases/tag/v0.11.0" title="Release v0.11.0" publisher="GitHub" accessDate="2026-12-10" /> Its primitive types include nanosecond timestamps but not `unknown`, `geometry` or `geography`.<Ref name="rusttypes" url="https://github.com/apache/iceberg-rust/blob/v0.11.0/crates/iceberg/src/spec/datatypes.rs" title="datatypes.rs (iceberg-rust v0.11.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Its writers cover data files and equality delete files; there is no deletion vector writer, and the Arrow reader fills absent columns from `initial-default`.<Ref name="rustreader" url="https://github.com/apache/iceberg-rust/blob/v0.11.0/crates/iceberg/src/arrow/record_batch_transformer.rs" title="record_batch_transformer.rs (iceberg-rust v0.11.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## DuckDB
+
+DuckDB 1.5.3 shipped an Iceberg extension that reads and writes v3 tables with `VARIANT` and `TIMESTAMP_NS` types, schema default values, deletion vectors and row lineage; a v3 table is created with `'format-version' = 3`, and an existing table can be set to it with `ALTER TABLE`. Deletes on v3 tables are written as deletion vectors in Puffin files. The post announcing these features says the geography and unknown types were not yet supported and were planned for DuckDB 2.0.0.<Ref name="duck" url="https://duckdb.org/2026/05/29/new-iceberg-features.html" title="New DuckDB-Iceberg Features in v1.5.3" publisher="DuckDB Foundation" date="2026-05-29" accessDate="2026-12-10" /> DuckDB 2.0.1 is the latest DuckDB release; this page did not find a source on its v3 changes.<Ref name="duckrel" url="https://github.com/duckdb/duckdb/releases/tag/v2.0.1" title="DuckDB v2.0.1 Bugfix Release" publisher="GitHub" accessDate="2026-12-10" />
+
+## See also
+
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+- [Iceberg v3 in Spark](/wiki/Iceberg_v3_in_Spark)
+- [Iceberg v2 vs v3](/wiki/Iceberg_v2_vs_v3)
+- [Upgrading Iceberg tables to v3](/wiki/Upgrading_Iceberg_tables_to_v3)
+- [Trino](/wiki/Trino)
+- [PyIceberg](/wiki/PyIceberg)
+- [Iceberg-rust](/wiki/Iceberg-rust)
+
+## References
+
+<References />
