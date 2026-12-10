@@ -42,7 +42,7 @@ Length: say what the reader needs, then stop. A good first version is 400 to 1,2
 ## Titles and categories
 
 - Title = the subject's common name, sentence case: "Open table format", "Apache Iceberg", "Spark Declarative Pipelines".
-- Each article goes in one or more of these `categories`: Concepts, Table formats, Catalogs, Query engines, Pipelines and orchestration, AI agents, Object storage, plus a project category where it exists (Apache Spark).
+- Each article goes in one or more of these `categories`: Concepts, Table formats, File formats, Catalogs, Query engines, Pipelines and orchestration, AI agents, Object storage, Governance and security, plus a project category where it exists (Apache Spark, Apache Parquet). An article whose core is a comparison ("X vs Y", a support matrix, choosing between options) also goes in Comparisons.
 - Add new articles to the navbox, in `src/lib/navbox.ts`.
 
 ## Files and workflow
