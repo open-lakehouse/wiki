@@ -1,0 +1,75 @@
+---
+title: Timestamp types
+description: Timestamp types store a date and time of day, either as an instant on the global timeline (normalized to UTC, often called "with time zone") or as a local wall-clock reading with no time zone; data formats and engines name and implement the two differently.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: LogicalTypes.md and CHANGES.md at apache-parquet-format-2.14.0 and PARQUET-1387; format/Schema.fbs and docs/source/cpp/parquet.rst at apache-arrow-26.0.1; the Avro specification at release-1.12.2 and 1.11.4; the Apache Iceberg spec and Trino Iceberg connector docs (Trino 484 tag) at apache-iceberg-1.12.0; docs/sql-ref-datatypes.md, docs/sql-data-sources-parquet.md and docs/sql-migration-guide.md at Apache Spark v4.3.0, SPARK-35662 and the Spark 3.4.0 release notes; docs/src/main/sphinx/language/types.md at Trino 484; the Delta Lake protocol at v4.4.1; site/_docs/types.md at Apache ORC v2.3.1
+infobox:
+  type: concept
+  also_known_as: TIMESTAMP WITH TIME ZONE, TIMESTAMP_LTZ, timestamptz, instant; TIMESTAMP WITHOUT TIME ZONE, TIMESTAMP_NTZ, local or naive date-time
+  field: Data types
+  key_parts: Semantics (instant or local), unit or precision, epoch, time zone handling
+  implementations: "[Apache Parquet](/wiki/Apache_Parquet), Apache Arrow, [Apache Avro](/wiki/Apache_Avro), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [Apache ORC](/wiki/Apache_ORC)"
+  related: "[INT96 timestamp](/wiki/INT96_timestamp), [Logical type](/wiki/Logical_type)"
+navbox: true
+---
+
+**Timestamp types** store a date and time of day, either as an instant on the global timeline (normalized to UTC, often called "with time zone") or as a local wall-clock reading with no time zone; data formats and engines name and implement the two differently. Both kinds are usually stored as one 64-bit count of units since 1970-01-01 00:00:00, so the bytes on disk look the same and only the type annotation tells them apart.<Ref name="pqlt" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/LogicalTypes.md" title="Parquet Logical Type Definitions (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Mixing them up, or losing the annotation on the way between systems, shifts values by the reader's time zone offset. This page compares the types across [Apache Parquet](/wiki/Apache_Parquet), Apache Arrow, [Apache Avro](/wiki/Apache_Avro), [Apache Iceberg](/wiki/Apache_Iceberg), [Apache Spark](/wiki/Apache_Spark) and [Trino](/wiki/Trino).
+
+## Two meanings
+
+**Instant semantics.** The value is a point in time. It is stored as time elapsed since the Unix epoch, 1970-01-01 00:00:00 UTC, so writing `2000-01-01 12:00 +02:00` stores the same number as `2000-01-01 10:00 UTC`. The original time zone or offset is lost; on reading, engines usually display the instant in the session's time zone.<Ref name="pqlt" />
+
+**Local semantics.** The value is a wall-clock reading (year, month, day, hour, minute, second) that is displayed the same way everywhere, whatever the reader's time zone. It does not identify an instant until a time zone is supplied. The Parquet specification defines its encoding as the difference from the local reference time 1970-01-01 00:00:00, treating every day as exactly 86,400 seconds; this gives the same numbers as storing the reading "as if" it were in UTC.<Ref name="pqlt" />
+
+The Parquet specification warns that the phrase "stored in UTC" is ambiguous. It can mean that a value was normalized to UTC (an instant), or the opposite: that a local reading was stored as if it were in UTC.<Ref name="pqlt" />
+
+## Comparison
+
+| System | Instant type | Local type | Units or precision |
+|---|---|---|---|
+| Parquet | `TIMESTAMP(isAdjustedToUTC=true, unit)` on INT64 | `TIMESTAMP(isAdjustedToUTC=false, unit)` on INT64 | `MILLIS`, `MICROS`, `NANOS`<Ref name="pqlt" />; legacy [INT96](/wiki/INT96_timestamp) has no annotation |
+| Arrow | `Timestamp(unit, timezone)` with a non-empty time zone; values are relative to the UTC epoch | `Timestamp(unit)` with an empty time zone | Seconds, milliseconds, microseconds, nanoseconds<Ref name="arrow" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/format/Schema.fbs" title="Schema.fbs (apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Avro | `timestamp-millis`, `timestamp-micros`, `timestamp-nanos` | `local-timestamp-millis`, `-micros`, `-nanos` | Nanosecond variants added in the 1.12.0 specification<Ref name="avro" url="https://github.com/apache/avro/blob/release-1.12.2/doc/content/en/docs/%2B%2Bversion%2B%2B/Specification/_index.md" title="Apache Avro Specification (release-1.12.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="avro111" url="https://github.com/apache/avro/blob/release-1.12.2/doc/content/en/docs/1.11.4/Specification/_index.md" title="Apache Avro Specification 1.11.4" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Iceberg | `timestamptz`, `timestamptz_ns` | `timestamp`, `timestamp_ns` | Microseconds; nanosecond types from format version 3<Ref name="iceberg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Delta Lake | `timestamp` | `timestamp without time zone` (table feature `timestampNtz`) | Microseconds<Ref name="delta" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> |
+| Spark 4.3.0 | `TIMESTAMP_LTZ` (`TimestampType`) | `TIMESTAMP_NTZ` (`TimestampNTZType`) | Microseconds; nanosecond variants in preview<Ref name="sparktypes" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-datatypes.md" title="Data Types (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Trino 484 | `TIMESTAMP(p) WITH TIME ZONE` | `TIMESTAMP(p)` | p from 0 to 12 (picoseconds); `TIMESTAMP` alone means p = 3<Ref name="trino" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/language/types.md" title="Data types (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> |
+| ORC | `timestamp with local time zone` | `timestamp` | Nanoseconds<Ref name="orc" url="https://github.com/apache/orc/blob/v2.3.1/site/_docs/types.md" title="Types (Apache ORC v2.3.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="iceberg" /> |
+
+Two things stand out. First, the plain keyword `TIMESTAMP` means different things: in Spark it is by default the instant type (`TIMESTAMP_LTZ`), set by `spark.sql.timestampType`, while in Trino, Iceberg and ORC it is the local type.<Ref name="sparktypes" /><Ref name="trino" /><Ref name="iceberg" /><Ref name="orc" /> Second, "with time zone" does not always mean the zone is kept. Iceberg's `timestamptz` and Spark's `TIMESTAMP_LTZ` store only the instant, normalized to UTC.<Ref name="iceberg" /><Ref name="sparktypes" /> Trino's `TIMESTAMP WITH TIME ZONE` values carry their time zone and are rendered in it.<Ref name="trino" /> Arrow keeps one time zone string per column, in the type, not per value.<Ref name="arrow" />
+
+## History
+
+- Parquet added the `NANOS` unit in parquet-format 2.6.0 (PARQUET-1387).<Ref url="https://issues.apache.org/jira/browse/PARQUET-1387" title="PARQUET-1387: Nanosecond precision time and timestamp - parquet-format" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" />
+- Spark added `TIMESTAMP_NTZ` in Spark 3.4.0 (SPARK-35662); before that its only timestamp type had instant semantics.<Ref url="https://issues.apache.org/jira/browse/SPARK-35662" title="SPARK-35662: Support Timestamp without time zone data type" publisher="Apache Software Foundation JIRA" accessDate="2026-12-08" /><Ref url="https://spark.apache.org/releases/spark-release-3-4-0.html" title="Spark Release 3.4.0" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- Iceberg added `timestamp_ns` and `timestamptz_ns` in format version 3.<Ref name="iceberg" />
+- Spark 4.3.0 documents nanosecond-precision variants, `TimestampNTZNanosType(precision)` and `TimestampLTZNanosType(precision)` with precision 7 to 9, as a preview feature enabled with `spark.sql.timestampNanosTypes.enabled`; unparameterized timestamps stay microsecond types.<Ref name="sparktypes" />
+
+## Crossing systems
+
+**Parquet to Spark.** Spark reads Parquet timestamps with `isAdjustedToUTC = false` from other writers as `TIMESTAMP_NTZ` when `spark.sql.parquet.inferTimestampNTZ.enabled` is true, which is the default in 4.3.0.<Ref name="sparkpq" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-data-sources-parquet.md" title="Parquet Files (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Spark writes timestamps as [INT96](/wiki/INT96_timestamp) by default (`spark.sql.parquet.outputTimestampType`); `TIMESTAMP_MICROS` writes the standard annotated type instead.<Ref name="sparkpq" /> Since Spark 3.2, Parquet files with nanosecond instant timestamps are not readable unless `spark.sql.legacy.parquet.nanosAsLong` is set.<Ref url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-migration-guide.md" title="Spark SQL Migration Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+**Arrow to Parquet.** Parquet has no field for a time zone name. Arrow C++ can store the serialized Arrow schema in the file metadata (`store_schema`) so that the Arrow reader restores the original time zone.<Ref url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/docs/source/cpp/parquet.rst" title="Reading and writing Parquet files (Arrow C++, apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Arrow specification notes that an empty time zone must not be read as UTC.<Ref name="arrow" />
+
+**Iceberg in files.** Iceberg maps `timestamptz` to Parquet `TIMESTAMP_MICROS` with `adjustToUtc=true` and `timestamp` to `adjustToUtc=false`; in Avro it uses `timestamp-micros` with an `adjust-to-utc` property, an Iceberg convention.<Ref name="iceberg" /> The Iceberg spec also calls the Avro `timestamp-nanos` logical type an Iceberg convention that Avro does not define; the Avro specification has defined it since 1.12.0.<Ref name="iceberg" /><Ref name="avro" /><Ref name="avro111" />
+
+**Trino and Iceberg.** Trino's Iceberg connector maps `timestamp` to `TIMESTAMP(6)`, `timestamp_ns` to `TIMESTAMP(9)`, and the `tz` types to the matching `WITH TIME ZONE` types.<Ref url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+## Choosing a type
+
+The ORC documentation recommends the instant type for most uses unless an application uses UTC consistently, because an event "at 10:00" almost always means 10:00 in some particular time zone.<Ref name="orc" /> The local type fits values that are meant to read the same everywhere, such as a scheduled opening time or a birth date and time. Whatever the choice, the type should survive every hop: an instant written as a local timestamp, or the reverse, is off by the writer's or reader's UTC offset.
+
+## See also
+
+- [INT96 timestamp](/wiki/INT96_timestamp)
+- [Logical type](/wiki/Logical_type)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Avro](/wiki/Apache_Avro)
+- [Apache ORC](/wiki/Apache_ORC)
+
+## References
+
+<References />

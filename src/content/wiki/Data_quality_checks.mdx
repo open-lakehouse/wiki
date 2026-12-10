@@ -1,0 +1,91 @@
+---
+title: Data quality checks
+description: Data quality checks are automated tests that assert properties a dataset must have, such as non-null keys, unique identifiers, allowed values or a minimum row count, and that report, set aside or block data that breaks them.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Databricks pipeline expectations page and Python reference, `python/pyspark/pipelines/__init__.py` at tag v4.3.0 of apache/spark, the GX Core overview and 1.25.0 docs examples, the Soda Core README, license and v4 contract language reference, the dbt data tests, severity and v1.8 upgrade pages, the dbt-core repository license, and the Delta Lake constraints page
+infobox:
+  type: concept
+  also_known_as: Data tests, data validation, data quality rules
+  field: Data engineering, data governance
+  key_parts: Rule (assertion), scope (row, column, table), threshold, action on failure (warn, drop, quarantine, fail)
+  implementations: "Pipeline expectations, [Great Expectations](/wiki/Great_Expectations), Soda Core, dbt data tests, table constraints in [Delta Lake](/wiki/Delta_Lake)"
+  related: "[Data contract](/wiki/Data_contract), [Data observability](/wiki/Data_observability), [Medallion architecture](/wiki/Medallion_architecture)"
+navbox: true
+---
+
+**Data quality checks** are automated tests that assert properties a dataset must have, such as non-null keys, unique identifiers, values from an allowed set or a minimum row count, and that report, set aside or block data that breaks them. They run as part of a data pipeline, so that bad data is found when it is produced instead of when a report or model reads it. Tools differ mainly in where a check runs (inside the write, after it, or at the table), how it is written (SQL, YAML or Python), and what happens on failure.
+
+## Kinds of checks
+
+Most tools offer the same families of check, under different names:
+
+| Family | Asserts | Example |
+|---|---|---|
+| Completeness | Required values are present | `customer_id` is never null |
+| Uniqueness | A key identifies one row | `order_id` has no duplicates |
+| Validity | Values are in a set, range or format | `status` is one of `placed`, `shipped`, `returned` |
+| Referential integrity | A foreign key points to an existing row | every `customer_id` exists in `customers` |
+| Volume | The dataset has the expected number of rows | at least one row was loaded |
+| Schema | Columns and types are as expected | the column `amount` exists and is numeric |
+| Freshness | The newest data is recent enough | the latest `event_time` is less than one hour old |
+
+Schema, volume and freshness checks overlap with [data observability](/wiki/Data_observability), which monitors the same signals continuously instead of testing fixed rules.
+
+## Where checks run
+
+**In the write.** The check is part of the pipeline's dataset definition and applies to each record as it is written, so failing records can be dropped or the write can be stopped. [Expectations](</wiki/Expectations_(Spark_Declarative_Pipelines)>) in Databricks Lakeflow pipelines work this way.<Ref name="dbx-exp" url="https://docs.databricks.com/aws/en/ldp/expectations" title="Manage data quality with pipeline expectations" publisher="Databricks" accessDate="2026-12-08" />
+
+**After the write.** A separate step queries the data that was written and reports the result. Great Expectations, Soda Core and dbt data tests work this way: each runs its checks against a table or DataFrame and returns a pass, warning or failure that the pipeline or orchestrator acts on.<Ref name="gx" url="https://docs.greatexpectations.io/docs/core/introduction/gx_overview" title="GX Core overview" publisher="Great Expectations" accessDate="2026-12-08" /><Ref name="soda" url="https://github.com/sodadata/soda-core" title="Soda Core (GitHub repository README)" publisher="Soda" accessDate="2026-12-08" /><Ref name="dbt" url="https://docs.getdbt.com/docs/build/data-tests" title="Add data tests to your DAG" publisher="dbt Labs" accessDate="2026-12-08" />
+
+**At the table.** The table format itself rejects a write that breaks a constraint. [Delta Lake](/wiki/Delta_Lake) supports `NOT NULL` and `CHECK` constraints; a violating write fails with an `InvariantViolationException`, and adding a constraint upgrades the table's writer protocol version.<Ref name="delta" url="https://docs.delta.io/delta-constraints/" title="Constraints" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## Comparison of tools
+
+| | Pipeline expectations (Lakeflow) | Great Expectations (GX Core) | Soda Core v4 | dbt data tests | Delta Lake constraints |
+|---|---|---|---|---|---|
+| **Written as** | SQL boolean expression in `@dp.expect` decorators or a `CONSTRAINT ... EXPECT` clause<Ref name="dbx-exp" /> | Python Expectation classes grouped in Expectation Suites<Ref name="gx" /> | YAML data contract with dataset and column checks<Ref name="soda" /> | SQL `select` returning failing rows, or generic tests in YAML<Ref name="dbt" /> | `NOT NULL` or `CHECK (expr)` on the table<Ref name="delta" /> |
+| **Runs** | Inside the pipeline write<Ref name="dbx-exp" /> | After the data exists, through a Checkpoint or a direct `validate` call<Ref name="gx" /> | After the data exists, with `soda contract verify`<Ref name="soda" /> | After the model is built, with `dbt test`<Ref name="dbt" /> | On every write to the table<Ref name="delta" /> |
+| **Data it checks** | Pipeline streaming tables, materialized views and temporary views<Ref name="dbx-exp" /> | pandas and Spark DataFrames, SQL databases, files<Ref name="gx" /> | SQL data sources such as PostgreSQL, Snowflake, BigQuery, Databricks and DuckDB<Ref name="soda" /> | dbt models, sources, seeds and snapshots<Ref name="dbt" /> | Delta tables<Ref name="delta" /> |
+| **On failure** | Warn (keep), drop the record, or fail the update<Ref name="dbx-exp" /> | Validation result marked unsuccessful; Actions such as notifications run<Ref name="gx" /> | Check outcome is fail or warn<Ref name="soda-ref" url="https://docs.soda.io/soda-v4/reference/contract-language-reference" title="Contract language reference" publisher="Soda" accessDate="2026-12-08" /> | Test errors or warns<Ref name="sev" url="https://docs.getdbt.com/reference/resource-configs/severity" title="severity" publisher="dbt Labs" accessDate="2026-12-08" /> | Write is rejected<Ref name="delta" /> |
+| **Warn vs fail** | Chosen per expectation<Ref name="dbx-exp" /> | `severity` per Expectation, such as `warning` or `critical`<Ref name="gx-e2e" url="https://github.com/fivetran/great_expectations/blob/1.25.0/docs/docusaurus/docs/core/introduction/try_gx_end_to_end.py" title="try_gx_end_to_end.py (GX 1.25.0 docs)" accessDate="2026-12-08" /> | `level: warn` or `level: fail` per threshold<Ref name="soda-ref" /> | `severity`, `warn_if` and `error_if` per test<Ref name="sev" /> | Always fail |
+| **License** | Databricks service; not in Apache Spark<Ref name="pyref" url="https://docs.databricks.com/aws/en/ldp/developer/python-ref" title="Lakeflow pipelines Python language reference" publisher="Databricks" accessDate="2026-12-08" /> | Apache License 2.0<Ref name="gx-repo" url="https://github.com/fivetran/great_expectations" title="great_expectations (GitHub repository)" accessDate="2026-12-08" /> | Elastic License 2.0 (v3: Apache License 2.0)<Ref name="soda" /> | Apache License 2.0 (dbt Core)<Ref name="dbt-repo" url="https://github.com/dbt-labs/dbt-core" title="dbt-core (GitHub repository)" publisher="dbt Labs" accessDate="2026-12-08" /> | Apache License 2.0 (Delta Lake)<Ref name="delta-repo" url="https://github.com/delta-io/delta" title="delta-io/delta (GitHub repository)" publisher="Delta Lake" accessDate="2026-12-08" /> |
+
+### Notes on each tool
+
+**Pipeline expectations.** Open source [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) has no expectation API in Spark 4.3.0; the `pyspark.pipelines` module at that tag has no expectation decorator, and Databricks documents expectations as a feature that is not part of Apache Spark.<Ref name="init" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/__init__.py" title="python/pyspark/pipelines/__init__.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="pyref" /> In open source SDP, a filter in the dataset's query or a separate tool does the same job.
+
+**Great Expectations.** GX Core is a Python library; a Validation Definition pairs data with an Expectation Suite, and a Checkpoint runs it and then runs Actions such as notifications.<Ref name="gx" /> See [Great Expectations](/wiki/Great_Expectations).
+
+**Soda Core.** In version 4, checks are written in a YAML data contract and verified with the `soda` command line tool or Python API. Check types include schema, row count, freshness, missing, invalid, duplicate, aggregate, metric and failed rows. Each check except schema compares the check's own metric (for example, the count or percentage of missing values) with a threshold.<Ref name="soda" /><Ref name="soda-ref" /> The license of Soda Core changed between the legacy v3 packages (`soda-core-*`, Apache License 2.0) and the v4 packages (`soda-*`, Elastic License 2.0).<Ref name="soda" /><Ref name="soda-v3" url="https://github.com/sodadata/soda-core/blob/v3/LICENSE" title="soda-core LICENSE (v3 branch)" publisher="Soda" accessDate="2026-12-08" />
+
+**dbt data tests.** A dbt data test is a SQL `select` that returns the rows that break the assertion; zero rows means the test passes. Singular tests are one-off SQL files; generic tests are parameterized and attached to columns in YAML, and dbt ships four: `unique`, `not_null`, `accepted_values` and `relationships`.<Ref name="dbt" /> The YAML key was renamed from `tests:` to `data_tests:` in dbt 1.8, which added unit tests; the old key is still accepted.<Ref name="dbt18" url="https://docs.getdbt.com/docs/dbt-versions/core-upgrade/upgrading-to-v1.8" title="Upgrading to v1.8" publisher="dbt Labs" accessDate="2026-12-08" /> A test's `severity` defaults to `error`, and `error_if` and `warn_if` both default to `!=0`, so a test with `severity: error` errors on any failing row unless thresholds are set.<Ref name="sev" /> With `store_failures` set, dbt saves the failing rows to a table, by default in a schema named `dbt_test__audit`, and replaces them on the next run.<Ref name="dbt" />
+
+```yaml
+models:
+  - name: orders
+    columns:
+      - name: order_id
+        data_tests:
+          - unique
+          - not_null:
+              config:
+                severity: warn
+```
+
+## Use in an open lakehouse
+
+In a [medallion architecture](/wiki/Medallion_architecture), checks can be placed at the boundary between layers, so that data reaches a cleaner layer only after it passes. The choice of tool follows from the engine and from whether bad records should be stopped during the write or found after it. Checks written against a table in an [open table format](/wiki/Open_table_format) through SQL can be run by any engine that reads the table, while checks inside a pipeline framework run only in that framework. A [data contract](/wiki/Data_contract) records the checks a producer promises to keep, and the tools above are one way to enforce it.
+
+## See also
+
+- [Expectations (Spark Declarative Pipelines)](</wiki/Expectations_(Spark_Declarative_Pipelines)>)
+- [Great Expectations](/wiki/Great_Expectations)
+- [Data contract](/wiki/Data_contract)
+- [Data observability](/wiki/Data_observability)
+- [Medallion architecture](/wiki/Medallion_architecture)
+
+## References
+
+<References />

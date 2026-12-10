@@ -1,0 +1,88 @@
+---
+title: Snapshot expiration
+description: Snapshot expiration is the table maintenance operation that removes old versions of a table from its metadata and deletes the files only those versions needed, ending time travel to them.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: Apache Iceberg 1.12.0 (format/spec.md, docs/docs/maintenance.md, docs/docs/spark-procedures.md, docs/docs/configuration.md, docs/docs/branching.md at tag apache-iceberg-1.12.0), Delta Lake 4.4.1 (PROTOCOL.md and the batch, table utility and table properties documentation at tag v4.4.1), and Apache Hudi 1.2.1 (HoodieCleanConfig.java, HoodieArchivalConfig.java and HoodieCleaningPolicy.java at tag release-1.2.1)
+infobox:
+  type: concept
+  also_known_as: Snapshot retention, version retention, history retention
+  field: Table formats, table maintenance
+  key_parts: Retention by age, retention by count, protected references (branches, tags, savepoints), physical file deletion
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) expire_snapshots, [Delta Lake](/wiki/Delta_Lake) log cleanup and VACUUM, [Apache Hudi](/wiki/Apache_Hudi) cleaner and archival"
+  related: "[Orphan files](/wiki/Orphan_files), [Time travel (SQL)](</wiki/Time_travel_(SQL)>), [Small files problem](/wiki/Small_files_problem)"
+navbox: true
+---
+
+**Snapshot expiration** is the table maintenance operation that removes old versions of a table from its metadata and deletes the files only those versions needed, ending time travel to them. Every write to an [open table format](/wiki/Open_table_format) creates a new version while keeping the files of earlier versions, so without expiration storage and metadata grow with every commit.<Ref name="ice-maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The term comes from [Apache Iceberg](/wiki/Apache_Iceberg), whose versions are called snapshots; [Delta Lake](/wiki/Delta_Lake) and [Apache Hudi](/wiki/Apache_Hudi) reach the same result with different operations and defaults, which this page compares.
+
+## Why old versions are kept
+
+Table formats never change a data file in place. An update or delete writes new files and records in the metadata that the old ones are removed, so the old files stay on storage for readers of earlier versions. The Delta Lake protocol describes this as multi-version concurrency control: old copies are kept so that concurrent readers can continue against a stale snapshot, and they are deleted lazily after a retention period.<Ref name="delta-proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+The same retained versions make [time travel](</wiki/Time_travel_(SQL)>) and rollback possible. Expiration is therefore a trade-off between storage cost and metadata size on one side and how far back readers, streams and rollbacks can go on the other.<Ref name="ice-maint" /><Ref name="delta-batch" url="https://docs.delta.io/delta-batch/" title="Table batch reads and writes" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## Comparison across formats
+
+| | Apache Iceberg | Delta Lake | Apache Hudi |
+|---|---|---|---|
+| Unit of history | Snapshot in table metadata | Table version (a commit in `_delta_log`) | Instant on the timeline; file slices in each file group |
+| Operation that drops old versions from metadata | `expire_snapshots` (Java `expireSnapshots`)<Ref name="ice-proc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Log cleanup, run automatically each time a checkpoint is written<Ref name="delta-batch" /> | Archival moves older timeline entries into an archived log<Ref name="hudi-archive" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/config/HoodieArchivalConfig.java" title="HoodieArchivalConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Operation that deletes old data files | The same `expire_snapshots` call<Ref name="ice-proc" /> | `VACUUM`, run separately<Ref name="delta-util" url="https://docs.delta.io/delta-utility/" title="Table utility commands" publisher="Delta Lake" accessDate="2026-12-08" /> | The cleaner deletes older file slices<Ref name="hudi-clean" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/config/HoodieCleanConfig.java" title="HoodieCleanConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Default retention | Snapshots older than 5 days expire, keeping at least 1 (`history.expire.max-snapshot-age-ms` = 432000000, `history.expire.min-snapshots-to-keep` = 1)<Ref name="ice-config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Log: 30 days (`delta.logRetentionDuration`); removed data files: 7 days (`delta.deletedFileRetentionDuration`)<Ref name="delta-props" url="https://docs.delta.io/table-properties/" title="Delta table properties reference" publisher="Delta Lake" accessDate="2026-12-08" /> | Cleaner: file slices of the last 10 commits (`KEEP_LATEST_COMMITS`, `hoodie.clean.commits.retained` = 10)<Ref name="hudi-clean" />; archival: between 20 and 30 instants in the active timeline (`hoodie.keep.min.commits`, `hoodie.keep.max.commits`)<Ref name="hudi-archive" /> |
+| Other retention policies | Per branch and tag: `min-snapshots-to-keep`, `max-snapshot-age-ms`, `max-ref-age-ms`<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `VACUUM ... RETAIN n HOURS` for one run<Ref name="delta-util" /> | `KEEP_LATEST_BY_HOURS` (default 24 hours) or `KEEP_LATEST_FILE_VERSIONS` (default 3 slices per file group)<Ref name="hudi-clean" /><Ref name="hudi-policy" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/model/HoodieCleaningPolicy.java" title="HoodieCleaningPolicy.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Runs automatically | No; regular expiration is recommended<Ref name="ice-maint" /> | Log cleanup yes; `VACUUM` no<Ref name="delta-util" /> | Yes; cleaner and archival run after each commit by default (`hoodie.clean.automatic`, `hoodie.archive.automatic` = `true`)<Ref name="hudi-clean" /><Ref name="hudi-archive" /> |
+
+The main design difference is how the work is split. Iceberg removes a snapshot and the files only it needed in one operation. Delta Lake separates the two: history in the log is trimmed automatically, while data files wait for an explicit `VACUUM`.<Ref name="delta-batch" /> Hudi separates them too, but runs both services automatically by default.
+
+## Apache Iceberg
+
+The spec defines how a retention policy is applied. Starting from an empty set of snapshots to keep, expiration drops any reference other than `main` whose snapshot is older than `max-ref-age-ms`, keeps the snapshot of every remaining branch and tag, then walks each branch's ancestors and keeps them until a snapshot is both older than `max-snapshot-age-ms` and outside the first `min-snapshots-to-keep`. Every snapshot not in the set expires.<Ref name="ice-spec" /> Branches and tags never expire by default (`history.expire.max-ref-age-ms` is `Long.MAX_VALUE`), and the `main` branch never expires.<Ref name="ice-config" /> Tags can therefore keep chosen historical snapshots, for example for audits.<Ref name="ice-branch" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/branching.md" title="Branching and Tagging (docs/docs/branching.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The `expire_snapshots` Spark procedure removes snapshots and the data files uniquely required by them, and never removes files still required by a non-expired snapshot. Its `older_than` argument defaults to 5 days ago and `retain_last` to 1; when both are omitted, the table's expiration properties apply. The `clean_expired_metadata` option also removes partition specs and schemas that no snapshot references any more.<Ref name="ice-proc" />
+
+```sql
+-- Expire snapshots older than a timestamp, but keep the last 100
+CALL catalog_name.system.expire_snapshots('db.sample', TIMESTAMP '2021-06-30 00:00:00.000', 100);
+```
+
+The example is from the Iceberg Spark procedures documentation.<Ref name="ice-proc" /> Old metadata JSON files are handled separately, by `write.metadata.delete-after-commit.enabled` (default `false`) and `write.metadata.previous-versions-max` (default 100).<Ref name="ice-maint" />
+
+## Delta Lake
+
+Time travel to a Delta version needs both its log entries and its data files.<Ref name="delta-batch" /> Each time a checkpoint is written, Delta Lake removes log entries older than `delta.logRetentionDuration` (default `interval 30 days`). Data files are never deleted automatically; `VACUUM` deletes files that were removed from the table longer ago than `delta.deletedFileRetentionDuration` (default `interval 7 days`).<Ref name="delta-batch" /><Ref name="delta-props" /> The two defaults differ, so the log can describe versions whose data files `VACUUM` has already deleted; the documentation states that keeping 30 days of time travel after `VACUUM` requires setting `delta.deletedFileRetentionDuration` to `interval 30 days`.<Ref name="delta-batch" />
+
+Log cleanup works at checkpoint boundaries. The protocol's metadata cleanup keeps the newest checkpoint at or before the cutoff and every commit after it, and deletes older commits and checkpoints.<Ref name="delta-proto" /> Because a version can only be rebuilt from a checkpoint and the consecutive commits after it, cleanup can make some versions inside the retention interval unreachable; the documentation gives the example of a checkpoint at version 10, where deleting the entry for version 0 makes versions 1 to 9 unreachable.<Ref name="delta-batch" />
+
+```sql
+-- Keep 30 days of time travel even after VACUUM
+ALTER TABLE events SET TBLPROPERTIES (
+  'delta.logRetentionDuration' = 'interval 30 days',
+  'delta.deletedFileRetentionDuration' = 'interval 30 days'
+);
+VACUUM events;
+```
+
+## Apache Hudi
+
+Hudi has two retention services. The cleaner deletes older file slices, the versions of each file group written by earlier commits. Its default policy, `KEEP_LATEST_COMMITS`, keeps the slices written by the last 10 commits, and the setting's documentation notes that this also decides how much history incremental queries can read.<Ref name="hudi-clean" /> The archival service moves older entries from the active timeline into an archived log after each write, keeping the active timeline between 20 and 30 instants by default so that metadata overhead stays constant as the table grows.<Ref name="hudi-archive" />
+
+## Choosing a retention period
+
+The retention period must cover every reader that might still use an old version. The Delta Lake documentation states that `delta.deletedFileRetentionDuration` must be longer than the longest job that runs while `VACUUM` does, and longer than any pause of a streaming query that reads the table, or the stream may not be able to restart.<Ref name="delta-props" /> Expired versions are also gone for time travel and rollback in every format.<Ref name="ice-maint" /><Ref name="delta-util" />
+
+Expiration does not remove [orphan files](/wiki/Orphan_files), which no version ever referenced; those need a separate cleanup.<Ref name="ice-maint" />
+
+## See also
+
+- [Orphan files](/wiki/Orphan_files)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+- [Iceberg snapshot](/wiki/Iceberg_snapshot)
+- [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />

@@ -1,0 +1,96 @@
+---
+title: Write-audit-publish
+description: Write-audit-publish (WAP) is a data engineering pattern in which new data is written where consumers cannot see it, checked, and only then made visible in one step, so readers never see data that failed its checks.
+categories: [Concepts, Glossary terms, Table formats, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg branching, Spark configuration, Spark writes, Spark procedures and table configuration docs and the table spec (Appendix F) at apache-iceberg-1.12.0, UpdateSnapshotReferencesOperation.java at apache-iceberg-1.12.0, the Delta Lake utility documentation (shallow clone), and the Nessie Spark SQL and transactions guides at nessie-0.110.1
+infobox:
+  type: concept
+  also_known_as: WAP
+  field: Data engineering; table formats
+  key_parts: Write to an isolated location, audit with data quality checks, publish atomically
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) branches and WAP IDs; [Delta Lake](/wiki/Delta_Lake) shallow clones; [Project Nessie](/wiki/Project_Nessie) branches"
+  related: "[Iceberg branching and tagging](/wiki/Iceberg_branching_and_tagging), [Medallion architecture](/wiki/Medallion_architecture), [Iceberg snapshot](/wiki/Iceberg_snapshot)"
+navbox: true
+---
+
+**Write-audit-publish** (WAP) is a data engineering pattern in which new data is first written somewhere consumers cannot see it, then checked, and only then made visible in a single step. Readers therefore see either the old data or new data that passed its checks, never data that failed them. The three steps give the pattern its name: *write* the change in isolation, *audit* it with data quality checks, and *publish* it. In an [open lakehouse](/wiki/Open_lakehouse) the pattern is built on table format features that make the publish step a metadata operation: [Apache Iceberg](/wiki/Apache_Iceberg) has a WAP mode and [branches](/wiki/Iceberg_branching_and_tagging), [Delta Lake](/wiki/Delta_Lake) has shallow clones, and the [Project Nessie](/wiki/Project_Nessie) catalog has branches that span many tables.<Ref name="branching" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/branching.md" title="Branching and Tagging (docs/docs/branching.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="deltaclone" url="https://docs.delta.io/delta-utility/" title="Table utility commands (Shallow clone a Delta table)" publisher="Delta Lake" accessDate="2026-12-08" /><Ref name="nessietx" url="https://github.com/projectnessie/nessie/blob/nessie-0.110.1/site/docs/guides/transactions.md" title="Transactions (Nessie guides, nessie-0.110.1)" publisher="Project Nessie" accessDate="2026-12-08" />
+
+## The three steps
+
+1. **Write.** The job writes its output to a staging area that the production readers do not query: an unpublished snapshot, a branch, or a copy of the table.
+2. **Audit.** Checks run against the staged data: row counts, null and uniqueness checks, comparisons with the previous load, or business rules. If a check fails, the staged data is discarded or fixed, and consumers are not affected.
+3. **Publish.** The staged data becomes the production version. With a table format, this is ideally an atomic metadata change, such as moving a branch pointer, rather than a second copy of the data.
+
+The pattern differs from writing to a separate staging table and then copying rows into production with `INSERT` or `MERGE`. That approach also isolates unchecked data, but the publish step rewrites data and is a new write that can itself fail or race with other writers. The table format approaches below avoid some or all of that copy.
+
+## Approaches compared
+
+| | Iceberg WAP ID | Iceberg branch | Delta Lake shallow clone | Nessie branch |
+|---|---|---|---|---|
+| **Scope** | One table | One table | One table | Any number of tables in the catalog |
+| **Where the write goes** | A snapshot that is committed but not made current | A named branch of the table | A separate table whose metadata points at the source table's data files | A catalog branch |
+| **How to stage** | Table property `write.wap.enabled`, Spark property `spark.wap.id` | `write.wap.enabled`, `spark.wap.branch`, or the `branch_<name>` table identifier | `CREATE TABLE ... SHALLOW CLONE` | `CREATE BRANCH`, then `USE REFERENCE` |
+| **How to publish** | `publish_changes` procedure (cherry-picks the staged snapshot) | `fast_forward` procedure (moves `main` to the branch head) | Copy the changes back, for example with `MERGE INTO` | `MERGE BRANCH ... INTO main` |
+| **Publish rewrites data?** | No | No | Yes, the changes are written again to the source table | No |
+| **Limits** | Only append and dynamic overwrite snapshots can be published; fails if several snapshots share the WAP ID | Fast-forward requires `main` to be an ancestor of the branch head | The clone has its own history; vacuuming the source can break the clone | Requires Nessie as the catalog |
+
+<Ref name="sparkconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (docs/docs/spark-configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="writes" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-writes.md" title="Spark Writes (docs/docs/spark-writes.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="ffwd" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/UpdateSnapshotReferencesOperation.java" title="UpdateSnapshotReferencesOperation.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="deltaclone" /><Ref name="nessiesql" url="https://github.com/projectnessie/nessie/blob/nessie-0.110.1/site/docs/guides/sql.md" title="Nessie Spark SQL Extensions (Nessie guides, nessie-0.110.1)" publisher="Project Nessie" accessDate="2026-12-08" />
+
+## Apache Iceberg
+
+Iceberg has two ways to stage a write, both enabled by the table property `write.wap.enabled`, which defaults to `false`.<Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+**With a WAP ID.** When the Spark session sets `spark.wap.id`, the write produces a staged snapshot, and the snapshot's summary records the ID as `wap.id`.<Ref name="sparkconf" /><Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The `publish_changes` procedure then creates a new current snapshot from the staged one, leaving the original in place. Only append and dynamic overwrite snapshots can be published this way, and the call fails if more than one snapshot has the given WAP ID.<Ref name="procs" />
+
+```sql
+ALTER TABLE prod.db.orders SET TBLPROPERTIES ('write.wap.enabled' = 'true');
+SET spark.wap.id = 'load-2026-12-08';
+INSERT INTO prod.db.orders SELECT * FROM staging_orders;
+-- audit the staged snapshot, then:
+CALL prod.system.publish_changes('db.orders', 'load-2026-12-08');
+```
+
+**With a branch.** When the session sets `spark.wap.branch`, writes commit to that branch, and readers of `main` do not see them. After the audit, the `fast_forward` procedure moves `main` to the head of the branch.<Ref name="branching" /><Ref name="writes" /> A branch can hold any kind of write, including `MERGE`, `UPDATE` and `DELETE`, and its retention period lets snapshot expiration clean it up later.<Ref name="writes" /><Ref name="branching" />
+
+```sql
+ALTER TABLE prod.db.orders SET TBLPROPERTIES ('write.wap.enabled' = 'true');
+ALTER TABLE prod.db.orders CREATE BRANCH `audit` RETAIN 7 DAYS;
+SET spark.wap.branch = audit;
+MERGE INTO prod.db.orders t USING updates u ON t.id = u.id
+  WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *;
+-- audit with: SELECT ... FROM prod.db.orders VERSION AS OF 'audit'
+CALL prod.system.fast_forward('prod.db.orders', 'main', 'audit');
+```
+
+Fast-forward succeeds only when the current `main` snapshot is an ancestor of the branch head, which is the case when no one has committed to `main` since the branch was created.<Ref name="ffwd" /> If other writers committed to `main` in the meantime, the branch's changes have to be reapplied on top of the new `main` instead.
+
+## Delta Lake
+
+Delta Lake has no branches. The closest feature is the shallow clone, available from Delta Lake 2.3: `CREATE TABLE ... SHALLOW CLONE` makes a new table whose metadata references the source table's data files, so no data is copied. Changes to the clone do not affect the source.<Ref name="deltaclone" /> The Delta documentation describes using a shallow clone to test a workflow on production data, running validations on the clone, and then applying the changes to the production table with `MERGE INTO`.<Ref name="deltaclone" />
+
+That publish step is a new write to the production table, not a pointer move, so the Delta approach is closer to the staging table pattern than to Iceberg's. The clone also has an independent history that starts at version 0, and running `VACUUM` on the source table can delete files that the clone still references.<Ref name="deltaclone" />
+
+## Project Nessie
+
+[Project Nessie](/wiki/Project_Nessie) versions the catalog rather than one table. A job creates a Nessie branch, writes to any number of tables on it, and merges the branch into `main`; the Nessie documentation describes the merge as exposing a sequence of commits on one branch as a single consistent view to other users.<Ref name="nessietx" /> This gives write-audit-publish across tables, for example a fact table and its dimension tables published together. In Spark with the Nessie SQL extensions:<Ref name="nessiesql" />
+
+```sql
+CREATE BRANCH IF NOT EXISTS etl IN nessie FROM main;
+USE REFERENCE etl IN nessie;
+-- write to several tables, run audits
+MERGE BRANCH etl INTO main IN nessie;
+```
+
+## See also
+
+- [Iceberg branching and tagging](/wiki/Iceberg_branching_and_tagging)
+- [Iceberg snapshot](/wiki/Iceberg_snapshot)
+- [Project Nessie](/wiki/Project_Nessie)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Medallion architecture](/wiki/Medallion_architecture)
+
+## References
+
+<References />

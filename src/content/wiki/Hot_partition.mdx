@@ -1,0 +1,44 @@
+---
+title: Hot partition
+description: A hot partition is a partition of a stream, a table or an object-storage prefix that receives a disproportionate share of the reads or writes, so its own capacity limits the whole resource.
+categories: [Concepts, Glossary terms, Object storage, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: "the Amazon Kinesis Data Streams Developer Guide, Decide on a strategy for resharding; the Amazon S3 User Guide, Best practices design patterns (optimizing Amazon S3 performance); the Apache Iceberg configuration page (write.object-storage.enabled); the Apache Kafka 4.4 introduction (keys and partitions)"
+infobox:
+  type: concept
+  also_known_as: Hot shard, hot key, hot prefix
+  field: Distributed storage and streaming
+  key_parts: Traffic per partition, partition key or key prefix, capacity per partition, resharding or key redesign
+  implementations: Kinesis shards, Kafka partitions, object-storage key prefixes
+  related: "[Data skew](/wiki/Data_skew), [Salting](/wiki/Salting), [Partition](/wiki/Partition), [Small files problem](/wiki/Small_files_problem)"
+navbox: true
+---
+
+A **hot partition** is a partition of a stream, a table or an object-storage prefix that receives a disproportionate share of the reads or writes, so that its capacity limits the throughput of the whole resource while the other partitions stay underused. The term is used for [Kafka](/wiki/Apache_Kafka) partitions, Amazon Kinesis shards and the key prefixes of object storage.
+
+## How it differs from data skew
+
+[Data skew](/wiki/Data_skew) describes uneven amounts of data or work across the tasks of a computation. A hot partition describes uneven traffic across the partitions of a stored or streamed resource, and it is a question of load on one part of the system. Skewed data can cause a hot partition, but so can even data with uneven access, such as one key that receives most of the writes.
+
+## Streams: keys that concentrate records
+
+In Kinesis, each record has a partition key, which is hashed to a hash key that falls within one shard's range. AWS notes that Kinesis Data Streams uses MD5 to compute the hash key from the partition key, and that shards receiving much more data than expected are called hot shards. The AWS guidance is to split a hot shard, which adds capacity for the hash keys that target it.<Ref name="kinesis" url="https://docs.aws.amazon.com/streams/latest/dev/kinesis-using-sdk-java-resharding-strategies.html" title="Decide on a strategy for resharding (Amazon Kinesis Data Streams Developer Guide)" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+Kafka keeps all events with the same key in the same partition, so a key that carries most of the traffic makes its partition hot. Kafka's introduction states that events with the same event key are written to the same partition.<Ref name="kafka-intro" url="https://kafka.apache.org/44/getting-started/introduction/" title="Introduction (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+## Object storage: request limits per prefix
+
+Amazon S3 supports at least 3,500 PUT, COPY, POST and DELETE requests, and 11,000 GET and HEAD requests, per second per partitioned prefix, and it scales for prefixes that receive high request rates. Scaling is gradual, and requests can receive 503 (Slow Down) errors until it completes. A prefix is the leading part of an object key, and S3 does not treat `/` as special, so folder-like paths do not by themselves raise the rate.<Ref name="s3" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance.html" title="Best practices design patterns: optimizing Amazon S3 performance" publisher="Amazon Web Services" accessDate="2026-12-08" /> A common remedy is to add a hash-derived character to the start of the key, which spreads the requests over more prefixes; see [salting](/wiki/Salting).
+
+Iceberg has a table property for this case. When `write.object-storage.enabled` is set, the object-storage location provider adds a hash component to data file paths. Its default is `false`.<Ref name="iceberg-config" url="https://iceberg.apache.org/docs/latest/configuration/" title="Configuration (Apache Iceberg latest documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Data skew](/wiki/Data_skew)
+- [Salting](/wiki/Salting)
+- [Partition](/wiki/Partition)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />

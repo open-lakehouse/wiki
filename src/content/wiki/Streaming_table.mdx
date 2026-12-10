@@ -1,0 +1,82 @@
+---
+title: Streaming table
+description: In Spark Declarative Pipelines, a streaming table is a dataset written by one or more streaming flows, each of which processes only the data that has arrived since the previous run and appends it to the table.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-08"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide and, at tag v4.3.0, python/pyspark/pipelines/api.py and FlowExecution.scala, TriggeredGraphExecution.scala and DatasetManager.scala in sql/pipelines
+infobox:
+  type: concept
+  also_known_as: ST
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: One or more streaming flows, a checkpoint per flow, append writes, full refresh
+  implementations: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  related: "[Materialized view](/wiki/Materialized_view), [Structured Streaming](/wiki/Structured_Streaming), [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), a **streaming table** is a dataset written by one or more streaming flows, each of which processes only the data that has arrived since the previous run and appends it to the table.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> It is the SDP dataset type for [incremental processing](/wiki/Incremental_processing), and the counterpart of the [materialized view](/wiki/Materialized_view), which SDP recomputes on every run. Under the hood, each flow into a streaming table is a [Structured Streaming](/wiki/Structured_Streaming) query with its own checkpoint. SDP, and with it the streaming table, was added in Spark 4.1.0.<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Defining a streaming table
+
+SDP has three dataset types: streaming tables, materialized views and temporary views.<Ref name="sdp" /> A streaming table can be declared in three ways:
+
+- In SQL, `CREATE STREAMING TABLE name AS SELECT ... FROM STREAM source`. The `STREAM` keyword gives the source streaming semantics, and the statement creates both the table and a flow into it.<Ref name="sdp" />
+- In Python, a function decorated with `@dp.table` that returns a streaming DataFrame, for example from `spark.readStream`. The source can be any format that `spark.readStream` supports, including Kafka.<Ref name="sdp" />
+- Without a query, with `dp.create_streaming_table("name")` or `CREATE STREAMING TABLE name;`, and then fed by separate flows.<Ref name="sdp" />
+
+A streaming table can have several flows. `@dp.append_flow(target=...)` in Python and `CREATE FLOW ... AS INSERT INTO ...` in SQL each add a streaming flow that appends to the same table, for example to merge regional feeds into one table.<Ref name="sdp" /> An [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) flow also writes to a streaming table, but that table must have no other flows.<Ref name="sdp" />
+
+## How a run updates it
+
+At the v4.3.0 tag, SDP runs each streaming flow into a table as a Structured Streaming query in append output mode, with a checkpoint location under the pipeline's `storage` directory.<Ref name="flowexec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowExecution.scala" title="FlowExecution.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="sdp" /> A `spark-pipelines run` starts these queries with the available-now [trigger](</wiki/Trigger_(Structured_Streaming)>), so each run processes the data available at its start and then stops.<Ref name="trig" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecution.scala" title="TriggeredGraphExecution.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The checkpoint remembers how far each source has been read, so the next run starts where the previous one ended.
+
+On a normal run, SDP keeps the streaming table's existing data and merges its schema with the schema the flows produce. A **full refresh** (`spark-pipelines run --full-refresh name`, or `--full-refresh-all`) clears the table's data and its checkpoints, so its flows start again from each source's configured starting position (for Kafka, the `startingOffsets` option).<Ref name="sskafka" url="https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-kafka-integration.html" title="Structured Streaming + Kafka Integration Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="sdp" /> A full refresh is needed, for example, after changing the keys of an AUTO CDC flow.<Ref name="sdp" />
+
+## Streaming table and materialized view compared
+
+|  | Streaming table | Materialized view |
+|---|---|---|
+| **Written by** | One or more streaming flows<Ref name="sdp" /> | Exactly one batch flow<Ref name="sdp" /> |
+| **Source read as** | A stream (`spark.readStream`, `STREAM(...)`)<Ref name="sdp" /> | A batch (`spark.read`, a table)<Ref name="sdp" /> |
+| **Normal run** | Processes only new input and appends it; existing rows stay<Ref name="dsm" /><Ref name="flowexec" /> | Truncates the table and recomputes the whole result<Ref name="dsm" /> |
+| **State** | A streaming checkpoint per flow<Ref name="sdp" /> | None between runs |
+| **Effect of changing the query** | Applies only to data read from then on, unless fully refreshed | Applies to the whole result on the next run |
+| **Typical use** | Ingesting files or Kafka topics; append-only event tables; AUTO CDC targets | Joins and aggregations that must reflect all current input |
+
+The choice follows from the difference. A streaming table is cheap to update because it reads only new data, but rows already written are not revisited: if an earlier row is wrong or the logic changes, the table needs a full refresh. A materialized view always reflects its query over all current input, at the cost of recomputing it on every run in Spark 4.3.0.<Ref name="dsm" />
+
+## Example
+
+A pipeline that ingests a Kafka topic into a streaming table and summarizes it in a materialized view:
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+
+@dp.table
+def raw_orders() -> DataFrame:
+    return (
+        spark.readStream.format("kafka")
+        .option("kafka.bootstrap.servers", "broker:9092")
+        .option("subscribe", "orders")
+        .load()
+    )
+
+@dp.materialized_view
+def orders_per_partition() -> DataFrame:
+    return spark.table("raw_orders").groupBy("partition").count()
+```
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Materialized view](/wiki/Materialized_view)
+- [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+
+## References
+
+<References />

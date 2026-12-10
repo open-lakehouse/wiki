@@ -1,0 +1,124 @@
+---
+title: Unstructured data processing
+description: Unstructured data processing is the work of turning documents such as PDFs, slide decks, scanned images and emails into structured records, such as text, tables and metadata, that can be stored in tables and queried.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the Apache Spark 4.3.0 binary file data source guide; the Docling README, usage docs and docling/chunking at tag v2.157.0; the Unstructured open source partitioning and chunking docs and unstructured/chunking/base.py at tag 0.27.39; the Apache Tika home page and news; the Tesseract README and releases
+infobox:
+  type: concept
+  also_known_as: Document ingestion, document ETL
+  field: Data engineering, information retrieval
+  key_parts: File ingestion, parsing and OCR, element extraction, chunking, enrichment, storage in tables
+  implementations: Docling, Unstructured, Apache Tika, Tesseract
+  related: "[Document parsing](/wiki/Document_parsing), [Chunking (RAG)](</wiki/Chunking_(RAG)>), [Medallion architecture](/wiki/Medallion_architecture), [Variant type](/wiki/Variant_type)"
+navbox: true
+---
+
+**Unstructured data processing** is the work of turning documents such as PDFs, slide decks, scanned images and emails into structured records, such as text, tables and metadata, that can be stored in tables and queried. In a lakehouse, the raw files sit in object storage, and a pipeline parses them into rows of an [open table format](/wiki/Open_table_format) such as [Delta Lake](/wiki/Delta_Lake) or [Apache Iceberg](/wiki/Apache_Iceberg). The resulting tables feed search, analytics and [retrieval-augmented generation](/wiki/Retrieval-augmented_generation) (RAG).
+
+## What "unstructured" means
+
+Structured data already has a schema: rows and typed columns. Semi-structured data, such as JSON, carries its own field names and can be stored as-is in a [Variant](/wiki/Variant_type) or struct column. Unstructured data has no schema a query engine can read: a PDF contract, a scanned invoice or a recorded call is a sequence of bytes whose meaning is in its layout, text and images. Processing it means extracting that meaning into fields.
+
+The output is rarely a single value per file. A parser usually returns a list of **elements** (titles, paragraphs, list items, tables, figures, headers and footers), each with metadata such as the page it came from. The open source `unstructured` library, for example, returns a list of `Element` objects with types such as `Title`, `NarrativeText`, `ListItem` and `Table`.<Ref name="unst-part" url="https://docs.unstructured.io/open-source/core-functionality/partitioning" title="Partitioning" publisher="Unstructured" accessDate="2026-12-08" />
+
+## Pipeline stages
+
+A typical pipeline has these stages. Each can be a separate job, and each writes a table, so that a failed or improved stage can be rerun without starting over.
+
+| Stage | Input | Output |
+|---|---|---|
+| Ingest | Files in object storage | One row per file: path, size, modification time, raw bytes |
+| Parse | Raw bytes | Text, layout elements and tables per file; OCR for scanned pages |
+| Chunk | Parsed elements | Passages sized for an embedding or language model |
+| Enrich | Chunks | Embeddings, summaries, extracted entities, classifications |
+| Serve | Enriched tables | A [vector search](/wiki/Vector_search) index, a SQL table, or both |
+
+In [medallion architecture](/wiki/Medallion_architecture) terms, the table of raw files and their bytes is a bronze table, the parsed elements are silver, and chunks, embeddings and extracted fields used by applications are gold.
+
+## Ingesting files on a lakehouse
+
+[Apache Spark](/wiki/Apache_Spark) has had a binary file data source since Spark 3.0. It reads each file as one record with the columns `path`, `modificationTime`, `length` and `content`, where `content` holds the raw bytes. The `pathGlobFilter` option selects files by name pattern. The source is read-only: it cannot write a DataFrame back to files.<Ref name="binfile" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-binaryFile.html" title="Binary File Data Source (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Because the whole file is held in one `BinaryType` value, the binary file source suits documents of moderate size. Very large files, such as long videos, are usually referenced by path and processed by a job that streams them instead.
+
+## Parsing
+
+<Main to={["Document parsing"]} />
+
+Parsing turns bytes into elements. Born-digital formats (DOCX, HTML, PDFs with a text layer) can be parsed directly. Scanned pages and images need optical character recognition (OCR), and PDFs need layout analysis to recover reading order, columns and tables. Open source tools in common use include the following.
+
+- **Docling**, started by IBM Research Zurich, hosted by the LF AI & Data Foundation and released under the MIT license. Docling parses PDF, DOCX, PPTX, XLSX, HTML, images and other formats, and exports Markdown, HTML and lossless JSON.<Ref name="docling" url="https://github.com/docling-project/docling/blob/v2.157.0/README.md" title="Docling README (v2.157.0)" publisher="GitHub" accessDate="2026-12-08" />
+- **Unstructured**, an Apache 2.0 Python library whose `partition` function detects a file's type and routes it to a format-specific partitioner.<Ref name="unst-repo" url="https://github.com/Unstructured-IO/unstructured" title="Unstructured-IO/unstructured" publisher="GitHub" accessDate="2026-12-08" /><Ref name="unst-part" />
+- **Apache Tika**, an Apache Software Foundation toolkit that detects and extracts metadata and text from over a thousand file types through one interface.<Ref name="tika" url="https://tika.apache.org/" title="Apache Tika" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Tesseract**, an Apache 2.0 OCR engine that the other tools can call for scanned pages.<Ref name="tess" url="https://github.com/tesseract-ocr/tesseract" title="tesseract-ocr/tesseract" publisher="GitHub" accessDate="2026-12-08" />
+
+## Example: parsing PDFs into a table with Spark
+
+The following PySpark code reads PDFs with the binary file source, converts each one to Markdown with Docling inside a [pandas UDF](/wiki/Pandas_UDF), and writes the result to a table. Docling's `DocumentStream` accepts a file name and a byte stream, so the bytes from the `content` column can be converted without writing them to local disk.<Ref name="docling-adv" url="https://github.com/docling-project/docling/blob/v2.157.0/docs/usage/advanced_options.md" title="Advanced options (Docling v2.157.0)" publisher="GitHub" accessDate="2026-12-08" /><Ref name="binfile" />
+
+```python
+from io import BytesIO
+
+import pandas as pd
+from pyspark.sql.functions import col, pandas_udf
+
+
+@pandas_udf("string")
+def to_markdown(paths: pd.Series, contents: pd.Series) -> pd.Series:
+    from docling.datamodel.base_models import DocumentStream
+    from docling.document_converter import DocumentConverter
+
+    converter = DocumentConverter()
+    out = []
+    for path, data in zip(paths, contents):
+        name = path.rsplit("/", 1)[-1]
+        result = converter.convert(DocumentStream(name=name, stream=BytesIO(data)))
+        out.append(result.document.export_to_markdown())
+    return pd.Series(out)
+
+
+docs = (
+    spark.read.format("binaryFile")
+    .option("pathGlobFilter", "*.pdf")
+    .load("s3://example-bucket/contracts/")
+)
+
+docs.select("path", "modificationTime", to_markdown(col("path"), col("content")).alias("markdown")) \
+    .write.mode("append").saveAsTable("silver.contract_text")
+```
+
+Creating the converter once per batch, rather than once per row, avoids reloading its models for every file. Parsing with layout and OCR models is far slower than reading [Apache Parquet](/wiki/Apache_Parquet), so production pipelines usually process only new or changed files, keyed on `path` and `modificationTime`.
+
+## Chunking and enrichment
+
+<Main to={["Chunking (RAG)"]} />
+
+Parsed text is usually too long to embed or to pass to a model in one piece, so it is split into chunks. Parsers often ship chunkers that use the document structure they recovered. In `unstructured`, the `by_title` strategy starts a new chunk at each `Title` element and never mixes text from two sections in one chunk; the hard maximum chunk size, `max_characters`, defaults to 500 characters.<Ref name="unst-chunk" url="https://docs.unstructured.io/open-source/core-functionality/chunking" title="Chunking" publisher="Unstructured" accessDate="2026-12-08" /><Ref name="unst-base" url="https://github.com/Unstructured-IO/unstructured/blob/0.27.39/unstructured/chunking/base.py" title="unstructured/chunking/base.py (0.27.39)" publisher="GitHub" accessDate="2026-12-08" /> Docling's `HybridChunker` splits and merges chunks to fit a tokenizer's limit.<Ref name="docling-chunk" url="https://docling-project.github.io/docling/concepts/chunking/" title="Chunking" publisher="Docling" accessDate="2026-12-08" />
+
+Enrichment then adds columns: embeddings for [vector search](/wiki/Vector_search), or fields extracted by a language model, such as the parties and dates of a contract. Many engines let SQL call a model for this step; see [LLM functions in SQL](/wiki/LLM_functions_in_SQL).
+
+## Storing the results
+
+Keeping each stage as a table gives the usual lakehouse properties to document data. A parse can be rerun with a newer parser version into a new table and compared with the old one. [Time travel](</wiki/Time_travel_(SQL)>) shows what text an application saw at a given time, and a [data catalog](/wiki/Data_catalog) can govern access to the parsed text in the same way as other tables, which matters when the source documents contain personal data.
+
+Useful columns to keep alongside the text include the source path and modification time, the page number and element type, the parser name and version, and a hash of the source bytes. These let a pipeline detect changed files, trace a chunk back to its page, and decide which rows to rebuild after a parser upgrade.
+
+## Limitations
+
+- **Quality varies by document.** OCR errors, merged columns and broken tables flow into every later stage. Tools document trade-offs between speed and fidelity: in `unstructured`, the `fast` strategy extracts embedded text with pdfminer, while `hi_res` runs a layout model and is the only strategy that extracts tables from PDFs.<Ref name="unst-part" />
+- **Cost.** Layout and OCR models need far more compute per byte than columnar reads, and some need GPUs.
+- **Model licenses.** A tool's code license does not cover every model it downloads; Docling's README says model licenses are found in the original packages.<Ref name="docling" />
+
+## See also
+
+- [Document parsing](/wiki/Document_parsing)
+- [Chunking (RAG)](</wiki/Chunking_(RAG)>)
+- [LLM functions in SQL](/wiki/LLM_functions_in_SQL)
+- [Medallion architecture](/wiki/Medallion_architecture)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+
+## References
+
+<References />

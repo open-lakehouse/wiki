@@ -1,0 +1,80 @@
+---
+title: Three-level namespace
+description: A three-level namespace is the naming scheme catalog.schema.table, in which a table's full name names the catalog that holds it, a schema inside that catalog, and the table. Engines and catalogs map the three levels differently.
+categories: [Concepts, Glossary terms, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: the v4.3.0 tag of apache/spark (Identifier.java, V2SessionCatalog.scala, SQLConf.scala), the Trino 484 concepts, USE and metastore docs, the DuckDB 2.0 ATTACH and Iceberg extension docs, the Unity Catalog v0.7.0 docs (quickstart, Spark and Trino integrations), rest-catalog-open-api.yaml at apache-iceberg-1.12.0, the Apache Polaris 1.9.1 docs, and the Apache Hive language manual (DDL) and MetastoreConf.java at rel/release-4.2.1
+infobox:
+  type: concept
+  also_known_as: Three-part name, catalog.schema.table
+  field: Metadata management
+  key_parts: Catalog, schema (also called database or namespace), table or other object
+  implementations: "[Trino](/wiki/Trino), [Apache Spark](/wiki/Apache_Spark), [DuckDB](/wiki/DuckDB), [Unity Catalog](/wiki/Unity_Catalog)"
+  related: "[Data catalog](/wiki/Data_catalog), [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Hive Metastore](/wiki/Hive_Metastore)"
+navbox: true
+---
+
+A **three-level namespace** is the naming scheme `catalog.schema.table`, in which a table's full name names the catalog that holds it, a schema inside that catalog, and the table. [Trino](/wiki/Trino), [Apache Spark](/wiki/Apache_Spark), [DuckDB](/wiki/DuckDB) and [Unity Catalog](/wiki/Unity_Catalog) all use names of this shape, so a query can join tables from different catalogs in one statement. The three words do not mean the same thing everywhere: in an engine the first level is usually a connection configured in that engine, while in a [data catalog](/wiki/Data_catalog) it is an object stored in the catalog service, and some systems use two levels or allow any number. This page compares how the levels are defined and mapped.
+
+## The three levels
+
+- **Catalog.** The top level. In Trino a catalog is a set of configuration properties for one data source, defined in a properties file whose name becomes the catalog name.<Ref name="trinoconcepts" url="https://trino.io/docs/current/overview/concepts.html" title="Trino concepts (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> In Unity Catalog a catalog is the first of three levels stored in the catalog service.<Ref name="ucquick" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/quickstart.md" title="Unity Catalog quickstart (v0.7.0)" publisher={"Unity Catalog (LF AI & Data)"} accessDate="2026-12-08" />
+- **Schema.** A group of tables inside a catalog. Other systems call it a database (Hive, where `SCHEMA` and `DATABASE` are interchangeable)<Ref name="hiveddl" url="https://hive.apache.org/docs/latest/language/languagemanual-ddl/" title="LanguageManual DDL" publisher="Apache Software Foundation" accessDate="2026-12-08" /> or a namespace (Spark's catalog API, Apache Iceberg and Apache Polaris).<Ref name="sparkident" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/java/org/apache/spark/sql/connector/catalog/Identifier.java" title="Identifier.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="polarisent" url="https://polaris.apache.org/releases/1.9.1/entities/" title="Entities (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Object.** A table, view or, in Unity Catalog, another asset such as a volume or function.<Ref name="ucquick" />
+
+## Comparison across engines and catalogs
+
+| System | Full name | What the first level is | Levels between catalog and object | Default when a name is not qualified |
+|---|---|---|---|---|
+| [Trino](/wiki/Trino) | `catalog.schema.table`; fully qualified names are always rooted in a catalog<Ref name="trinoconcepts" /> | A catalog configured in Trino from a properties file<Ref name="trinoconcepts" /> | One (schema). Nested Iceberg REST namespaces need `iceberg.rest-catalog.nested-namespace-enabled`, default false<Ref name="trinometa" url="https://trino.io/docs/current/object-storage/metastores.html" title="Metastores (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> | The session's catalog and schema, set with `USE catalog.schema`<Ref name="trinouse" url="https://trino.io/docs/current/sql/use.html" title="USE (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> |
+| [Apache Spark](/wiki/Apache_Spark) | `catalog.namespace.table` | A catalog plugin registered with `spark.sql.catalog.<name>`; see [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>) | Any number: an identifier's namespace is an array of names<Ref name="sparkident" />; the built-in session catalog `spark_catalog` accepts exactly one level (the database)<Ref name="v2session" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V2SessionCatalog.scala" title="V2SessionCatalog.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `spark.sql.defaultCatalog`, which defaults to the session catalog `spark_catalog`<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [DuckDB](/wiki/DuckDB) | `catalog.schema.table`<Ref name="duckattach" url="https://duckdb.org/docs/2.0/sql/statements/attach.html" title="ATTACH and DETACH (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> | An attached database, such as a DuckDB file or an Iceberg REST catalog attached with `ATTACH ... (TYPE iceberg)`<Ref name="duckice" url="https://duckdb.org/docs/2.0/core_extensions/iceberg/overview.html" title="Iceberg Extension (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> | One (schema). Iceberg namespaces appear as schemas; nested namespaces need `SUPPORT_NESTED_NAMESPACES`, default false<Ref name="duckiceopt" url="https://duckdb.org/docs/2.0/core_extensions/iceberg/iceberg_options.html" title="Iceberg Options (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> | The default database and its schema `main`, changed with `USE`<Ref name="duckattach" /> |
+| [Unity Catalog](/wiki/Unity_Catalog) (open source) | `catalog.schema.asset` | A catalog stored in Unity Catalog<Ref name="ucquick" /> | Exactly one (schema)<Ref name="ucquick" /> | Set by the engine that connects |
+| [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) specification | `namespace.table`, with no catalog level in the name | Not part of the name; a client picks a catalog by its configuration, and a server can use the optional `{prefix}` path segment for one catalog per prefix<Ref name="irc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="Apache Iceberg REST Catalog API (rest-catalog-open-api.yaml, tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | One or more; parts of a multipart namespace are joined by the `namespace-separator`, by default the unit separator byte `0x1F` (`%1F` in URLs)<Ref name="irc" /> | n/a |
+| [Apache Polaris](/wiki/Apache_Polaris) | Catalog, then namespaces, then table | A catalog stored in Polaris; Iceberg clients select it with the `warehouse` property<Ref name="polarisuse" url="https://polaris.apache.org/releases/1.9.1/getting-started/using-polaris/" title="Using Polaris (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Any number; `a.b.c.d.e.f.g` is a valid namespace<Ref name="polarisent" /> | Set by the engine that connects |
+| [Apache Hive](/wiki/Apache_Hive) and the [Hive Metastore](/wiki/Hive_Metastore) | `database.table` in HiveQL<Ref name="hiveddl" /> | The metastore also has catalogs; `metastore.catalog.default` (default `hive`) is used when none is given<Ref name="msconf" url="https://github.com/apache/hive/blob/rel/release-4.2.1/standalone-metastore/metastore-common/src/main/java/org/apache/hadoop/hive/metastore/conf/MetastoreConf.java" title="MetastoreConf.java (rel/release-4.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | One (database) | The database chosen with `USE database_name`<Ref name="hiveddl" /> |
+
+## Mapping one namespace onto another
+
+When an engine connects to a catalog service, the engine's own first level absorbs the connection, and the service's levels must fit into what is left.
+
+**A two-level source in a three-level engine.** A Hive Metastore exposes databases and tables. Configured as a Trino catalog, a Hive database becomes a Trino schema,<Ref name="trinoconcepts" /> and in Spark the session catalog `spark_catalog` maps one-level namespaces to Hive databases.<Ref name="v2session" />
+
+**A three-level service in a three-level engine.** Unity Catalog's Spark connector registers one Unity Catalog catalog under one Spark catalog name: the documented configuration sets `spark.sql.catalog.<name>` to `io.unitycatalog.spark.UCSingleCatalog` for a single catalog name, and `spark.sql.defaultCatalog` to that name.<Ref name="ucspark" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/integrations/unity-catalog-spark.md" title="Unity Catalog Apache Spark integration (v0.7.0)" publisher={"Unity Catalog (LF AI & Data)"} accessDate="2026-12-08" /> Spark's catalog name and the Unity Catalog name then line up level for level.
+
+**A three-level service through the Iceberg REST API.** The Iceberg REST specification has no catalog level, so a service's catalog and schema can end up together inside the engine's schema. Unity Catalog's Trino guide configures a Trino catalog named `iceberg` against Unity Catalog's Iceberg REST endpoint and queries a table as `iceberg."unity.default".marksheet_uniform`: the Unity Catalog catalog `unity` and schema `default` form one quoted Trino schema name.<Ref name="uctrino" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/integrations/unity-catalog-trino.md" title="Unity Catalog Trino integration (v0.7.0)" publisher={"Unity Catalog (LF AI & Data)"} accessDate="2026-12-08" />
+
+**Nested namespaces in a fixed-depth engine.** Polaris and the Iceberg REST specification allow namespaces of any depth, while Trino and DuckDB have one schema level. Both engines treat nested namespaces as an opt-in setting, off by default.<Ref name="trinometa" /><Ref name="duckiceopt" />
+
+## Example
+
+The same Iceberg table reached from three engines, assuming each has a catalog connection named `lake` to the same Iceberg REST catalog and the table sits in namespace `sales`:
+
+```sql
+-- Spark SQL (catalog registered as spark.sql.catalog.lake)
+SELECT * FROM lake.sales.orders;
+
+-- Trino (catalog defined in etc/catalog/lake.properties)
+SELECT * FROM lake.sales.orders;
+
+-- DuckDB
+ATTACH 'warehouse' AS lake (TYPE iceberg, URI 'https://catalog.example.com');
+SELECT * FROM lake.sales.orders;
+```
+
+The name `lake` exists only in each engine's configuration. The catalog service sees the namespace `sales` and the table `orders`.
+
+## See also
+
+- [Data catalog](/wiki/Data_catalog)
+- [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Apache Polaris](/wiki/Apache_Polaris)
+- [Multi-engine access](/wiki/Multi-engine_access)
+- [Catalog federation](/wiki/Catalog_federation)
+
+## References
+
+<References />

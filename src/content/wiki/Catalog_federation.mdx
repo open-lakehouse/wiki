@@ -1,0 +1,75 @@
+---
+title: Catalog federation
+description: Catalog federation is the practice of making the tables of one or more external catalogs, such as a Hive Metastore, AWS Glue or another Iceberg REST catalog, visible and governed through a second catalog, without copying the data or moving the metadata's source of truth.
+categories: [Concepts, Glossary terms, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: the Apache Polaris federation guides, FeatureConfiguration.java and CHANGELOG.md at tag apache-polaris-1.9.1; api/all.yaml and roadmap.md of Unity Catalog OSS (v0.7.0 and main); the Databricks pages "Connect to external databases and catalogs" and "What is catalog federation?"; the Apache Gravitino v2.0.0 overview, catalogs, Iceberg REST service, Hudi catalog and authorization pushdown docs
+infobox:
+  type: concept
+  also_known_as: Metadata federation, federated catalog, foreign catalog, external catalog
+  field: Data governance
+  key_parts: Connection to a remote catalog, local catalog object that represents it, access control in the federating catalog, storage access for the remote tables
+  implementations: "[Apache Polaris](/wiki/Apache_Polaris), [Unity Catalog](/wiki/Unity_Catalog) (Databricks), [Apache Gravitino](/wiki/Apache_Gravitino)"
+  related: "[Data catalog](/wiki/Data_catalog), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Hive Metastore](/wiki/Hive_Metastore), [Credential vending](/wiki/Credential_vending)"
+navbox: true
+---
+
+**Catalog federation** is the practice of making the tables of one or more external catalogs, such as a [Hive Metastore](/wiki/Hive_Metastore), [AWS Glue](/wiki/AWS_Glue_Data_Catalog) or another [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), visible and governed through a second catalog, without copying the data or moving the metadata's source of truth. Engines connect to the federating catalog only, and it forwards metadata requests to the remote catalog, applies its own access control and gives the engines access to the files. Organizations use it to migrate between catalogs step by step, or to govern several catalogs from one place. The word means different things in different products, so this page compares how [Apache Polaris](/wiki/Apache_Polaris), [Unity Catalog](/wiki/Unity_Catalog) and [Apache Gravitino](/wiki/Apache_Gravitino) use it.
+
+## What federation is not
+
+Catalog federation is about metadata. The federating catalog does not run queries; engines still read the table files from object storage. This separates it from **query federation**, in which a query engine pushes queries down to external databases over JDBC or another protocol. Databricks documents the two side by side: query federation pushes work to the remote database, while catalog federation runs queries directly against object storage on Databricks compute.<Ref name="dbxfed" url="https://docs.databricks.com/aws/en/query-federation/" title="Connect to external databases and catalogs" publisher="Databricks" accessDate="2026-12-08" />
+
+Federation is also not migration. The remote catalog stays the source of truth for the federated tables. Polaris describes the federated system as remaining "the source of truth for the metadata", and Gravitino says it does not copy the objects it connects to.<Ref name="polfed" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/federation/_index.md" title="Federation (Apache Polaris docs, tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="gravcat" url="https://github.com/apache/gravitino/blob/v2.0.0/docs/catalogs-and-schemas.md" title="Catalogs and Schemas (Apache Gravitino v2.0.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Comparison
+
+|  | Apache Polaris 1.9.1 | Unity Catalog OSS 0.7.0 | Unity Catalog on Databricks | Apache Gravitino 2.0.0 |
+|---|---|---|---|---|
+| **Name used** | External (federated) catalog with a connection<Ref name="polrest" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/federation/iceberg-rest-federation.md" title="Iceberg REST Federation (Apache Polaris docs, tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Not implemented | Foreign catalog, through a connection<Ref name="dbxfed" /> | Catalog inside a metalake<Ref name="gravov" url="https://github.com/apache/gravitino/blob/v2.0.0/docs/overview.md" title="Overview (Apache Gravitino v2.0.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Remote catalogs** | Iceberg REST, Hive Metastore, Hadoop catalog, BigQuery Metastore<Ref name="polfed" /> | None<Ref name="ucapi" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/api/all.yaml" title="Unity Catalog REST API (api/all.yaml, v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" /> | Legacy Databricks Hive metastore, external Hive metastore, AWS Glue, Salesforce Data 360, Snowflake, Palantir Foundry, Workday Data Connect<Ref name="dbxfed" /> | Hive, AWS Glue, Iceberg, Paimon, Hudi, Delta Lake and Lance, JDBC databases (MySQL, PostgreSQL, Doris, StarRocks, OceanBase, ClickHouse, Hologres), Kafka<Ref name="gravtree" url="https://github.com/apache/gravitino/tree/v2.0.0/docs" title="Apache Gravitino docs (tag v2.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Table types** | Iceberg only; generic tables are not federated<Ref name="polrest" /> | n/a | Depends on the source | Tables, filesets, topics, models<Ref name="gravcat" /> |
+| **Writes** | Metadata commits go through the remote catalog<Ref name="polhms" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/federation/hive-metastore-federation.md" title="Hive Metastore Federation (Apache Polaris docs, tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | n/a | Read-only for external catalogs; internal Hive metastores allow reads and writes<Ref name="dbxcf" url="https://docs.databricks.com/aws/en/query-federation/catalog-federation" title="What is catalog federation?" publisher="Databricks" accessDate="2026-12-08" /> | Changes made in Gravitino reach the source, and the reverse;<Ref name="gravov" /> some connectors are read-only, for example Hudi<Ref url="https://github.com/apache/gravitino/blob/v2.0.0/docs/lakehouse-hudi-catalog.md" title="Hudi catalog (Apache Gravitino v2.0.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **How metadata is read** | Requests are forwarded to the remote catalog<Ref name="polrest" /> | n/a | Unity Catalog crawls the source and refreshes table metadata at query time<Ref name="dbxcf" /> | Listing asks the source system each time<Ref name="gravcat" /> |
+| **Access control** | Catalog-level RBAC by default; per-object grants with `ENABLE_SUB_CATALOG_RBAC_FOR_FEDERATED_CATALOGS`<Ref name="polfed" /> | n/a | Unity Catalog privileges at table level<Ref name="dbxfed" /> | Gravitino grants, optionally pushed down to Apache Ranger for Hive, Iceberg and Paimon<Ref name="gravauthz" url="https://github.com/apache/gravitino/blob/v2.0.0/docs/security/authorization-pushdown.md" title="Authorization Pushdown (Apache Gravitino v2.0.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Default** | Off (`ENABLE_CATALOG_FEDERATION=false`)<Ref name="polcfg" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/polaris-core/src/main/java/org/apache/polaris/core/config/FeatureConfiguration.java" title="FeatureConfiguration.java (tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | n/a | Product feature | Each catalog is a connection to a source<Ref name="gravov" /> |
+
+## Apache Polaris
+
+In Polaris, a federated catalog is an external catalog created with a connection configuration, such as `--catalog-connection-type iceberg-rest` and a remote URI. Polaris forwards requests to the remote catalog with the credentials in the connection; for Iceberg REST, the supported schemes are OAuth2 client credentials, bearer tokens, GCP and AWS SigV4.<Ref name="polrest" /> Federation to a Hive Metastore and to BigQuery Metastore is an optional extension that must be included at build time, while the Hadoop catalog extension is in the default build.<Ref name="polhms" /><Ref url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/federation/hadoop-catalog-federation.md" title="Hadoop Catalog Federation (Apache Polaris docs, tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Because the namespaces and tables of a federated catalog have no local entity in Polaris, they can by default be secured only at the catalog level. With sub-catalog RBAC enabled, Polaris creates synthetic local entities that only anchor grants, without importing the remote metadata.<Ref name="polfed" /> Polaris can also [vend credentials](/wiki/Credential_vending) for federated tables; `ALLOW_FEDERATED_CATALOGS_CREDENTIAL_VENDING` defaults to true.<Ref name="polcfg" />
+
+The Polaris changelog lists Hive Metastore federation in 1.1.0-incubating, sub-catalog RBAC for federated catalogs in 1.2.0-incubating, and credential vending for federated catalogs in 1.3.0-incubating.<Ref name="polcl" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/CHANGELOG.md" title="CHANGELOG.md (tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Unity Catalog
+
+The open source Unity Catalog server has no federation at 0.7.0: its REST API defines no connection or foreign catalog objects.<Ref name="ucapi" /> The project's roadmap lists connections, foreign catalogs, schemas and tables, and support for JDBC, Iceberg REST and Hive Metastore sources under federation, in its "v0.8+" column.<Ref url="https://github.com/unitycatalog/unitycatalog/blob/main/roadmap.md" title="Unity Catalog Roadmap (roadmap.md)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+
+In the managed Unity Catalog on Databricks, federation is part of Lakehouse Federation, which has two types: query federation and catalog federation. For catalog federation, an administrator creates a connection to the external catalog, a storage credential and an external location for the table paths, and a foreign catalog that uses them, then grants privileges on its tables.<Ref name="dbxfed" /> Unity Catalog crawls the external catalog to populate the foreign catalog and refreshes a table's metadata when it is queried.<Ref name="dbxcf" />
+
+## Apache Gravitino
+
+Gravitino describes itself as a federated metadata lake. Its top-level container is a **metalake**, which exposes a three-level namespace (catalog, schema, table), and each catalog in it has a connector to one metadata source.<Ref name="gravov" /> Gravitino calls the catalog "where federation happens": registering one connects Gravitino to a Hive metastore, an Iceberg REST catalog, a MySQL database, a Kafka cluster or object storage, and the objects then appear in the metalake. Fileset and model catalogs are the exception; Gravitino manages their metadata itself.<Ref name="gravcat" />
+
+Gravitino's Iceberg REST service can also front another Iceberg REST catalog with `gravitino.iceberg-rest.catalog-backend = rest`. By default it then skips its own authorization and acts as a proxy, leaving authorization to the remote catalog, unless `gravitino.iceberg-rest.disable-rest-authz` is set to `false`.<Ref url="https://github.com/apache/gravitino/blob/v2.0.0/docs/iceberg-rest-service.md" title="Iceberg REST Catalog Service (Apache Gravitino v2.0.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Security considerations
+
+A federating catalog enforces its own grants, but the remote catalog still controls the metadata it serves, including table locations. Databricks documents the resulting risk for Hive Metastore federation: a user who can change a table's location in an unsecured Hive metastore could point a table they may read at another table's files, and after the next refresh read data they were not granted. Its answer is **authorized paths**, a list of storage prefixes outside which federated tables cannot be accessed.<Ref name="dbxcf" /> Polaris has a similar guard: credential vending for remote tables can be blocked for locations outside the catalog's allowed locations.<Ref name="polcl" />
+
+Access control in the federating catalog also does not apply to engines that go to the remote catalog directly. Gravitino's authorization pushdown addresses this by writing its grants into Apache Ranger, so that "an engine that reads the table directly is still subject to it".<Ref name="gravauthz" />
+
+## See also
+
+- [Data catalog](/wiki/Data_catalog)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Apache Polaris](/wiki/Apache_Polaris)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Apache Gravitino](/wiki/Apache_Gravitino)
+- [Credential vending](/wiki/Credential_vending)
+
+## References
+
+<References />

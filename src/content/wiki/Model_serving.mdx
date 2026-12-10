@@ -1,0 +1,87 @@
+---
+title: Model serving
+description: Model serving is the practice of running a trained machine learning model behind a network API so that applications can send it inputs and receive predictions or generated output.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the GitHub repositories and latest releases of vLLM (v0.35.0), SGLang (v1.0.0), Ray (2.61.0), KServe (v0.21.0), Triton Inference Server (v2.75.0), Text Generation Inference (v3.3.7) and Ollama (v0.40.21); the vLLM, SGLang, Ray Serve, Ray Serve LLM and KServe docs; the CNCF KServe project page; the PyTorch Foundation announcements for vLLM and Ray
+infobox:
+  type: concept
+  also_known_as: Model inference serving, inference server
+  field: Machine learning operations
+  key_parts: Inference engine, API server, batching and scheduling, scaling and routing
+  implementations: "[vLLM](/wiki/VLLM), SGLang, Ray Serve, KServe, Triton Inference Server, [Ollama](/wiki/Ollama)"
+  related: "[AI gateway](/wiki/AI_gateway), [MLflow](/wiki/MLflow), [LLM functions in SQL](/wiki/LLM_functions_in_SQL)"
+navbox: true
+---
+
+**Model serving** is the practice of running a trained machine learning model behind a network API so that applications can send it inputs and receive predictions or generated output. A model server loads the model weights, accepts requests over HTTP or gRPC, schedules them on CPUs or accelerators, and returns results. For large language models (LLMs), most open source servers now expose an API shaped like OpenAI's chat completions API, so the same client code works against different servers. In an [open lakehouse](/wiki/Open_lakehouse), model servers are what [LLM functions in SQL](/wiki/LLM_functions_in_SQL), [agents](/wiki/Agentic_lakehouse) and batch pipelines call when they need a model.
+
+## What a model server does
+
+A model server has two layers that are often confused.
+
+- **The inference engine** runs the model itself: it loads weights, manages accelerator memory and executes the forward pass. For LLMs, the engine also decides how to batch requests that are each generating tokens at a different step. [vLLM](/wiki/VLLM), for example, uses continuous batching and manages the attention key-value (KV) cache in fixed-size blocks with its PagedAttention algorithm.<Ref name="vllm-readme" url="https://github.com/vllm-project/vllm" title="vllm-project/vllm" publisher="GitHub" accessDate="2026-12-08" />
+- **The serving platform** runs many copies of one or more models: it starts and stops replicas, autoscales them, routes traffic, and composes several models into one application. Ray Serve and KServe work at this layer and delegate the inference itself to an engine such as vLLM.<Ref name="rayllm" url="https://docs.ray.io/en/latest/serve/llm/index.html" title="Ray Serve LLM" publisher="Ray" accessDate="2026-12-08" /><Ref name="kserve-intro" url="https://kserve.github.io/website/docs/intro" title="KServe documentation: Introduction" publisher="KServe" accessDate="2026-12-08" />
+
+A server built for one machine, such as [Ollama](/wiki/Ollama), combines both layers in one process and leaves scaling to the user.
+
+An [AI gateway](/wiki/AI_gateway) is a third, separate layer: it sits in front of one or more model servers or hosted model providers and handles credentials, routing, quotas and usage tracking, but does not run models.
+
+## Comparison of open source model servers
+
+The table compares widely used open source servers. Versions and dates are the latest GitHub releases on the check date.<Ref name="gh-releases">Latest release of each project's GitHub repository (vllm-project/vllm, sgl-project/sglang, ray-project/ray, kserve/kserve, triton-inference-server/server, huggingface/text-generation-inference, ollama/ollama), checked 2026-12-08.</Ref>
+
+| Server | Layer | Runs on | OpenAI-compatible API | License | Latest release | Governance |
+|---|---|---|---|---|---|---|
+| [vLLM](/wiki/VLLM) | Inference engine and server | One or more GPUs, CPUs and other accelerators | Yes<Ref name="vllm-readme" /> | Apache 2.0 | v0.35.0 (2026-12-08) | PyTorch Foundation hosted project<Ref name="pt-vllm" url="https://pytorch.org/blog/pytorch-foundation-welcomes-vllm/" title="PyTorch Foundation Welcomes vLLM as a Hosted Project" publisher="PyTorch Foundation" accessDate="2026-12-08" /> |
+| SGLang | Inference engine and server | GPUs, TPUs, NPUs, CPUs, Apple silicon | Yes, `/v1/chat/completions`<Ref name="sglang-qs" url="https://docs.sglang.io/docs/get-started/quickstart" title="Quickstart" publisher="SGLang" accessDate="2026-12-08" /> | Apache 2.0 | v1.0.0 (2026-12-04) | Hosted by LMSYS<Ref name="sglang-readme" url="https://github.com/sgl-project/sglang" title="sgl-project/sglang" publisher="GitHub" accessDate="2026-12-08" /> |
+| Ray Serve | Serving platform, part of Ray | Ray clusters, including on Kubernetes | Yes, through Ray Serve LLM<Ref name="rayllm" /> | Apache 2.0 | Ray 2.61.0 (2026-12-05) | PyTorch Foundation hosted project<Ref name="pt-ray" url="https://pytorch.org/blog/pytorch-foundation-welcomes-ray-to-deliver-a-unified-open-source-ai-compute-stack/" title="PyTorch Foundation Welcomes Ray to Deliver a Unified Open Source AI Compute Stack" publisher="PyTorch Foundation" date="2025-10-22" accessDate="2026-12-08" /> |
+| KServe | Serving platform on Kubernetes | Kubernetes | Yes<Ref name="kserve-intro" /> | Apache 2.0 | v0.21.0 (2026-09-25) | CNCF incubating project<Ref name="cncf-kserve" url="https://www.cncf.io/projects/kserve/" title="KServe" publisher="Cloud Native Computing Foundation" accessDate="2026-12-08" /> |
+| Triton Inference Server | Multi-framework inference server | NVIDIA GPUs, x86 and ARM CPUs, AWS Inferentia | Through a separate OpenAI-compatible frontend<Ref name="triton-openai" url="https://github.com/triton-inference-server/server/tree/main/python/openai" title="OpenAI-Compatible Frontend for Triton Inference Server" publisher="GitHub" accessDate="2026-12-08" /> | BSD 3-Clause | v2.75.0 (2026-11-17) | NVIDIA<Ref name="triton-readme" url="https://github.com/triton-inference-server/server" title="triton-inference-server/server" publisher="GitHub" accessDate="2026-12-08" /> |
+| Text Generation Inference (TGI) | Inference engine and server | GPUs and other accelerators | Yes, through its Messages API<Ref name="tgi-readme" url="https://github.com/huggingface/text-generation-inference" title="huggingface/text-generation-inference" publisher="GitHub" accessDate="2026-12-08" /> | Apache 2.0 | v3.3.7 (2025-12-19) | Hugging Face; in maintenance mode, repository archived<Ref name="tgi-readme" /> |
+| [Ollama](/wiki/Ollama) | Local model runtime | One machine (macOS, Windows, Linux) | Yes<Ref name="ollama-openai" url="https://docs.ollama.com/api/openai-compatibility" title="OpenAI compatibility" publisher="Ollama" accessDate="2026-12-08" /> | MIT | v0.40.21 (2026-12-04) | Ollama |
+
+Licenses are the SPDX identifiers that GitHub reports for each repository.<Ref name="gh-releases" />
+
+### Notes on the servers
+
+**vLLM** was first developed in the Sky Computing Lab at UC Berkeley and is now maintained by a community of companies and institutions.<Ref name="vllm-readme" /> It is started with `vllm serve <model>`.<Ref name="vllm-serve" url="https://docs.vllm.ai/en/latest/serving/online_serving/" title="Online Serving" publisher="vLLM" accessDate="2026-12-08" />
+
+**SGLang** describes itself as an inference framework for language, vision-language and diffusion models, aimed at agentic workloads, large-scale serving and reinforcement learning rollouts.<Ref name="sglang-readme" /> Version 1.0.0 began the 1.x line with stricter compatibility rules: settings that 0.5 adjusted with a warning now fail at startup.<Ref name="sglang-1" url="https://github.com/sgl-project/sglang/releases/tag/v1.0.0" title="SGLang v1.0.0" publisher="GitHub" date="2026-12-04" accessDate="2026-12-08" />
+
+**Ray Serve** is a scalable model serving library for building online inference APIs. It is not tied to one machine learning framework, and it is suited to composing several models into one application.<Ref name="rayserve" url="https://docs.ray.io/en/latest/serve/index.html" title="Ray Serve: Scalable and Programmable Serving" publisher="Ray" accessDate="2026-12-08" /> Its LLM extension, Ray Serve LLM, uses vLLM or SGLang as the engine.<Ref name="rayllm" />
+
+**KServe** extends Kubernetes with custom resources such as `InferenceService`, `InferenceGraph` and `ServingRuntime`, and supports runtimes including vLLM, Hugging Face, Triton and custom containers.<Ref name="kserve-intro" /> By default it installs Knative for serverless deployment with scale to zero; a lighter standard Kubernetes installation leaves out canary rollouts and request-based autoscaling.<Ref name="kserve-readme" url="https://github.com/kserve/kserve" title="kserve/kserve" publisher="GitHub" accessDate="2026-12-08" /> KServe was accepted into the CNCF at the incubating level on 29 September 2025.<Ref name="cncf-kserve" />
+
+**Triton Inference Server** serves models from several frameworks, including TensorRT, PyTorch, ONNX and OpenVINO, with dynamic batching and model ensembles. Its HTTP and gRPC protocols follow the KServe inference protocol.<Ref name="triton-readme" />
+
+**Text Generation Inference** is in maintenance mode: its README says the project accepts only minor bug fixes, documentation and light maintenance, and recommends vLLM, SGLang, llama.cpp or MLX instead. The GitHub repository is archived.<Ref name="tgi-readme" />
+
+## Use in an open lakehouse
+
+Lakehouse workloads call models in two patterns.
+
+- **Online calls**, from an agent or an application, need low latency per request. They usually go through an [AI gateway](/wiki/AI_gateway) to a model server or a hosted provider.
+- **Batch calls**, from a pipeline or a SQL query that applies a model to every row of a table, need throughput more than latency. [LLM functions in SQL](/wiki/LLM_functions_in_SQL) and [unstructured data processing](/wiki/Unstructured_data_processing) jobs send many requests in parallel, so a server's batching matters more than its single-request speed.
+
+Because most servers expose the same OpenAI-style API, a pipeline can switch between a self-hosted server and a hosted provider by changing a base URL. Request and response logs from the server or gateway can be stored as lakehouse tables and analyzed with [MLflow tracing](/wiki/MLflow_tracing) or other [agent observability](/wiki/Agent_observability) tools.
+
+## Limitations
+
+The OpenAI-compatible APIs of different servers are not identical. Each server implements its own subset of endpoints and parameters, so a client that uses less common features should be tested against each server.<Ref name="vllm-serve" /><Ref name="ollama-openai" />
+
+Throughput and latency depend on the model, hardware, batch shape and configuration, so published benchmarks of one server against another rarely carry over to a different workload.
+
+## See also
+
+- [vLLM](/wiki/VLLM)
+- [Ollama](/wiki/Ollama)
+- [AI gateway](/wiki/AI_gateway)
+- [MLflow](/wiki/MLflow)
+- [LLM functions in SQL](/wiki/LLM_functions_in_SQL)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+
+## References
+
+<References />

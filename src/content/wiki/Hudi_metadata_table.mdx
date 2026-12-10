@@ -1,0 +1,80 @@
+---
+title: Hudi metadata table
+description: The Hudi metadata table is an internal merge-on-read table, stored in the .hoodie/metadata folder of an Apache Hudi table, that holds file listings, column statistics and index data for the data table.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Hudi 1.2.1 table metadata, indexing, metadata indexing and data skipping documentation pages; the Hudi 0.11.0 and 1.2 release notes; the release-1.2.1 tag of apache/hudi (HoodieTableMetaClient.java, HoodieTableMetadataUtil.java, MetadataPartitionType.java, HoodieMetadataConfig.java, HoodieIndexConfig.java, DataSourceOptions.scala, FlinkOptions.java); and the Delta Lake protocol at v4.4.1 and the Apache Iceberg 1.12.0 specification
+infobox:
+  type: concept
+  also_known_as: Metadata table; MDT
+  field: Table formats, query planning and indexing
+  key_parts: Partitions for files, column statistics, bloom filters, record index, partition statistics, secondary and expression indexes; HFile base files and log files (merge-on-read)
+  implementations: "[Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Hudi indexing](/wiki/Hudi_indexing), [Hudi timeline](/wiki/Hudi_timeline), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read), [Small files problem](/wiki/Small_files_problem)"
+navbox: true
+---
+
+In [Apache Hudi](/wiki/Apache_Hudi), the **metadata table** is an internal merge-on-read table, stored in the `.hoodie/metadata` folder of each table, that holds file listings, column statistics and index data for the data table, so that readers and writers can avoid listing storage and reading every file footer.<Ref name="metadata" url="https://hudi.apache.org/docs/metadata" title="Table Metadata (version 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="src-meta-folder" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/table/HoodieTableMetaClient.java" title="HoodieTableMetaClient.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> It is a single Hudi table, with its own timeline, that hosts a different kind of metadata in each partition.
+
+## Why the table exists
+
+Listing the files of a table on cloud storage is slow for large or deeply partitioned tables. Reading the footers of every file to get column statistics has a similar cost. The metadata table stores both, so that query planning can prune files without touching them.<Ref name="metadata" />
+
+The data and metadata timelines are linked in a parent-child relationship, so the metadata stays in step with the data table as writes and table services run.<Ref name="metadata" />
+
+## Layout and partitions
+
+The metadata table is stored as a merge-on-read table. Its base files use the HFile format, and writes append to log files, which compaction periodically folds into base files.<Ref name="metadata" /><Ref name="src-meta-folder" /> Each index occupies one partition of that table, named as in the source.<Ref name="src-partition-type" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/metadata/HoodieTableMetadataUtil.java" title="HoodieTableMetadataUtil.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Partition | Contents | Enabled by |
+|---|---|---|
+| `files` | File names, sizes and active state for each partition, plus the list of partitions | `hoodie.metadata.enable`, default `true` |
+| `column_stats` | Min, max, null counts and sizes per tracked column and data file | `hoodie.metadata.index.column.stats.enable`; default `true` on Spark writers and `false` on Flink and Java writers |
+| `bloom_filters` | Bloom filters of record keys per data file | `hoodie.metadata.index.bloom.filter.enable`, default `false` |
+| `record_index` | Record key to file location mapping | `hoodie.metadata.global.record.level.index.enable` or `hoodie.metadata.record.level.index.enable`, both default `false` |
+| `partition_stats` | Column statistics aggregated per partition | `hoodie.metadata.index.partition.stats.enable`; requires column statistics |
+| `secondary_index_<name>` | Secondary index on a non-key column | `hoodie.metadata.index.secondary.enable`, default `true`; created with `CREATE INDEX` |
+| `expr_index_<name>` | Statistics of a column expression | `hoodie.metadata.index.expression.enable`, default `false`; created with `CREATE INDEX` |
+
+The `files` and `column_stats` rows follow the descriptions on the metadata page.<Ref name="metadata" /> The defaults in the table come from the source for `hoodie.metadata.index.column.stats.enable`, `hoodie.metadata.global.record.level.index.enable`, `hoodie.metadata.record.level.index.enable`, `hoodie.metadata.index.secondary.enable` and `hoodie.metadata.index.expression.enable`.<Ref name="src-metadata-config" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/config/HoodieMetadataConfig.java" title="HoodieMetadataConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Disabling an index in the write configuration deletes its partition by default, from Hudi 1.2.0.<Ref name="metadata" />
+
+## Enabled by default
+
+Hudi 0.11.0 enabled the metadata table by default for Spark writers, with synchronous updates and file listing through the metadata table. Readers had to set the option to `true` to use it. The release notes say that setting `hoodie.metadata.enable=false` turns it off.<Ref name="rn-011" url="https://hudi.apache.org/releases/release-0.11.0" title="Release 0.11.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Before 0.11.0, the table was disabled by default.<Ref name="metadata" /> In release-1.2.1, `hoodie.metadata.enable` defaults to `true`, and the Flink option `metadata.enabled` also defaults to `true`.<Ref name="src-metadata-config" /><Ref name="src-flink" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-flink-datasource/hudi-flink/src/main/java/org/apache/hudi/configuration/FlinkOptions.java" title="FlinkOptions.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Data skipping
+
+Data skipping lets a query skip files whose column statistics cannot match its predicates. It relies on the column statistics partition, so the metadata table and column statistics must both be enabled. The Spark option `hoodie.enable.data.skipping` defaults to `true`, and the Flink read option is `read.data.skipping.enabled`.<Ref name="metadata" /><Ref name="src-datasource" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-spark-datasource/hudi-spark-common/src/main/scala/org/apache/hudi/DataSourceOptions.scala" title="DataSourceOptions.scala (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Hudi 0.11.0 moved data skipping onto the column statistics index, so that it no longer needs layout optimization to work.<Ref name="rn-011" />
+
+```properties
+hoodie.metadata.enable=true
+hoodie.metadata.index.column.stats.enable=true
+hoodie.enable.data.skipping=true
+```
+
+## Consistency and concurrency
+
+The metadata table is updated as part of each data commit. When asynchronous table services or indexing run, they need a lock provider. The docs require a lock provider when a separate compaction or clustering job runs, even with a single writer.<Ref name="metadata" /> Scheduling an index is protected by a lock, and the index build then runs without blocking writers.<Ref name="metadata-indexing" url="https://hudi.apache.org/docs/metadata_indexing" title="Indexing (version 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Enabling the metadata table on an existing table is a coordinated change. The docs say all writers and table services must be stopped before the table is enabled for the first time. Applying the configuration to only some writers is unsafe and can lose data.<Ref name="metadata" /> Multi-writer setups use `hoodie.write.concurrency.mode=optimistic_concurrency_control` together with `hoodie.write.lock.provider`.<Ref name="clustering" url="https://hudi.apache.org/docs/clustering" title="Clustering (version 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The metadata table has its own compaction. From Hudi 1.2.0, `hoodie.metadata.compact.trigger.strategy` defaults to `NUM_COMMITS`, and `hoodie.metadata.compact.max.delta.commits` defaults to 10. Its cleaner follows the data table's policy by default.<Ref name="metadata" />
+
+## Compared with Delta Lake and Apache Iceberg
+
+[Apache Iceberg](/wiki/Apache_Iceberg) lists data files in manifest files, which a manifest list points to. Each manifest entry carries the file's metrics, including lower and upper bounds per column.<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Iceberg specification describes these files as part of the table's own metadata tree, not as a separate merge-on-read table.
+
+[Delta Lake](/wiki/Delta_Lake) stores per-file statistics in `add` actions of the transaction log. Checkpoints can hold them as JSON strings or as a typed struct. The default number of columns with statistics is 32, set by `delta.dataSkippingNumIndexedCols`.<Ref name="delta-proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /><Ref name="delta-props" url="https://docs.delta.io/table-properties/" title="Delta table properties reference" publisher="Delta Lake" accessDate="2026-12-08" /> Hudi column statistics cover all columns unless `hoodie.metadata.index.column.stats.column.list` names a subset.<Ref name="metadata" />
+
+## See also
+
+- [Hudi indexing](/wiki/Hudi_indexing)
+- [Hudi timeline](/wiki/Hudi_timeline)
+- [Hudi clustering and compaction](/wiki/Hudi_clustering_and_compaction)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />

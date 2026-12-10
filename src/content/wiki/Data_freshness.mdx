@@ -1,0 +1,48 @@
+---
+title: Data freshness
+description: Data freshness is how recently a dataset was updated, measured either as the time since its last update or as the lag between the newest event it holds and the current time.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Apache Iceberg 1.12.0 table specification (snapshot timestamp-ms), the Delta Lake table history documentation, the dbt documentation on sources and source freshness, and the Google SRE book on service level objectives
+infobox:
+  type: concept
+  field: Data engineering and [stream processing](/wiki/Stream_processing)
+  key_parts: Update age (time since the last commit); event-time lag (now minus the newest event time)
+  implementations: "Commit timestamps in [Apache Iceberg](/wiki/Apache_Iceberg) and [Delta Lake](/wiki/Delta_Lake) metadata; source freshness checks in dbt"
+  related: "[Data SLA](/wiki/Data_SLA), [Watermark](/wiki/Watermark), [Stream processing](/wiki/Stream_processing)"
+navbox: true
+---
+
+**Data freshness** is how recently a dataset was updated, measured either as the time since its last update or as the lag between the newest event it holds and the current time. A dataset can be fresh by the first measure and stale by the second: a batch job may commit a new file every hour while the events in it are a day old. A freshness target is a threshold on one of these measures. In the terms of the Google SRE book, the measure is an indicator and the threshold is a target, as described on the [Data SLA](/wiki/Data_SLA) page.
+
+## Two measures
+
+**Update age** is the time since the table last changed. It is computed from the commit time that the table format records for each change:
+
+- In [Apache Iceberg](/wiki/Apache_Iceberg), each snapshot has a `timestamp-ms` field, which the specification defines as the time when the snapshot was created.<Ref name="iceberg-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- In [Delta Lake](/wiki/Delta_Lake), the table history lists a `timestamp` for each version, which is when that version was committed.<Ref name="delta-history" url="https://docs.delta.io/delta-utility/" title="Delta Lake utility functions: Retrieve Delta table history" publisher="Delta Lake" accessDate="2026-12-08" />
+
+**Event-time lag** is the time between now and the newest event time in the data, which is `max(event_time)` for an event table. It is sensitive to late data in a way that update age is not: when late events arrive in a new commit, update age drops to near zero while event-time lag stays high until the events catch up. In streaming, the [watermark](/wiki/Watermark) sets how late an event may be and still be counted.
+
+## Measuring it in practice
+
+dbt checks source freshness by running a query that selects the maximum value of a configured `loaded_at_field` and compares it with the current time. Each source can declare `warn_after` and `error_after` thresholds, each a count and a period.<Ref name="dbt-sources" url="https://docs.getdbt.com/docs/build/sources" title="Sources (dbt documentation)" publisher="dbt Labs" accessDate="2026-12-08" /> This is the update-age measure applied to a load timestamp rather than a commit timestamp.
+
+```sql
+-- Event-time lag of a table, in seconds (Spark SQL)
+SELECT unix_timestamp(current_timestamp()) - unix_timestamp(max(event_time)) AS event_lag_seconds
+FROM silver.orders;
+```
+
+## See also
+
+- [Data SLA](/wiki/Data_SLA)
+- [Watermark](/wiki/Watermark)
+- [Stream processing](/wiki/Stream_processing)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Delta Lake](/wiki/Delta_Lake)
+
+## References
+
+<References />

@@ -1,0 +1,82 @@
+---
+title: Iceberg partition evolution
+description: Partition evolution is Apache Iceberg's ability to change how a table is partitioned without rewriting existing data. Old files keep their old layout, new files use the new spec, and queries plan each layout separately.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Partitioning, Partition Evolution, Manifests, Scan Planning, Table Metadata), and the evolution, partitioning, Spark DDL, Spark procedures and Spark queries docs at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: Partition spec evolution
+  field: Table formats; data layout
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg) format version 1 (with restrictions); full field ID tracking in version 2"
+  key_parts: Partition spec ID, default spec, partition field IDs, split planning, void transform
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg)"
+  related: "[Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning), [Iceberg schema evolution](/wiki/Iceberg_schema_evolution), [Iceberg manifest file](/wiki/Iceberg_manifest_file), [Partition](/wiki/Partition)"
+navbox: true
+---
+
+**Partition evolution** is [Apache Iceberg](/wiki/Apache_Iceberg)'s ability to change how a table is partitioned, for example from monthly to daily partitions, without rewriting the data already in the table and without creating a new table. Data written before the change keeps its old layout and data written after it uses the new one; both stay in the same table, and queries plan each layout separately.<Ref name="evolution" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/evolution.md" title="Evolution (docs/docs/evolution.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> It is possible because Iceberg queries never refer to partition values directly: with [hidden partitioning](/wiki/Iceberg_hidden_partitioning), partition filters are derived from filters on the data columns.<Ref name="evolution" /><Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## How it works
+
+A table's metadata holds a list of partition specs, each with a unique spec ID, and a `default-spec-id` that names the spec writers use for new data.<Ref name="spec" /> Evolving the partitioning adds, removes, renames or reorders partition fields, which creates a new spec with a new ID, adds it to the list and can make it the default.<Ref name="spec" /> No data file is touched. The Iceberg docs call partition evolution "a metadata operation" that "does not eagerly rewrite files".<Ref name="evolution" />
+
+Old files remain listed in [manifests](/wiki/Iceberg_manifest_file) written with the old spec, and new files go into new manifests, because in format versions 1 to 3 a manifest's schema is derived from its single partition spec.<Ref name="spec" /> Each manifest entry's partition tuple is read with the spec that wrote it.
+
+Partition field IDs must stay stable across specs, because they are the field IDs of the partition tuple stored in manifests. In format version 2 and later, each partition field has an explicit ID that is unique across all specs of the table, new IDs continue from the table's `last-partition-id`, and an equivalent field in an existing spec must reuse its ID.<Ref name="spec" />
+
+## Effects on readers
+
+**Split planning.** A query is planned once per partition layout. For each manifest, the query's filter is turned into a partition filter using that manifest's own spec, not the current spec, so every layout is pruned correctly.<Ref name="spec" /> The Iceberg docs illustrate this with a table partitioned by month for 2008 and by day from 2009: a query over both years prunes the 2008 files by month and the 2009 files by day.<Ref name="evolution" />
+
+**Queries do not change.** Because filters name source columns, the same SQL works before and after the change, and it is pruned as well as each layout allows.<Ref name="evolution" />
+
+**Metadata tables change shape.** When a partition field is added, older data files show null for it in metadata tables such as `files`. Dropping a partition field changes the schema of metadata tables, and the Spark DDL docs warn that this can make metadata queries fail or return different results. For the same reason, they advise keeping the old field when moving from daily to hourly partitioning.<Ref name="ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+**Dynamic overwrites change meaning.** A dynamic partition overwrite replaces whole partitions as defined by the current spec. After a change from daily to hourly partitioning, an overwrite replaces hourly partitions, not days. The Spark DDL docs suggest the `DataFrameWriterV2` API for explicit overwrites instead.<Ref name="ddl" />
+
+## In Spark SQL
+
+With the Iceberg Spark SQL extensions, partition fields are changed with `ALTER TABLE`:<Ref name="ddl" />
+
+```sql
+-- start partitioning by a bucket of id and by day
+ALTER TABLE prod.db.sample ADD PARTITION FIELD bucket(16, id) AS shard;
+ALTER TABLE prod.db.sample ADD PARTITION FIELD day(ts);
+
+-- add hourly partitioning; keeping the day field keeps metadata queries working
+ALTER TABLE prod.db.sample ADD PARTITION FIELD hour(ts);
+
+-- change the bucket count in one metadata update
+ALTER TABLE prod.db.sample REPLACE PARTITION FIELD shard WITH bucket(32, id) AS shard32;
+
+-- stop partitioning by a field (the column stays in the schema)
+ALTER TABLE prod.db.sample DROP PARTITION FIELD shard32;
+```
+
+The Java API does the same with `Table.updateSpec()`, for example `.addField(bucket("id", 8)).removeField("category").commit()`.<Ref name="evolution" />
+
+## Rewriting old data into the new layout
+
+Partition evolution does not move existing data. When old files should follow the new layout too, for example to prune them by the new field, they can be rewritten. The Spark `rewrite_data_files` procedure has an `output-spec-id` option, which defaults to the current spec, so a compaction reorganizes the files it rewrites into that spec. The `rewrite_manifests` procedure has a `spec_id` argument to rewrite the manifests of one spec.<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Format version 1 restrictions
+
+Version 1 tables did not track partition field IDs; the reference implementation assigned them in order from 1000, which caused problems when metadata tables read manifests from several specs whose fields had the same ID but different types.<Ref name="spec" /> For v1 tables the spec therefore recommends three rules: do not reorder partition fields, do not drop a partition field but replace its transform with `void`, and only add new fields at the end of the spec.<Ref name="spec" />
+
+## Compared with Hive-style partitioning
+
+In a Hive-style table, partition columns are part of the directory layout and of every query that filters on them. Changing the partitioning, for example from daily to hourly, means creating a new table and rewriting the queries that use it.<Ref name="evolution" /> In Iceberg the old and new layouts coexist in one table, and existing queries keep working.<Ref name="evolution" />
+
+## See also
+
+- [Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning)
+- [Iceberg schema evolution](/wiki/Iceberg_schema_evolution)
+- [Iceberg sort order](/wiki/Iceberg_sort_order)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Partition pruning](/wiki/Partition_pruning)
+
+## References
+
+<References />

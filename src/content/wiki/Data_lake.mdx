@@ -1,0 +1,69 @@
+---
+title: Data lake
+description: A data lake is a store of raw data, usually files in open formats on low-cost distributed or object storage, that many engines read directly and that applies a schema when the data is read rather than when it is written.
+categories: [Concepts, Glossary terms, Object storage]
+verified:
+  date: "2026-12-08"
+  against: James Dixon's October 2010 post "Pentaho, Hadoop, and Data Lakes" (archived copy), the CIDR 2021 lakehouse paper, the Apache Iceberg table spec (format/spec.md on main) and the Delta Lake PROTOCOL.md on master
+infobox:
+  type: concept
+  field: Data management, analytics
+  introduced: 2010 (term coined by James Dixon of Pentaho)
+  key_parts: Distributed or object storage, open file formats such as [Apache Parquet](/wiki/Apache_Parquet) and ORC, engines that read files directly, a metastore or [data catalog](/wiki/Data_catalog)
+  implementations: HDFS, Amazon S3, Azure Data Lake Storage, Google Cloud Storage
+  related: "[Data warehouse](/wiki/Data_warehouse), [Open lakehouse](/wiki/Open_lakehouse), [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse), [Open table format](/wiki/Open_table_format)"
+navbox: true
+---
+
+A **data lake** is a store of raw data, usually files in open formats on low-cost distributed or object storage, that many engines read directly and that applies a schema when the data is read rather than when it is written. The CIDR 2021 lakehouse paper describes data lakes as low-cost storage systems with a file API that hold data in generic and usually open file formats such as [Apache Parquet](/wiki/Apache_Parquet) and ORC.<Ref name="cidr" url="https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf" title="Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics" author="Michael Armbrust, Ali Ghodsi, Reynold Xin, Matei Zaharia" publisher="CIDR 2021" date="2021-01" accessDate="2026-12-08" /> A data lake keeps data that a [data warehouse](/wiki/Data_warehouse) would not, including unstructured data, at low cost; on its own it lacks the transactions and table management of a warehouse, which is the gap that [open table formats](/wiki/Open_table_format) and the [open lakehouse](/wiki/Open_lakehouse) fill.
+
+## Where does the term come from?
+
+James Dixon, then at Pentaho, introduced the term in a blog post dated 14 October 2010, written after Pentaho announced its first Hadoop release. He contrasted a data mart, which he compared to bottled water that is "cleansed and packaged and structured for easy consumption", with a data lake, "a large body of water in a more natural state" that users can examine, dive into or sample.<Ref name="dixon" url="https://web.archive.org/web/2011id_/http://jamesdixon.wordpress.com/2010/10/14/pentaho-hadoop-and-data-lakes/" title="Pentaho, Hadoop, and Data Lakes" author="James Dixon" publisher="James Dixon's Blog (archived copy)" date="2010-10-14" accessDate="2026-12-08" />
+
+Dixon's argument was about lost detail. Building a data mart meant picking the most interesting attributes and aggregating them, so only questions chosen in advance could be answered and the lowest level of detail was gone. Keeping the data in its original form leaves room for questions that are not known yet.<Ref name="dixon" />
+
+## How does a data lake work?
+
+A data lake separates storage from the engines that use it. Data lands as files, and each engine that reads them decides how to interpret them. The CIDR paper calls this a **schema-on-read** architecture: it allows any data to be stored at low cost, but it moves the problem of data quality and governance downstream.<Ref name="cidr" /> A data warehouse, by contrast, applies the schema when data is written (schema-on-write).<Ref name="cidr" />
+
+The first data lakes ran on the Hadoop Distributed File System (HDFS). From 2015 onwards, according to the CIDR paper, cloud object stores such as Amazon S3, Azure Data Lake Storage (ADLS) and Google Cloud Storage (GCS) began to replace HDFS for this role.<Ref name="cidr" /> Engines such as Spark SQL, Presto, Hive and Amazon Athena query the files in place.<Ref name="cidr" /> Table names and schemas for those files are usually kept in a metastore such as the [Hive Metastore](/wiki/Hive_Metastore), or in a newer [data catalog](/wiki/Data_catalog).
+
+## What are the limitations of a plain data lake?
+
+A directory of files is not a table. Without a metadata layer, a data lake has no atomic commits: a reader can see a write that is half done, and two writers can overwrite each other. The CIDR paper notes that data lakes "still lack basic management features such as ACID transactions" and efficient access methods such as indexes.<Ref name="cidr" />
+
+Many organizations therefore ran a **two-tier architecture**: raw data in the lake, and a subset copied by extract, transform and load (ETL) jobs into a warehouse for business intelligence (BI). The CIDR paper lists the costs of this design as reliability problems from keeping two systems consistent, stale data in the warehouse, limited support for machine learning on warehouse data, and paying to store the same data twice.<Ref name="cidr" />
+
+Open table formats add the missing layer on top of the lake's files. The [Apache Iceberg](/wiki/Apache_Iceberg) specification describes a format "designed to manage a large, slow-changing collection of files in a distributed file system or key-value store as a table", with serializable isolation and readers that take no locks.<Ref name="icespec" url="https://github.com/apache/iceberg/blob/main/format/spec.md" title="Iceberg Table Spec (format/spec.md)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The [Delta Lake](/wiki/Delta_Lake) protocol likewise brings ACID properties to collections of files in a distributed file system or object store.<Ref name="delta" url="https://github.com/delta-io/delta/blob/master/PROTOCOL.md" title="Delta Transaction Protocol (PROTOCOL.md)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> A data lake with such a layer and a catalog is usually called a lakehouse.
+
+## Data lake vs data warehouse vs lakehouse
+
+| | Data lake | Data warehouse | Lakehouse |
+|---|---|---|---|
+| **Storage** | Files on HDFS or object storage<Ref name="cidr" /> | Managed by the warehouse; first-generation systems coupled compute and storage in an appliance<Ref name="cidr" /> | Files on object storage, owned by the user<Ref name="cidr" /> |
+| **Data format** | Open file formats (Parquet, ORC, JSON, CSV, images, logs) | Internal to the system in a traditional warehouse; some cloud warehouses also manage open table formats (see [Data warehouse](/wiki/Data_warehouse)) | Open file formats managed by an open table format |
+| **When the schema applies** | On read<Ref name="cidr" /> | On write<Ref name="cidr" /> | On write, enforced by the table format, which also defines schema evolution<Ref name="icespec" /> |
+| **Transactions** | None at table level | ACID | ACID through the table format<Ref name="icespec" /><Ref name="delta" /> |
+| **Kinds of data** | Structured, semi-structured and unstructured | Mainly structured; first-generation warehouses could not store video, audio or text documents<Ref name="cidr" /> | Structured, semi-structured and unstructured<Ref name="cidr" /> |
+| **Who reads it** | Any engine with file access | The warehouse's own engine, or clients through it | Any engine that implements the table format |
+| **Main use** | Raw and historical data, data science, staging for a warehouse | BI and reporting | BI, data science and machine learning on one copy |
+
+The lines between these columns have moved. Several cloud warehouses now read and write Apache Iceberg tables in the user's object storage,<Ref url="https://docs.aws.amazon.com/redshift/latest/dg/iceberg-writes.html" title="Writing to Apache Iceberg tables (Amazon Redshift Database Developer Guide)" publisher="Amazon Web Services" accessDate="2026-12-08" /><Ref url="https://docs.cloud.google.com/bigquery/docs/iceberg-tables" title="Apache Iceberg managed tables (BigQuery documentation)" publisher="Google Cloud" accessDate="2026-12-08" /> and the lakehouse paper's authors present the lakehouse as the result of adding warehouse features to the lake.<Ref name="cidr" /> See [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse) for the comparison in detail.
+
+## Is a data lake the same as object storage?
+
+No. Object storage, such as Amazon S3 or an S3-compatible server like [MinIO](/wiki/MinIO), is the storage system a data lake usually runs on. "Data lake" names the architecture: raw data kept in open formats, read in place by several engines. A bucket of files becomes a data lake through how it is organized and used, and becomes a lakehouse once a table format and a catalog manage it.
+
+## See also
+
+- [Data warehouse](/wiki/Data_warehouse)
+- [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse)
+- [Open lakehouse](/wiki/Open_lakehouse)
+- [Open table format](/wiki/Open_table_format)
+- [Medallion architecture](/wiki/Medallion_architecture)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />

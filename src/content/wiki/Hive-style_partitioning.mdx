@@ -1,0 +1,99 @@
+---
+title: Hive-style partitioning
+description: Hive-style partitioning is a way of laying out a table's files in object storage or a file system, with one directory per partition value, named key=value, so that the partition values are encoded in each file's path.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Hive language manual (DDL) and HiveConf.java and MetastoreConf.java at tag rel/release-4.2.1, the v4.3.0 tag of apache/spark (Parquet partition discovery and REPAIR TABLE docs, ExternalCatalogUtils.scala), the Trino 484 Hive connector docs, the DuckDB 2.0 Hive partitioning docs, the Amazon S3 ListObjectsV2 API reference, the Apache Iceberg spec and partitioning docs at apache-iceberg-1.12.0 and the Delta Lake protocol at v4.4.1
+infobox:
+  type: concept
+  also_known_as: Hive partitioning, directory partitioning, key=value partitioning
+  field: Data layout
+  introduced: Apache Hive
+  key_parts: Partition columns, one directory per value (col=value), a default partition for NULL, partition metadata in a metastore
+  implementations: "[Apache Hive](/wiki/Apache_Hive), [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB)"
+  related: "[Partition](/wiki/Partition), [Partition pruning](/wiki/Partition_pruning), [Hive Metastore](/wiki/Hive_Metastore), [Small files problem](/wiki/Small_files_problem)"
+navbox: true
+---
+
+**Hive-style partitioning** is a way of laying out a table's files in object storage or a file system, with one directory per partition value, named `key=value`, so that the partition values are encoded in each file's path. A table partitioned by `year` and `month` keeps its files under paths such as `orders/year=2026/month=11/`. The layout comes from [Apache Hive](/wiki/Apache_Hive), whose `PARTITIONED BY` clause creates a separate data directory for each distinct combination of partition column values,<Ref name="hiveddl" url="https://hive.apache.org/docs/latest/language/languagemanual-ddl/" title="LanguageManual DDL" publisher="Apache Software Foundation" accessDate="2026-12-08" /> and it is read and written by many engines, including [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino) and [DuckDB](/wiki/DuckDB). It lets an engine skip whole directories when a query filters on a partition column, but at scale its reliance on directory names and listings causes problems that [open table formats](/wiki/Open_table_format) were designed to remove.
+
+<Main to={["Partition"]} />
+
+## Directory layout
+
+Each partition column adds one directory level, in the order the columns are declared. The directory name is the column name, an equals sign and the value. Spark's documentation shows a table partitioned by `gender` and `country`:<Ref name="sparkdisc" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-parquet.html#partition-discovery" title="Parquet Files: Partition Discovery (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```text
+path/to/table/
+├── gender=male/
+│   ├── country=US/data.parquet
+│   └── country=CN/data.parquet
+└── gender=female/
+    ├── country=US/data.parquet
+    └── country=CN/data.parquet
+```
+
+The partition columns are not stored inside the data files. A reader that is given `path/to/table` reconstructs them from the path: Spark adds `gender` and `country` to the schema and, by default, infers numeric, date, timestamp and string types for them (`spark.sql.sources.partitionColumnTypeInference.enabled`, default true). If a reader is pointed at a subdirectory such as `gender=male`, Spark does not treat `gender` as a column unless the `basePath` option names the table root.<Ref name="sparkdisc" />
+
+Values that cannot appear in a path are escaped. Spark percent-encodes characters such as `/`, `:`, `=`, `%` and `#` in partition values, and a NULL or empty value is written to the directory `__HIVE_DEFAULT_PARTITION__`.<Ref name="sparkutils" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/catalog/ExternalCatalogUtils.scala" title="ExternalCatalogUtils.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Hive uses the same marker by default, set by `hive.exec.default.partition.name`,<Ref name="hiveconf" url="https://github.com/apache/hive/blob/rel/release-4.2.1/common/src/java/org/apache/hadoop/hive/conf/HiveConf.java" title="HiveConf.java (rel/release-4.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> and DuckDB writes and reads it as SQL NULL.<Ref name="duckhive" url="https://duckdb.org/docs/2.0/data/partitioning/hive_partitioning.html" title="Hive Partitioning (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+
+## Reading and writing it in engines
+
+Engines treat the layout in two ways: as a plain set of files, or as a table registered in a [Hive Metastore](/wiki/Hive_Metastore).
+
+- **Spark.** All built-in file sources (text, CSV, JSON, ORC and Parquet) discover the layout automatically.<Ref name="sparkdisc" /> For a table in the metastore, partitions written outside Spark are not registered automatically; `MSCK REPAIR TABLE` (or `ALTER TABLE ... RECOVER PARTITIONS`) adds partitions for new subdirectories, and its `DROP` and `SYNC` forms remove partitions whose directories no longer exist.<Ref name="sparkrepair" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-ddl-repair-table.html" title="REPAIR TABLE (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **DuckDB.** `read_parquet(..., hive_partitioning = true)` reads the layout, and by default DuckDB detects `key=value` directory names itself. `COPY ... (PARTITION_BY (year, month))` writes it. Filters on partition keys are pushed down so that files in other directories are not read.<Ref name="duckhive" />
+- **Trino.** The Hive connector reads and writes partitioned tables registered in a metastore, with limits on the number of partitions a single scan may read (`hive.max-partitions-per-scan`, default 1,000,000) and that one writer may write (`hive.max-partitions-per-writers`, default 100).<Ref name="trinohive" url="https://trino.io/docs/current/connector/hive.html" title="Hive connector (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+- **Hive.** Dynamic partition inserts derive the directory from the data. Hive caps them at 1,000 partitions per statement (`hive.exec.max.dynamic.partitions`) and 100 per mapper or reducer (`hive.exec.max.dynamic.partitions.pernode`) by default.<Ref name="hiveconf" />
+
+Skipping directories that cannot match a filter is called [partition pruning](/wiki/Partition_pruning).
+
+## Problems at scale
+
+**Listing cost.** Without a metastore, an engine finds a table's files by listing its directories. In object storage a listing is paged; an Amazon S3 `ListObjectsV2` request returns at most 1,000 keys,<Ref name="s3list" url="https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html" title="ListObjectsV2 (Amazon S3 API Reference)" publisher="Amazon Web Services" accessDate="2026-12-08" /> so planning a query over many partitions and files takes many requests. The Apache Iceberg specification states the opposite goal as a design aim: planning a scan in a constant number of remote calls, not a number that grows with the partitions or files in the table.<Ref name="ispec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+**Metastore load.** Registering every partition in a metastore avoids listing but moves the cost to the metastore, which must store and return partition objects for each query. The Hive Metastore has a setting, `metastore.limit.partition.request`, that caps how many partitions one request may fetch (unlimited by default).<Ref name="msconf" url="https://github.com/apache/hive/blob/rel/release-4.2.1/standalone-metastore/metastore-common/src/main/java/org/apache/hadoop/hive/metastore/conf/MetastoreConf.java" title="MetastoreConf.java (rel/release-4.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Files and partition entries can also drift apart, which is why repair commands exist.<Ref name="sparkrepair" />
+
+**Small files.** A partition column with many distinct values, or several partition columns combined, splits the data into many directories, each holding small files. See [small files problem](/wiki/Small_files_problem).
+
+**Explicit partition columns.** The partition value is a column the writer must fill in. Apache Iceberg's documentation describes the consequences: Hive cannot check that a value such as `event_date` was derived correctly from `event_time`, a wrong format or time zone gives silently wrong results, a query that filters on `event_time` but not on `event_date` scans every file, and queries depend on the partition scheme, so the scheme cannot change without breaking them.<Ref name="icepart" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/partitioning.md" title="Partitioning (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## How open table formats differ
+
+Open table formats keep partition values in metadata instead of inferring them from paths.
+
+| | Hive-style partitioning | [Apache Iceberg](/wiki/Apache_Iceberg) | [Delta Lake](/wiki/Delta_Lake) |
+|---|---|---|---|
+| Where partition values live | Directory names (`col=value`)<Ref name="hiveddl" /> | Partition tuples in manifests, one per data file<Ref name="ispec" /> | `partitionValues` of each file in the transaction log<Ref name="dproto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" /> |
+| How files are found | Directory listing or metastore partitions | Manifests reached from the table's metadata<Ref name="ispec" /> | The transaction log<Ref name="dproto" /> |
+| Partition values derived from columns | No; the writer supplies them<Ref name="icepart" /> | Yes, by transforms such as `day(event_time)` (hidden partitioning)<Ref name="icepart" /> | Partition columns are ordinary columns of the table<Ref name="dproto" /> |
+| Changing the scheme | Rewrite the data into a new layout | Partition evolution; old files keep their spec<Ref name="ispec" /> | Rewrite the data; liquid clustering, which cannot be combined with partitioning, lets clustering columns change without rewriting existing data<Ref name="dcluster" url="https://docs.delta.io/delta-clustering/" title="Use liquid clustering for Delta tables" publisher="Delta Lake" accessDate="2026-12-08" /> |
+| Directory layout required | Yes | No | No; the reference implementation writes `col=value` directories by convention only<Ref name="dproto" /> |
+
+Because Delta Lake's reference implementation still writes `col=value` directories, a Delta table can look Hive-partitioned in storage, but the protocol says the actual partition values must be read from the log.<Ref name="dproto" />
+
+## Example
+
+Writing and reading a Hive-style dataset with DuckDB:<Ref name="duckhive" />
+
+```sql
+COPY orders TO 'orders' (FORMAT parquet, PARTITION_BY (year, month));
+
+SELECT *
+FROM read_parquet('orders/*/*/*.parquet', hive_partitioning = true)
+WHERE year = 2022 AND month = 11;
+```
+
+## See also
+
+- [Partition](/wiki/Partition)
+- [Partition pruning](/wiki/Partition_pruning)
+- [Hive Metastore](/wiki/Hive_Metastore)
+- [Small files problem](/wiki/Small_files_problem)
+- [Bucketing](/wiki/Bucketing)
+- [Open table format](/wiki/Open_table_format)
+
+## References
+
+<References />

@@ -1,0 +1,87 @@
+---
+title: Iceberg row lineage
+description: Row lineage is a feature of Apache Iceberg format version 3 that gives every row a stable row ID and records the sequence number of the commit that last changed it, so a row can be followed across updates and file rewrites.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Reserved Field IDs, Row Lineage, Snapshots, Snapshot Row IDs, Manifest Lists, First Row ID Assignment and Inheritance, Table Metadata, Appendix E), SparkMetadataColumns.java for Spark 4.1 at apache-iceberg-1.12.0, and the Iceberg releases page (1.8.0 to 1.12.0)
+infobox:
+  type: concept
+  also_known_as: Row IDs; _row_id
+  field: Table formats
+  introduced: "[Iceberg format version 3](/wiki/Iceberg_format_version_3)"
+  key_parts: _row_id, _last_updated_sequence_number, next-row-id, first-row-id, added-rows, inheritance through manifests
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) (Java library from 1.9.0 for all v3 tables; Spark 4.0 and later)"
+  related: "[Iceberg format version 3](/wiki/Iceberg_format_version_3), [Iceberg snapshot](/wiki/Iceberg_snapshot), [Iceberg manifest file](/wiki/Iceberg_manifest_file), [Iceberg equality delete](/wiki/Iceberg_equality_delete)"
+navbox: true
+---
+
+**Row lineage** is a feature of [Iceberg format version 3](/wiki/Iceberg_format_version_3) that gives every row of a table a stable, unique row ID and records the sequence number of the commit that last added or changed the row. In a v3 table, engines must maintain two row-level fields, `_row_id` and `_last_updated_sequence_number`, and a table-level counter, `next-row-id`.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Because a row keeps its ID when it is updated or when its file is rewritten by compaction, the two fields identify the same row across snapshots and show which commit last changed it. Row lineage is always on for v3 tables; older format versions do not have it.<Ref name="spec" /><Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## The two row fields
+
+| Field | Field ID | Meaning |
+|---|---|---|
+| `_row_id` | 2147483540 | A `long` that is unique for every row in the table, assigned when the row is first added |
+| `_last_updated_sequence_number` | 2147483539 | The sequence number of the commit that last added or modified the row |
+
+<Ref name="spec" />
+
+Both are reserved metadata columns, in the ID range that Iceberg keeps for metadata such as `_file` and `_pos`.<Ref name="spec" />
+
+## How the values are assigned
+
+A commit's sequence number and starting row ID are only known once the commit succeeds, but data and manifest files are written before that. So the values are **inherited**: writers leave them null in new files, and readers fill them in from metadata. This way nothing has to be rewritten if an optimistic commit is retried.<Ref name="spec" />
+
+The chain of inheritance runs down the metadata tree:<Ref name="spec" />
+
+1. **Table.** The table metadata holds `next-row-id`, a value higher than every row ID assigned so far.
+2. **Snapshot.** Each commit attempt sets the snapshot's `first-row-id` to the table's current `next-row-id`, and records `added-rows`, an upper bound on the row IDs it assigns. After the commit, `next-row-id` goes up by at least that amount, even if the snapshot is not on the `main` branch.
+3. **Manifest.** When writing the manifest list, the writer gives each new data manifest a `first_row_id`, counting on from the snapshot's `first-row-id` by each preceding manifest's added and existing row counts. Delete manifests have no `first_row_id`.
+4. **Data file.** Within a manifest, a data file with a null `first_row_id` gets the manifest's `first_row_id` plus the record counts of the earlier such files in that manifest.
+5. **Row.** A row with a null `_row_id` gets its file's `first_row_id` plus its position in the file (`_pos`). A null `_last_updated_sequence_number` becomes the data sequence number of the file's manifest entry.
+
+For example, if a table's `next-row-id` is 1000 and a commit adds one manifest with two new files of 50 rows each, the first file's rows get IDs 1000 to 1049 and the second file's rows get 1050 to 1099, all with the commit's sequence number. The spec has a fuller worked example.<Ref name="spec" />
+
+## What happens when rows move or change
+
+When a writer copies an existing row into a new data file, for any reason, it must follow three rules:<Ref name="spec" />
+
+1. Copy the row's existing non-null `_row_id` into the new file.
+2. If the write modified the row, write `_last_updated_sequence_number` as null, so that it inherits the new commit's sequence number.
+3. If the write did not modify the row, as in compaction, copy the existing `_last_updated_sequence_number`.
+
+So an `UPDATE` keeps a row's ID and advances its sequence number, while a compaction keeps both. Engines may still model an operation as a delete and an insert, which gives the inserted row a new ID.<Ref name="spec" /> The Iceberg Spark 4.1 integration marks `_row_id` to be kept on update and on reinsert, and `_last_updated_sequence_number` to be reset on update.<Ref name="sparkmeta" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkMetadataColumns.java" title="SparkMetadataColumns.java, Spark 4.1 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+**Equality deletes break lineage.** Row lineage does not track rows updated with [equality deletes](/wiki/Iceberg_equality_delete). Engines that write equality deletes, typically streaming upserts, do not read the existing row first, so they cannot copy its row ID. Such an update is treated as removing the old row and adding a new row with a new ID.<Ref name="spec" />
+
+## Upgraded tables
+
+When a v2 table is upgraded to v3, `next-row-id` starts at 0, and snapshots from before the upgrade are left as they are. Their files have no `first_row_id`, so their rows read with null row IDs.<Ref name="spec" /> The first snapshot after the upgrade must give a `first_row_id` to every data manifest, which assigns row IDs to all existing data files through inheritance. Existing rows take their `_last_updated_sequence_number` from their file.<Ref name="spec" /> Because branches commit separately, new snapshots on different branches assign disjoint ID ranges to the same existing files; a writer may reuse another branch's `first_row_id` for a file or assign a new one.<Ref name="spec" />
+
+## Reading the fields
+
+In Spark with Iceberg, `_row_id` and `_last_updated_sequence_number` are exposed as metadata columns and can be selected by name:<Ref name="sparkmeta" />
+
+```sql
+-- Spark 4.1 with Iceberg 1.12.0, on a format version 3 table
+SELECT id, status, _row_id, _last_updated_sequence_number
+FROM demo.db.orders
+WHERE _last_updated_sequence_number > 41;
+```
+
+## Implementation history
+
+In the Iceberg Java library, 1.8.0 added the table metadata fields for row lineage, 1.9.0 enabled row lineage for all v3 tables, and 1.10.0 added row lineage to the Avro and vectorized Parquet readers, added it for Spark 4.0, and kept it during compaction. Iceberg 1.11.0 added the ORC reader and kept row lineage in Flink's `RewriteDataFiles`.<Ref name="releases" /> In 1.10.0 the REST catalog spec dropped a separate update to enable row lineage, because it is always on for v3 tables.<Ref name="releases" />
+
+## See also
+
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+- [Iceberg snapshot](/wiki/Iceberg_snapshot)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Iceberg equality delete](/wiki/Iceberg_equality_delete)
+- [Iceberg metadata tables](/wiki/Iceberg_metadata_tables)
+
+## References
+
+<References />

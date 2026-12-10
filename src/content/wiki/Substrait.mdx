@@ -1,0 +1,95 @@
+---
+title: Substrait
+description: Substrait is an open, cross-language specification for data compute operations, with a protocol buffer and a text serialization, that lets one system pass a query plan to another engine.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: "the v0.110.0 tag of substrait-io/substrait (site/docs, proto/substrait/*.proto, extensions/functions_arithmetic.yaml, the v0.110.0 release), the Acero Substrait page of the Apache Arrow documentation, the Gluten README, the Comet 1.2.0 comparison with Gluten, the DuckDB substrait community extension page, and the DataFusion user guide; substrait.io itself was unreachable from the checking environment, so the site sources were read from the repository at the same tag"
+infobox:
+  type: concept
+  field: Query planning and plan interchange
+  introduced: "2021 (project repository created 31 August 2021)"
+  key_parts: "Relations, expressions, types, extension YAML files, binary (protobuf) and text serialization"
+  implementations: "[Apache DataFusion](/wiki/Apache_DataFusion), [DuckDB](/wiki/DuckDB), [Apache Gluten](/wiki/Apache_Gluten)"
+  related: "[Logical plan and physical plan](/wiki/Logical_plan_and_physical_plan), [Apache Arrow](/wiki/Apache_Arrow), [Apache DataFusion Comet](/wiki/Apache_DataFusion_Comet)"
+navbox: true
+---
+
+**Substrait** is an open, cross-language specification for data compute operations, with a serialized form for query plans.<Ref name="home" url="https://github.com/substrait-io/substrait/blob/v0.110.0/site/docs/index.md" title="Home (Substrait documentation, v0.110.0)" publisher="Substrait project" accessDate="2026-12-08" /> The project's aim is that each system supports Substrait once, rather than building a converter to every other system.<Ref name="home" /> The repository was created on 31 August 2021, and it is maintained in the `substrait-io` GitHub organization.<Ref name="repo" url="https://github.com/substrait-io/substrait" title="substrait-io/substrait" publisher="GitHub" accessDate="2026-12-08" />
+
+Substrait is an interchange format, not an engine. A producer converts its internal plan into Substrait, and a consumer converts the Substrait plan into its own plan and runs it.
+
+## What the specification defines
+
+A Substrait plan is a tree of relations. The root of the tree is the output of the plan, and the leaves are the input datasets. Plans can refer to other plans with reference relations, so a common subplan can be reused, and the plans then form a directed acyclic graph.<Ref name="basics" url="https://github.com/substrait-io/substrait/blob/v0.110.0/site/docs/relations/basics.md" title="Basics (Substrait relations, v0.110.0)" publisher="Substrait project" accessDate="2026-12-08" />
+
+The relation types are declared in the protocol buffer definition of the `Rel` message. They include `read`, `filter`, `fetch`, `aggregate`, `sort`, `join`, `project`, `set`, `cross`, `reference` and `write`, along with physical relations such as `hash_join`, `merge_join`, `exchange` and `top_n`, and extension relations for custom operations.<Ref name="algebra" url="https://github.com/substrait-io/substrait/blob/v0.110.0/proto/substrait/algebra.proto" title="algebra.proto (v0.110.0)" publisher="Substrait project" accessDate="2026-12-08" />
+
+Two design choices separate Substrait from SQL and from most engine plans. First, every reference to a field is by ordinal position, and Substrait does not name intermediate fields, so the names in a plan from another engine are lost unless they are kept in a hint. Second, the `project` relation only adds columns; any relation removes columns through its `emit` property.<Ref name="faq" url="https://github.com/substrait-io/substrait/blob/v0.110.0/site/docs/faq.md" title="FAQ (Substrait, v0.110.0)" publisher="Substrait project" accessDate="2026-12-08" />
+
+Functions, user-defined types and type variations can be declared in extension files. Each extension file is a YAML document identified by a URN of the form `extension:<OWNER>:<ID>`, and a plan refers to the files it uses by URN and anchor.<Ref name="extidx" url="https://github.com/substrait-io/substrait/blob/v0.110.0/site/docs/extensions/index.md" title="Extensions (Substrait, v0.110.0)" publisher="Substrait project" accessDate="2026-12-08" /> The standard files cover arithmetic, string, datetime and other functions. The start of `functions_arithmetic.yaml` shows the format:
+
+```yaml
+%YAML 1.2
+---
+urn: extension:io.substrait:functions_arithmetic
+description: >
+  Arithmetic, mathematical, and bitwise functions.
+scalar_functions:
+  -
+    name: "add"
+    # ... one entry per function, with its argument and return types
+```
+
+A serialized plan lists the URNs it depends on in `extension_urns`, and its `extensions` list maps the anchors it uses to the functions and types of those files.<Ref name="plan" url="https://github.com/substrait-io/substrait/blob/v0.110.0/proto/substrait/plan.proto" title="plan.proto (v0.110.0)" publisher="Substrait project" accessDate="2026-12-08" /> The specification serializes plans in two forms, a binary protocol buffer form for transmission between programs and a text form for debugging and reading.<Ref name="serial" url="https://github.com/substrait-io/substrait/blob/v0.110.0/site/docs/serialization/basics.md" title="Serialization basics (Substrait, v0.110.0)" publisher="Substrait project" accessDate="2026-12-08" />
+
+## What Substrait is not
+
+Substrait is not SQL. The project describes it as working alongside SQL, and says that SQL does not define the format of a query or execution plan, which is the gap Substrait fills.<Ref name="about" url="https://github.com/substrait-io/substrait/blob/v0.110.0/site/docs/about.md" title="About Substrait (v0.110.0)" publisher="Substrait project" accessDate="2026-12-08" />
+
+Substrait is not Apache Arrow. Arrow standardizes the in-memory representation of columnar data; Substrait standardizes what should be done to the data.<Ref name="about" />
+
+Substrait also does not define how a collection of plans is to be interpreted. The serialization specification says that libraries must describe how they produce and consume plan collections.<Ref name="serial" />
+
+A Substrait plan is also not an engine's internal plan. Plans inside an engine, such as Spark's physical plan or DataFusion's logical plan, are internal structures. Some engines translate them to and from Substrait and others do not, as the next section shows.
+
+## Who produces and consumes Substrait
+
+The Substrait project keeps a list of projects that have adopted it, on its powered-by page. The list is maintained through pull requests, so it shows projects that declared support rather than a survey.<Ref name="powered" url="https://github.com/substrait-io/substrait/blob/v0.110.0/site/docs/community/powered_by.md" title="Powered by Substrait (v0.110.0)" publisher="Substrait project" accessDate="2026-12-08" /> Its entries include the following, with the role each project's own documentation describes.
+
+| Project | Role with Substrait |
+|---|---|
+| [Apache DataFusion](/wiki/Apache_DataFusion) | Producer and consumer, which convert DataFusion logical plans to and from Substrait plans |
+| [DuckDB](/wiki/DuckDB) | The `substrait` community extension produces Substrait plans with `get_substrait` and runs them with `from_substrait` |
+| Apache Arrow Acero | Consumer interface of the Acero execution engine |
+| ADBC and Arrow Flight SQL | Accept queries as SQL strings or as Substrait plans |
+| [Apache Gluten](/wiki/Apache_Gluten) | Converts Spark physical plans to Substrait plans, which are then transformed into the plans of a native backend |
+| Ibis | Substrait producer, through a separate `ibis-substrait` project |
+
+Gluten's README gives the Spark path in its own words: it transforms the Spark physical plan into a Substrait plan, then transforms that into the native engine's plan, and it supports the ClickHouse and Velox backends.<Ref name="gluten" url="https://github.com/oap-project/gluten" title="Gluten README" publisher="Apache Gluten project" accessDate="2026-12-08" />
+
+The [Apache DataFusion Comet](/wiki/Apache_DataFusion_Comet) plugin for Spark does not use Substrait. The Comet comparison with Gluten states that Comet serializes plans in a proprietary Protocol Buffer format.<Ref name="cmp" url="https://github.com/apache/datafusion-comet/blob/1.2.0/docs/source/about/gluten_comparison.md" title="Comparison of Comet and Gluten (Comet 1.2.0)" publisher="Apache DataFusion Comet" accessDate="2026-12-08" /> The same Spark plan can therefore reach native execution through two different plan formats.
+
+Client libraries for Substrait are maintained in Go, Java, Python and Rust. The Substrait project's active-libraries page lists `substrait-go`, `substrait-java`, `substrait-python` and `substrait-rs` as having active maintainers. It lists substrait-cpp, substrait-csharp, substrait-js and substrait-ruby as inactive.<Ref name="libs" url="https://github.com/substrait-io/substrait/blob/v0.110.0/site/docs/community/active_libraries.md" title="Active Libraries (Substrait, v0.110.0)" publisher="Substrait project" accessDate="2026-12-08" />
+
+## Versions and status
+
+Substrait is at version 0.x. Its versioning policy says that the project will release 1.0.0 once breaking changes are no longer expected, and that until then the minor digit increases for breaking changes and new features.<Ref name="versioning" url="https://github.com/substrait-io/substrait/blob/v0.110.0/site/docs/spec/versioning.md" title="Versioning (Substrait, v0.110.0)" publisher="Substrait project" accessDate="2026-12-08" /> The policy also says that a release is made automatically, about once a week, when the main branch has changed. The latest release is v0.110.0, published on 6 December 2026.<Ref name="release" url="https://github.com/substrait-io/substrait/releases/tag/v0.110.0" title="Release v0.110.0 (Substrait)" publisher="Substrait project (GitHub)" accessDate="2026-12-08" />
+
+Versions matter because implementations support different spec versions. The Acero documentation says its Substrait consumer is based on version 0.20.0, rejects plans older than 0.20.0 because of a breaking change in that release, and does not support features added later.<Ref name="acero" url="https://arrow.apache.org/docs/cpp/acero/substrait.html" title="Using Acero with Substrait (Apache Arrow v26.0.1 documentation)" publisher="Apache Arrow" accessDate="2026-12-08" /> A producer and a consumer must therefore agree on a version before they exchange plans.
+
+## Governance
+
+Substrait is run by volunteers, and its governance is inspired by the Apache Software Foundation. The project's software is available under the Apache License.<Ref name="gov" url="https://github.com/substrait-io/substrait/blob/v0.110.0/site/docs/governance.md" title="Governance (Substrait, v0.110.0)" publisher="Substrait project" accessDate="2026-12-08" />
+
+## See also
+
+- [Logical plan and physical plan](/wiki/Logical_plan_and_physical_plan)
+- [Apache DataFusion](/wiki/Apache_DataFusion)
+- [Apache Gluten](/wiki/Apache_Gluten)
+- [Apache Arrow](/wiki/Apache_Arrow)
+- [Apache DataFusion Comet](/wiki/Apache_DataFusion_Comet)
+
+## References
+
+<References />

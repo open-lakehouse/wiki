@@ -1,0 +1,82 @@
+---
+title: Nanosecond timestamps
+description: A nanosecond timestamp is a timestamp stored with nine fractional digits of a second, as a 64-bit count of nanoseconds from 1970-01-01. File formats and Apache Iceberg v3 can store them, but several engines and table formats still work only in microseconds.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: LogicalTypes.md and CHANGES.md at tag apache-parquet-format-2.14.0, the Iceberg table spec at tag apache-iceberg-1.12.0, docs/docs/spark-getting-started.md at that tag and the Iceberg release notes (1.7.0, 1.11.0), PROTOCOL.md at Delta Lake tag v4.4.1, Schema.fbs at tag apache-arrow-26.0.1, the Spark 4.3.0 data types page and SQLConf.scala and ParquetSchemaConverter.scala at tag v4.3.0, the Trino 484 data types and Iceberg connector pages, and the DuckDB 2.0 timestamp types page
+infobox:
+  type: concept
+  also_known_as: timestamp_ns, timestamptz_ns, TIMESTAMP(9), TIMESTAMP(NANOS)
+  field: Data types
+  introduced: Parquet format 2.6.0 (`NANOS` unit); Iceberg format version 3
+  key_parts: 64-bit nanosecond count from the Unix epoch, time zone semantics (local or UTC-adjusted)
+  implementations: "[Apache Parquet](/wiki/Apache_Parquet), [Apache Iceberg](/wiki/Apache_Iceberg) v3, Apache Arrow, [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB)"
+  related: "[Timestamp types](/wiki/Timestamp_types), [INT96 timestamp](/wiki/INT96_timestamp), [Logical type](/wiki/Logical_type)"
+navbox: true
+---
+
+A **nanosecond timestamp** is a timestamp stored with nine fractional digits of a second, usually as a 64-bit signed count of nanoseconds from 1970-01-01 00:00:00. [Apache Parquet](/wiki/Apache_Parquet), Apache Arrow and [Apache Iceberg](/wiki/Apache_Iceberg) format version 3 can store such values. Many lakehouse engines and table formats still store and compute timestamps in microseconds, so a nanosecond column written by one tool can be rejected, read as a plain integer or truncated by another. The general rules for time zones are on [Timestamp types](/wiki/Timestamp_types); this page covers precision.
+
+## Range of a nanosecond timestamp
+
+A signed 64-bit integer of nanoseconds covers a much shorter span of dates than one of microseconds. The Parquet specification states that timestamps with the `NANOS` unit can only represent values between 1677-09-21 00:12:43 and 2262-04-11 23:47:16.<Ref name="pqlt" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/LogicalTypes.md#timestamp" title="Parquet Logical Type Definitions: TIMESTAMP (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A date such as `9999-12-31` is outside this range, so it cannot be stored at nanosecond precision.
+
+## Comparison across formats and engines
+
+| System | Nanosecond type | Notes |
+|---|---|---|
+| Parquet | `TIMESTAMP` logical type with unit `NANOS`, on `INT64`, with `isAdjustedToUTC` true or false<Ref name="pqlt" /> | Added in parquet-format 2.6.0 (PARQUET-1387)<Ref name="pqchanges" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/CHANGES.md" title="parquet-format CHANGES.md (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Apache Arrow | `Timestamp` with unit `NANOSECOND`; units are `SECOND`, `MILLISECOND`, `MICROSECOND` and `NANOSECOND`<Ref name="arrow" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/format/Schema.fbs" title="format/Schema.fbs (Apache Arrow 26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | A time zone string, if present, makes the value an instant<Ref name="arrow" /> |
+| Apache Iceberg | `timestamp_ns` and `timestamptz_ns`, format version 3 only<Ref name="ice" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Written to Parquet as `TIMESTAMP_NANOS`; Java library types added in Iceberg 1.7.0<Ref name="ice" /><Ref name="icerel" url="https://iceberg.apache.org/releases/" title="Apache Iceberg releases" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [Delta Lake](/wiki/Delta_Lake) | None | The protocol's `timestamp` and `timestamp without time zone` types have microsecond precision<Ref name="delta" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md, Delta Lake v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> |
+| [Apache Spark](/wiki/Apache_Spark) 4.3.0 | Preview types `TIMESTAMP_NTZ(p)` and `TIMESTAMP_LTZ(p)` with `p` from 7 to 9 | Off by default; enabled with `spark.sql.timestampNanosTypes.enabled`<Ref name="sparkdt" url="https://spark.apache.org/docs/4.3.0/sql-ref-datatypes.html" title="Data Types (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| [Trino](/wiki/Trino) 484 | `TIMESTAMP(9)` and `TIMESTAMP(9) WITH TIME ZONE`; precision up to 12 (picoseconds)<Ref name="trinotypes" url="https://trino.io/docs/484/language/types.html" title="Data types (Trino 484 documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> | Maps to Iceberg `timestamp_ns` and `timestamptz_ns` on v3 tables<Ref name="trinoice" url="https://trino.io/docs/484/connector/iceberg.html" title="Iceberg connector (Trino 484 documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> |
+| [DuckDB](/wiki/DuckDB) 2.0 | `TIMESTAMP_NS` and `TIMESTAMPTZ_NS`<Ref name="duck" url="https://duckdb.org/docs/2.0/sql/data_types/timestamp.html" title="Timestamp Types (DuckDB 2.0 documentation)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> | `TIMESTAMPTZ_NS` is new in 2.0<Ref name="duck" /> |
+
+## How engines handle a Parquet nanosecond column
+
+Because engines differ, the same Parquet file reads differently:
+
+- **Spark 4.3.0** rejects a Parquet `TIMESTAMP(NANOS)` column as an illegal type by default. With the internal setting `spark.sql.legacy.parquet.nanosAsLong` (since 3.2.4) the column is read as a `LongType` count of nanoseconds, and with `spark.sql.timestampNanosTypes.enabled` it is read as one of the preview nanosecond timestamp types. The setting's own documentation says the preview may still fail for casts, Parquet reads and other operations.<Ref name="sparkconv" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/parquet/ParquetSchemaConverter.scala" title="ParquetSchemaConverter.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="sqlconf" />
+- **Spark's preview types** keep nanoseconds only through schema-driven APIs. Typed encoders built from `java.time.Instant` or `java.time.LocalDateTime`, typed Scala and Java UDFs, and Kryo encoders work at microsecond precision.<Ref name="sparkdt" />
+- **DuckDB 2.0** reads a Parquet nanosecond column with `isAdjustedToUTC=true` as `TIMESTAMPTZ_NS` and keeps full precision; earlier versions converted it to `TIMESTAMP WITH TIME ZONE` and lost precision.<Ref name="duck" />
+
+## Nanosecond timestamps in Apache Iceberg
+
+Iceberg's v3 types are `timestamp_ns` (a local date and time) and `timestamptz_ns` (an instant stored as UTC). Using them in a v1 or v2 table can break forward compatibility.<Ref name="ice" /> In Parquet they are `INT64` with `TIMESTAMP_NANOS`; in ORC they are `timestamp` or `timestamp_instant` with the attribute `iceberg.timestamp-unit=NANOS`.<Ref name="ice" />
+
+Iceberg keeps partitioning consistent across precisions. The `bucket` transform converts a nanosecond timestamp to microseconds before hashing, so a value has the same bucket at either precision. The `year`, `month`, `day` and `hour` transforms also accept the nanosecond types.<Ref name="ice" /> In v3, a `date` column may be promoted to `timestamp_ns`, but not to `timestamptz_ns`.<Ref name="ice" /> See [Type promotion](/wiki/Type_promotion).
+
+Engine support for the v3 types varies:
+
+- The Iceberg 1.12.0 documentation for Spark lists both nanosecond types as not supported.<Ref name="icespark" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-getting-started.md" title="Spark getting started: Iceberg type to Spark type (Apache Iceberg 1.12.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- Iceberg 1.11.0 added nanosecond precision support to the Flink integration.<Ref name="icerel" />
+- Trino reads and writes them as `TIMESTAMP(9)` types, on format version 3 tables only.<Ref name="trinoice" />
+
+### Example
+
+In Trino, a nanosecond column in an Iceberg table requires format version 3:
+
+```sql
+CREATE TABLE iceberg.market.trades (
+    symbol  varchar,
+    price   decimal(18, 6),
+    ts      timestamp(9) with time zone
+)
+WITH (format_version = 3);
+```
+
+The `ts` column is stored as Iceberg `timestamptz_ns`.<Ref name="trinoice" />
+
+## See also
+
+- [Timestamp types](/wiki/Timestamp_types)
+- [INT96 timestamp](/wiki/INT96_timestamp)
+- [Logical type](/wiki/Logical_type)
+- [Type promotion](/wiki/Type_promotion)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+
+## References
+
+<References />

@@ -1,0 +1,119 @@
+---
+title: Delta Sharing
+description: Delta Sharing is an open REST protocol for sharing tables in cloud object storage, with a reference server and connectors for Python, Apache Spark and other clients.
+categories: [Table formats]
+verified:
+  date: "2026-12-08"
+  against: the delta-sharing v1.5.0 tag (README.md, PROTOCOL.md, version.sbt, server/, spark/), the py-v1.5.0 tag (python/delta_sharing/version.py), the GitHub release notes for v1.5.0, and the delta.io Delta Sharing page
+infobox:
+  type: software
+  developer: Delta Lake project
+  latest_release: "1.5.0 (tag v1.5.0); Python connector 1.5.0 (tag py-v1.5.0)"
+  latest_release_date: "2026-11-07 (v1.5.0); 2026-11-12 (Python connector)"
+  written_in: Scala (reference server, Spark connector); Python (Python connector)
+  type_of: Open protocol with a reference server
+  license: Apache License 2.0
+  website: "[delta.io/sharing](https://delta.io/sharing)"
+  repo: "[github.com/delta-io/delta-sharing](https://github.com/delta-io/delta-sharing)"
+  related: "[Delta Lake](/wiki/Delta_Lake), [Delta Kernel](/wiki/Delta_Kernel), [Unity Catalog](/wiki/Unity_Catalog)"
+navbox: true
+---
+
+**Delta Sharing** is an open REST protocol for sharing tables stored in cloud object storage. A sharing server gives a recipient read access to part of a dataset, and the recipient reads the data from cloud storage with the connector of its choice, without first deploying the provider's compute platform.<Ref name="readme" url="https://github.com/delta-io/delta-sharing/blob/v1.5.0/README.md" title="Delta Sharing README (README.md at v1.5.0)" publisher="Delta Lake project" accessDate="2026-12-08" /> The protocol is specified in `PROTOCOL.md` in the same repository, and the project is licensed under the Apache License 2.0.<Ref name="protocol" url="https://github.com/delta-io/delta-sharing/blob/v1.5.0/PROTOCOL.md" title="Delta Sharing Protocol (PROTOCOL.md at v1.5.0)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## Concepts
+
+The protocol defines five terms. A **share** is a logical grouping of schemas that is shared with one or more recipients. A **schema** groups tables within a share. A **table** is a [Delta Lake](/wiki/Delta_Lake) table or a view on one. A **recipient** is a principal that holds a bearer token for the shared tables. The **sharing server** is the service that implements the protocol.<Ref name="protocol" />
+
+## Components
+
+The repository contains the protocol specification and three implementations.<Ref name="readme" />
+
+| Component | Language | Purpose |
+|---|---|---|
+| Protocol specification (`PROTOCOL.md`) | None | Defines the REST APIs and the message formats. |
+| Python connector (`delta-sharing` package) | Python | Loads shared tables as pandas or Apache Spark DataFrames. |
+| Apache Spark connector (`io.delta:delta-sharing-spark_2.12`) | Scala | Reads shared tables in Spark SQL, Python, Java, Scala and R. |
+| Reference server (`server/`) | Scala | A reference implementation for development and testing. |
+
+The README describes the reference server as a development tool, not a complete secure web server, and recommends placing it behind a secure proxy before exposing it publicly.<Ref name="server-readme" url="https://github.com/delta-io/delta-sharing/blob/v1.5.0/README.md#delta-sharing-reference-server" title="Delta Sharing Reference Server (README.md at v1.5.0)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## REST APIs
+
+Every REST call uses a bearer token for authorization. The `{prefix}` in each path is set by the server, so providers can choose different prefixes.<Ref name="protocol" /> The main endpoints are:
+
+- `GET {prefix}/shares` lists the shares a recipient can access.
+- `GET {prefix}/shares/{share}/schemas` and `GET {prefix}/shares/{share}/schemas/{schema}/tables` list schemas and tables.
+- `GET {prefix}/shares/{share}/all-tables` lists every table in a share.
+- `GET .../tables/{table}/version` returns the current table version.
+- `GET .../tables/{table}/metadata` returns table metadata, including the supported access modes.
+- `POST .../tables/{table}/query` returns the data files for a snapshot or a range of versions.
+- `GET .../tables/{table}/changes` reads the change data feed.
+- `POST .../tables/{table}/temporary-table-credentials` issues temporary cloud credentials for directory access.<Ref name="protocol" />
+
+### Access modes
+
+The protocol has two access modes. With URL-based access, the server returns pre-signed URLs for individual data files. With directory-based access, the server issues temporary cloud credentials so the client can read the table's root directory directly. The table metadata lists which modes the server supports. If a server omits that list, clients must assume URL-based access only.<Ref name="protocol" />
+
+### Capabilities header
+
+Requests to the metadata, query and change data feed endpoints can carry a `delta-sharing-capabilities` header, which the protocol introduced so that it can evolve while keeping existing clients working. The `responseFormat=delta` value enables reading tables whose minimum reader version is above 1, which can include deletion vectors and column mapping. The protocol states that this value is supported from delta-sharing-spark 3.1.<Ref name="protocol-caps" url="https://github.com/delta-io/delta-sharing/blob/v1.5.0/PROTOCOL.md#delta-sharing-capabilities-header" title="Delta Sharing Capabilities Header (PROTOCOL.md at v1.5.0)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## Profile file
+
+A recipient connects with a profile file, a JSON document that holds the server endpoint and the recipient's bearer token.<Ref name="protocol-profile" url="https://github.com/delta-io/delta-sharing/blob/v1.5.0/PROTOCOL.md#profile-file-format" title="Profile File Format (PROTOCOL.md at v1.5.0)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+```json
+{
+  "shareCredentialsVersion": 1,
+  "endpoint": "https://sharing.delta.io/delta-sharing/",
+  "bearerToken": "<token>"
+}
+```
+
+The optional `expirationTime` field gives the token's expiry in ISO 8601 format. Without it, the token is treated as never expiring.<Ref name="protocol" />
+
+## Python connector
+
+The Python connector is installed with `pip install delta-sharing`. It reads a table through a table URL that joins the profile file path and the fully qualified table name with `#`.<Ref name="readme" />
+
+```python
+import delta_sharing
+
+profile_file = "<profile-file-path>"
+client = delta_sharing.SharingClient(profile_file)
+client.list_all_tables()
+
+table_url = profile_file + "#<share-name>.<schema-name>.<table-name>"
+delta_sharing.load_as_pandas(table_url, limit=10)
+```
+
+## Releases
+
+The repository's latest release is version 1.5.0, tagged `v1.5.0` on 7 November 2026. Its release notes list batch change data feed reads from shared views, including versionless responses, and better error messages for snapshot, streaming and change data feed responses.<Ref name="release" url="https://github.com/delta-io/delta-sharing/releases/tag/v1.5.0" title="Delta Sharing 1.5.0" publisher="Delta Lake project" date="2026-11-07" accessDate="2026-12-08" /> The Python connector has its own tag, `py-v1.5.0`, which GitHub marks as the latest release. It was published on 12 November 2026 and reports version 1.5.0.<Ref name="py-release" url="https://github.com/delta-io/delta-sharing/releases/tag/py-v1.5.0" title="Delta Sharing Python 1.5.0" publisher="Delta Lake project" date="2026-11-12" accessDate="2026-12-08" /><Ref name="py-version" url="https://github.com/delta-io/delta-sharing/blob/py-v1.5.0/python/delta_sharing/version.py" title="python/delta_sharing/version.py at py-v1.5.0" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## Vendors and community connectors
+
+The README says some vendors offer managed Delta Sharing services, and it asks providers who want to be listed to open an issue.<Ref name="server-readme" /> The README's table of community connectors includes Clojure, Node.js, Java, Rust and Arcuate clients, and a Power BI connector that the table labels as owned by Databricks.<Ref name="readme" />
+
+The protocol specification does not describe Databricks-to-Databricks sharing or any other vendor product. This page covers only the open protocol.<Ref name="protocol" />
+
+## Use with Delta Kernel
+
+The protocol specification includes an example of reading a directory-shared table with the Java [Delta Kernel](/wiki/Delta_Kernel) API.<Ref name="protocol-kernel" url="https://github.com/delta-io/delta-sharing/blob/v1.5.0/PROTOCOL.md#delta-kernel-example" title="Delta Kernel Example (PROTOCOL.md at v1.5.0)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## Origin
+
+The Delta Lake project's page for Delta Sharing links to a sharing announcement from the Data + AI Summit 2021, and it describes Delta Lake as a sub-project of the Linux Foundation.<Ref name="site" url="https://delta.io/sharing/" title="Delta Sharing (delta.io)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## See also
+
+- [Delta Lake](/wiki/Delta_Lake)
+- [Delta Kernel](/wiki/Delta_Kernel)
+- [delta-rs](/wiki/Delta-rs)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Open table format](/wiki/Open_table_format)
+
+## References
+
+<References />

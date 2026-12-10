@@ -1,0 +1,84 @@
+---
+title: Debezium
+description: Debezium is an open source platform for log-based change data capture (CDC); its connectors read a database's transaction log and turn each committed insert, update and delete into a change event.
+categories: [Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Debezium 3.7 documentation (architecture, features, PostgreSQL connector, Debezium Engine, Debezium Server, exactly-once delivery), the debezium.io releases page, the debezium/debezium GitHub repository, the November 2024 Commonhaus announcement, the Apache Iceberg 1.12.0 Kafka Connect page, the Apache Hudi Streamer page and the Flink CDC source connector overview
+infobox:
+  type: software
+  developer: Debezium community (sponsored by Red Hat since 2015)
+  latest_release: 3.7.1.Final
+  latest_release_date: "2026-11-06"
+  written_in: Java
+  type_of: Change data capture platform
+  license: Apache License 2.0
+  website: "[debezium.io](https://debezium.io)"
+  repo: "[github.com/debezium/debezium](https://github.com/debezium/debezium)"
+  related: "[Change data capture](/wiki/Change_data_capture), [Apache Kafka](/wiki/Apache_Kafka), [Kafka Connect](/wiki/Kafka_Connect)"
+navbox: true
+---
+
+**Debezium** is an open source platform for log-based [change data capture](/wiki/Change_data_capture) (CDC); its connectors read a database's transaction log and turn each committed insert, update and delete into a change event.<Ref name="features" url="https://debezium.io/documentation/reference/stable/features.html" title="Debezium Features (Debezium 3.7)" publisher="Debezium" accessDate="2026-12-08" /> Debezium is best known as a set of source connectors for [Kafka Connect](/wiki/Kafka_Connect), but it can also run as a standalone server or as a library inside a Java application.<Ref name="arch" url="https://debezium.io/documentation/reference/stable/architecture.html" title="Debezium Architecture (Debezium 3.7)" publisher="Debezium" accessDate="2026-12-08" /> In an [open lakehouse](/wiki/Open_lakehouse), Debezium change events are a common input for pipelines that keep tables in [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) or [Apache Hudi](/wiki/Apache_Hudi) in sync with an operational database.
+
+## What Debezium captures
+
+Each Debezium connector uses the source database's own CDC feature. The MySQL connector reads the binlog through a client library, and the PostgreSQL connector reads a logical replication stream.<Ref name="arch" /> The connector list in Debezium 3.7 includes MySQL, MariaDB, MongoDB, PostgreSQL, Oracle, SQL Server, Db2, Cassandra, Vitess, Spanner and others.<Ref name="features" />
+
+The Debezium documentation lists what log-based capture gives over polling: all changes are captured, including deletes; delay is low without the CPU cost of frequent polling queries; the data model needs no "last updated" column; and the old row state and metadata such as the transaction ID can be captured where the database supports it.<Ref name="features" /> When a connector starts and the database no longer holds the full log, it can take an initial **snapshot** of the current data; incremental snapshots can also be triggered while the connector runs.<Ref name="features" />
+
+## Event format
+
+A Debezium change event has a key, which holds the row's primary key, and a value. The value's payload is an envelope with these main fields:<Ref name="pg" url="https://debezium.io/documentation/reference/stable/connectors/postgresql.html" title="Debezium connector for PostgreSQL (Debezium 3.7)" publisher="Debezium" accessDate="2026-12-08" />
+
+| Field | Meaning |
+|---|---|
+| `before` | The row before the change; `null` for a create. For PostgreSQL, whether it is present depends on the table's `REPLICA IDENTITY`. |
+| `after` | The row after the change; `null` for a delete. |
+| `source` | Source metadata: Debezium version, connector, database and table, transaction ID, log position, whether the event is part of a snapshot, and the time of the change in the database (`ts_ms`). |
+| `op` | The operation: `c` (create), `u` (update), `d` (delete), `r` (read, snapshots only), `t` (truncate) or `m` (message). |
+| `ts_ms` | When the connector processed the event; comparing it with `source.ts_ms` gives the capture lag. |
+
+With the JSON converter, each message carries both a `schema` and a `payload` part, which makes it much larger than the row; the Avro converter reduces the size.<Ref name="pg" /> After a delete event, the PostgreSQL connector by default also emits a **tombstone**: an event with the same key and a `null` value, which lets Kafka log compaction remove all events for that key.<Ref name="pg" />
+
+Many sinks expect a flat row rather than this envelope. Debezium's new record state extraction transformation (a Kafka Connect single message transform, or SMT) replaces the event with its `after` structure.<Ref name="arch" />
+
+## Ways to run Debezium
+
+| Mode | How it runs | Where events go | Delivery |
+|---|---|---|---|
+| Kafka Connect | Connectors deployed to a Kafka Connect cluster, a service separate from the Kafka brokers<Ref name="arch" /> | Kafka topics, by default one per table<Ref name="arch" /> | At least once; exactly once for supported connectors when Kafka Connect's exactly-once source support (KIP-618) is enabled<Ref name="eos" url="https://debezium.io/documentation/reference/stable/configuration/eos.html" title="Exactly once delivery (Debezium 3.7)" publisher="Debezium" accessDate="2026-12-08" /> |
+| Debezium Server | A ready-to-use application that runs one source connector<Ref name="arch" /> | Messaging and storage systems such as Amazon Kinesis, Google Cloud Pub/Sub or Apache Pulsar, without Kafka<Ref name="server" url="https://debezium.io/documentation/reference/stable/operations/debezium-server.html" title="Debezium Server (Debezium 3.7)" publisher="Debezium" accessDate="2026-12-08" /> | At least once<Ref name="eos" /> |
+| Debezium Engine (embedded) | A library inside a Java application; offsets are kept in a store the application configures, such as a file<Ref name="engine" url="https://debezium.io/documentation/reference/stable/development/engine.html" title="Debezium Engine (Debezium 3.7)" publisher="Debezium" accessDate="2026-12-08" /> | Directly to application code<Ref name="engine" /> | Exactly once in normal operation, but duplicates are possible after a crash<Ref name="engine" /> |
+
+Kafka Connect gives fault tolerance and scaling: if one worker fails, the others restart its connectors. The Debezium Engine documentation describes the embedded mode for applications that do not want to depend on Kafka brokers and Kafka Connect.<Ref name="engine" /> Since Debezium 3.2.0.Alpha1 the default engine implementation is `AsyncEmbeddedEngine`, which can process records in several threads; the older `EmbeddedEngine` is no longer available.<Ref name="engine" />
+
+Debezium's own documentation notes that it has no internal deduplication layer, and that open issues in Kafka's transaction protocol may also affect Kafka Connect's exactly-once guarantee.<Ref name="eos" /> Consumers that need exact results therefore usually apply events idempotently, by key and log position.
+
+## Use with lakehouse table formats
+
+Several table format projects read Debezium events directly:
+
+- **Apache Iceberg:** the Iceberg Kafka Connect sink ships an experimental `DebeziumTransform` SMT that promotes the `before` or `after` fields to the top level and adds `_cdc.op`, `_cdc.ts`, `_cdc.offset`, `_cdc.source`, `_cdc.target` and `_cdc.key` metadata fields.<Ref name="icekc" url="https://iceberg.apache.org/docs/latest/kafka-connect/" title="Kafka Connect (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Apache Hudi:** Hudi Streamer has Debezium sources for PostgreSQL and MySQL that read Avro events from Kafka, flatten the envelope and apply inserts, updates and deletes to a Hudi table.<Ref name="hudi" url="https://hudi.apache.org/docs/hoodie_streaming_ingestion" title="Streaming Ingestion (Apache Hudi)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Apache Flink:** some Flink CDC source connectors embed Debezium as their capture engine, so a Flink job can read database changes without a Kafka deployment.<Ref name="flinkcdc" url="https://nightlies.apache.org/flink/flink-cdc-docs-stable/docs/connectors/flink-sources/overview/" title="Flink CDC Sources overview" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+A [Structured Streaming](/wiki/Structured_Streaming) job can also read Debezium topics from Kafka and apply them with `MERGE` in [foreachBatch](/wiki/ForeachBatch), or feed them to an [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) flow in [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), using the `op` field for deletes and the log position for sequencing.
+
+## History and governance
+
+Debezium has been sponsored by Red Hat since it started in 2015. In November 2024 the project announced that it was moving to the Commonhaus Foundation, a foundation that also hosts Hibernate and Quarkus.<Ref name="ch" url="https://debezium.io/blog/2024/11/04/debezium-moving-to-commonhaus/" title="Moving Debezium to the Commonhaus Foundation" publisher="Debezium" date="2024-11-04" accessDate="2026-12-08" /> The project's governance page now refers to the Commonhaus Foundation Code of Conduct.<Ref name="gov" url="https://debezium.io/community/governance/" title="Governance" publisher="Debezium" accessDate="2026-12-08" /> The code is licensed under the Apache License 2.0.<Ref name="gh" url="https://github.com/debezium/debezium" title="debezium/debezium" publisher="GitHub" accessDate="2026-12-08" />
+
+As of 8 December 2026, the latest stable release is 3.7.1.Final, published on 6 November 2026, and 3.8 is in development.<Ref name="rel" url="https://debezium.io/releases/" title="Debezium Releases" publisher="Debezium" accessDate="2026-12-08" />
+
+## See also
+
+- [Change data capture](/wiki/Change_data_capture)
+- [Kafka Connect](/wiki/Kafka_Connect)
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)
+- [Exactly-once semantics](/wiki/Exactly-once_semantics)
+
+## References
+
+<References />

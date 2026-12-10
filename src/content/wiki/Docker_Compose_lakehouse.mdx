@@ -1,0 +1,99 @@
+---
+title: Docker Compose lakehouse
+description: A Docker Compose lakehouse is a set of containers, defined in one Compose file, that together run a small open lakehouse on one machine, typically a query engine, a catalog, an S3-compatible object store and a notebook or shell.
+categories: [Concepts, Glossary terms, Object storage]
+verified:
+  date: "2026-12-08"
+  against: the docker-compose.yml in the Apache Iceberg Spark quickstart (site/docs/spark-quickstart.md on main, last changed 2026-10-13), docker/iceberg-flink-quickstart and docker/iceberg-rest-fixture at tag apache-iceberg-1.12.0, site/content/guides/quickstart (docker-compose.yml and index.md) at tag apache-polaris-1.9.1, compose.yaml and docs/docker_compose.md at Unity Catalog v0.7.0, the README and Dockerfile on main of delta-io/delta-docker, the Trino 484 container, Iceberg connector, metastore and S3 file system pages, and the databricks/docker-spark-iceberg repository
+infobox:
+  type: concept
+  also_known_as: Lakehouse quickstart stack, docker-compose lakehouse
+  field: Data engineering
+  key_parts: Engine container, catalog container, object store container, bucket setup job, shared Compose network
+  implementations: "Apache Iceberg Spark and Flink quickstarts, [Apache Polaris](/wiki/Apache_Polaris) quickstart, [Unity Catalog](/wiki/Unity_Catalog) compose file, Delta Lake Docker image"
+  related: "[Local development lakehouse](/wiki/Local_development_lakehouse), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [MinIO](/wiki/MinIO)"
+navbox: true
+---
+
+A **Docker Compose lakehouse** is a set of containers, defined in one Compose file, that together run a small [open lakehouse](/wiki/Open_lakehouse) on one machine, typically a query engine, a [catalog](/wiki/Data_catalog), an S3-compatible object store and a notebook or shell. One `docker compose up` starts every layer with the network names and credentials already wired together. Table format and catalog projects publish such files as quickstarts, and they are the most common form of a [local development lakehouse](/wiki/Local_development_lakehouse).
+
+## What are the parts of a Compose lakehouse?
+
+Most reference stacks have the same shape:
+
+- **An engine container** with [Apache Spark](/wiki/Apache_Spark), Apache Flink or [Trino](/wiki/Trino) and the table format libraries already installed, often with a notebook server.
+- **A catalog container**, usually an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) on port 8181.
+- **An object store container** that speaks the S3 API on port 9000. At the versions checked, the Apache Iceberg and Apache Polaris quickstarts use RustFS; older stacks use [MinIO](/wiki/MinIO), whose community repository is archived.<Ref name="iceqs" url="https://github.com/apache/iceberg/blob/main/site/docs/spark-quickstart.md" title="Spark and Iceberg Quickstart (site/docs/spark-quickstart.md)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="polariscompose" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/guides/quickstart/docker-compose.yml" title="site/content/guides/quickstart/docker-compose.yml (apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **One-shot setup containers** that create the bucket, and in some stacks the catalog and its users, then exit.
+- **A shared network**, so that services reach each other by service name, such as `http://object-store:9000`.
+
+## Which reference stacks exist?
+
+| Stack | Engine | Catalog | Object storage | Notebook or UI | Source |
+|---|---|---|---|---|---|
+| Iceberg Spark quickstart | `tabulario/spark-iceberg` (Spark with Iceberg) | `apache/iceberg-rest-fixture` | `rustfs/rustfs:1.0.0` | Jupyter on port 8888 | Iceberg docs<Ref name="iceqs" /> |
+| Iceberg Flink quickstart | Flink JobManager and TaskManager, built from `apache/flink` | `apache/iceberg-rest-fixture` | `rustfs/rustfs:1.0.0` | Flink SQL client (`bin/sql-client.sh`) | Iceberg repository<Ref name="flinkqs" url="https://github.com/apache/iceberg/tree/apache-iceberg-1.12.0/docker/iceberg-flink-quickstart" title="docker/iceberg-flink-quickstart (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Polaris quickstart | None; clients run on the host | `apache/polaris:latest` | `rustfs/rustfs` (an alpha tag) | RustFS console on port 9001 | Polaris guides<Ref name="polariscompose" /> |
+| Unity Catalog compose | None; clients run on the host | `unitycatalog/unitycatalog:latest` | Named volume for server data | Unity Catalog UI on port 3000 | Unity Catalog repository<Ref name="uccompose" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/compose.yaml" title="compose.yaml (Unity Catalog v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" /> |
+| Delta Lake Docker image | Spark with `delta-spark`, plus the `deltalake` Python package and Polars | None (path-based tables) | Container file system | JupyterLab on port 8888 | delta-io/delta-docker<Ref name="deltadocker" url="https://github.com/delta-io/delta-docker" title="delta-io/delta-docker" publisher="GitHub" accessDate="2026-12-08" /> |
+
+The Delta Lake image is a single container run with `docker run`, not a Compose file; it is listed because it fills the same role.<Ref name="deltadocker" />
+
+### Iceberg Spark quickstart
+
+The Compose file in the Iceberg Spark quickstart defines four services on a network named `iceberg_net`:<Ref name="iceqs" />
+
+| Service | Image | Host ports | Role |
+|---|---|---|---|
+| `spark-iceberg` | `tabulario/spark-iceberg` | 8888, 8080, 10000, 10001 | Spark with Iceberg and a notebook server |
+| `rest` | `apache/iceberg-rest-fixture` | 8181 | Iceberg REST catalog with warehouse `s3://warehouse/` and `S3FileIO` |
+| `object-store` | `rustfs/rustfs:1.0.0` | 9000, 9001 | S3-compatible storage, with the network aliases `minio` and `warehouse.minio` |
+| `create-bucket` | `rustfs/rustfs:1.0.0` | None | Waits for the store's health check, then creates the `warehouse` bucket |
+
+The aliases exist because the Spark image expects virtual-hosted-style S3 at `http://minio:9000`: in that style the bucket name is part of the host name, so `warehouse.minio` must resolve to the store.<Ref name="iceqs" /> After `docker-compose up`, the quickstart opens a SQL shell with `docker exec -it spark-iceberg spark-sql` (or `spark-shell`, or `pyspark`) and the notebooks at `http://localhost:8888`.<Ref name="iceqs" />
+
+The catalog container is configured entirely by environment variables. The REST fixture turns each `CATALOG_*` variable into a catalog property, with a single underscore becoming a dot and a double underscore a dash, so `CATALOG_S3_PATH__STYLE__ACCESS=true` sets `s3.path-style-access`. Without `CATALOG_URI`, the fixture keeps its catalog in SQLite under `/tmp` in the container.<Ref name="fixturereadme" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docker/iceberg-rest-fixture/README.md" title="Iceberg REST Catalog Adapter Test Fixture (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### Apache Polaris quickstart
+
+The Polaris quickstart runs four services: `rustfs` for storage, `polaris` with the Iceberg REST API on port 8181 and health and metrics on port 8182, `bucket-setup` (the `amazon/aws-cli` image) and `polaris-setup` (the `alpine/curl` image), which creates a catalog named `quickstart_catalog` and a principal named `quickstart_user`.<Ref name="polariscompose" /><Ref name="polarisqs" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/guides/quickstart/index.md" title="Quickstart (Apache Polaris, apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The bootstrap credentials default to client ID `root` and secret `s3cr3t` in realm `POLARIS`. The catalog is created with two storage endpoints, `http://localhost:9000` for clients on the host and `http://rustfs:9000` for Polaris inside the network, and the setup job prints a `spark-sql` command that connects to `http://localhost:8181/api/catalog` with vended credentials.<Ref name="polariscompose" /> The guide uses an in-memory metastore and says the setup is not intended for production use.<Ref name="polarisqs" />
+
+### Unity Catalog compose file
+
+The `compose.yaml` at the root of the Unity Catalog repository has two services: `server`, from the `unitycatalog/unitycatalog:latest` image on port 8080, with its configuration bind-mounted from `./etc/conf` and its data in a named volume; and `ui`, built from the repository's `ui/` directory, on port 3000.<Ref name="uccompose" /> The documentation notes that DuckDB or Spark on the host can reach the server on those ports.<Ref name="ucdoc" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/docker_compose.md" title="Docker Compose (Unity Catalog v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+
+## How is another engine added to a stack?
+
+Adding an engine means one more service on the same network, pointed at the catalog and the store by service name. Trino, for example, is published as the `trinodb/trino` image on port 8080 and reads catalog files mounted at `/etc/trino/catalog`.<Ref name="trinodocker" url="https://trino.io/docs/current/installation/containers.html" title="Trino in a Docker container (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> A catalog file for the Iceberg Spark quickstart's REST catalog and store could be:
+
+```properties
+connector.name=iceberg
+iceberg.catalog.type=rest
+iceberg.rest-catalog.uri=http://rest:8181
+fs.s3.enabled=true
+s3.endpoint=http://object-store:9000
+s3.region=us-east-1
+s3.path-style-access=true
+s3.aws-access-key=admin
+s3.aws-secret-key=password
+```
+
+The property names are those of the Trino 484 Iceberg connector, REST metastore and native S3 file system documentation.<Ref name="trinoice" url="https://trino.io/docs/current/connector/iceberg.html" title="Iceberg connector (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /><Ref name="trinometa" url="https://trino.io/docs/current/object-storage/metastores.html" title="Metastores (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /><Ref name="trinos3" url="https://trino.io/docs/current/object-storage/file-system-s3.html" title="S3 file system support (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> Host port 8080 is already taken by the Spark container in that stack, so a Trino service needs a different host port. The Unity Catalog server also uses host port 8080, so those two stacks cannot run side by side unless one is remapped.
+
+## Limitations
+
+Reference stacks are built for a first run, not for production. They use fixed example credentials, keep catalog state in memory, SQLite or a local volume, and several pin `latest` tags, so the same file can start different versions on different days.<Ref name="iceqs" /><Ref name="polarisqs" /><Ref name="uccompose" />
+
+The engine images age separately from the documentation. The `tabulario/spark-iceberg` image is built from the `databricks/docker-spark-iceberg` repository, which is archived on GitHub; the Dockerfile in its last commit builds Spark 3.5.6 with Iceberg 1.9.0, older than the Iceberg 1.12.0 release that the quickstart page documents.<Ref name="sparkiceberg" url="https://github.com/databricks/docker-spark-iceberg" title="databricks/docker-spark-iceberg" publisher="GitHub" accessDate="2026-12-08" /><Ref name="iceqs" /> In the Iceberg Flink quickstart at tag `apache-iceberg-1.12.0`, the Dockerfile defaults to Flink 2.0 and Iceberg 1.10.1.<Ref name="flinkqs" />
+
+## See also
+
+- [Local development lakehouse](/wiki/Local_development_lakehouse)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Apache Polaris](/wiki/Apache_Polaris)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [MinIO](/wiki/MinIO)
+
+## References
+
+<References />

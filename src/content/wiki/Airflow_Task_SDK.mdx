@@ -1,0 +1,84 @@
+---
+title: Airflow Task SDK
+description: The Airflow Task SDK is the Python package, imported as airflow.sdk, that provides the public interface for writing Dags and running tasks in Apache Airflow 3, where tasks report to Airflow through the API server rather than the metadata database.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Airflow 3.4.0 documentation (architecture overview, public interface and release notes), the 3.0.0 release notes, the AIP-72 page on cwiki.apache.org, and the apache/airflow source at tag 3.4.0 (airflow-core/pyproject.toml, task-sdk/pyproject.toml, task-sdk/src/airflow/sdk/__init__.py and the go-sdk, java-sdk and ts-sdk directories)
+infobox:
+  type: concept
+  also_known_as: Task SDK
+  field: Workflow orchestration
+  introduced: Airflow 3.0.0 (AIP-72)
+  key_parts: airflow.sdk namespace, Execution API, task subprocess, separate apache-airflow-task-sdk versioning
+  implementations: "[Apache Airflow](/wiki/Apache_Airflow) 3.0 and later"
+  related: "[Apache Airflow](/wiki/Apache_Airflow), [DAG (orchestration)](</wiki/DAG_(orchestration)>), [Airflow operator](/wiki/Airflow_operator), [Airflow executor](/wiki/Airflow_executor), [Airflow assets](/wiki/Airflow_assets)"
+navbox: true
+---
+
+The **Airflow Task SDK** is the Python package, distributed as `apache-airflow-task-sdk` and imported as `airflow.sdk`, that provides the public interface for writing Dags and running tasks in [Apache Airflow](/wiki/Apache_Airflow) 3.<Ref name="public" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/public-airflow-interface.html" title="Public Interface for Airflow 3.0+ (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In Airflow 3, a task does not connect to the metadata database directly. The task reports its state to the API server, which talks to the database on its behalf.<Ref name="overview" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/overview.html" title="Architecture Overview (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Background
+
+The Task SDK is the result of AIP-72, the Task Execution Interface. In earlier Airflow versions, the code that launched a task and the task's own code ran in the same container and process, and tasks read connection and environment information from the metadata database at startup. The AIP lists three problems with this design: dependency conflicts when teams need different versions of providers or libraries, security concerns when customer-defined task code runs in the same environment and service accounts as other customers' code, and the limit on database connections that a scaled-out Airflow can use.<Ref name="aip72" url="https://cwiki.apache.org/confluence/display/AIRFLOW/AIP-72+Task+Execution+Interface+aka+Task+SDK" title="AIP-72 Task Execution Interface aka Task SDK" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The AIP page records its state as completed and its released version as 3.0.0.<Ref name="aip72" />
+
+Airflow 3.0.0 released the Task SDK together with the Task Execution API and a stable `airflow.sdk` namespace for Dag authors.<Ref name="rn30" url="https://airflow.apache.org/docs/apache-airflow/3.0.0/release_notes.html" title="Release Notes (Airflow 3.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Architecture
+
+A worker never runs task code in its own process. For each task instance it starts a new subprocess, supervises that subprocess, and stops it when the task instance finishes. For Python tasks the subprocess is a forked Python interpreter. The worker process is the only part that holds the task's short-lived credentials and talks to the Execution API, so the subprocess that runs the task code never reaches the metadata database.<Ref name="overview" />
+
+The Execution API is served by the API server. Its implementation is in the `airflow-core` package, under `api_fastapi/execution_api`.<Ref name="execapi" url="https://github.com/apache/airflow/tree/3.4.0/airflow-core/src/airflow/api_fastapi/execution_api" title="execution_api directory (apache/airflow tag 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Packages and versions
+
+The Task SDK is a separate distribution from `apache-airflow`. Its name is `apache-airflow-task-sdk`, and its version is set in `task-sdk/src/airflow/sdk/__init__.py`.<Ref name="taskpyproject" url="https://raw.githubusercontent.com/apache/airflow/3.4.0/task-sdk/pyproject.toml" title="task-sdk/pyproject.toml (apache/airflow tag 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="sdkinit" url="https://raw.githubusercontent.com/apache/airflow/3.4.0/task-sdk/src/airflow/sdk/__init__.py" title="task-sdk/src/airflow/sdk/__init__.py (apache/airflow tag 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Airflow 3.4.0 declares a pinned dependency on `apache-airflow-task-sdk==1.4.0`, so the Task SDK at version 1.4.0 is the one that matches Airflow 3.4.0.<Ref name="corepyproject" url="https://raw.githubusercontent.com/apache/airflow/3.4.0/airflow-core/pyproject.toml" title="airflow-core/pyproject.toml (apache/airflow tag 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Because the Task SDK has its own version number, a worker can run a different Task SDK release from the scheduler. The Airflow 3.4.0 release notes give one example: a worker with an upgraded `apache-airflow` and an older Task SDK fails SyncCallback Deadline Alerts, so operators are asked to upgrade `apache-airflow` and `apache-airflow-task-sdk` on workers together.<Ref name="rn34" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/release_notes.html" title="Release Notes (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## What Dag authors import
+
+The Task SDK is the primary public interface for Dag authors. Its key classes include `Asset`, `BaseOperator`, `Connection`, `DAG`, `Param` and `Variable`, and its decorators include `asset()`, `dag()`, `task()`, `task_group()`, `setup()` and `teardown()`.<Ref name="public" /> The public interface promises backward-compatible signatures only for the classes and functions it lists, and direct use of internal modules is not part of it.<Ref name="public" /> The 3.0.0 release notes state that DAG authors should use the `airflow.sdk` namespace for the core DAG constructs, and they list `airflow.datasets.*` as moved to `airflow.sdk.*`.<Ref name="rn30" />
+
+The following Dag uses the decorator form, with imports from `airflow.sdk` only:
+
+```python
+from datetime import datetime
+
+from airflow.sdk import dag, task
+
+
+@dag(schedule="@daily", start_date=datetime(2026, 1, 1), catchup=False)
+def sales_report():
+    @task
+    def extract() -> str:
+        return "extracted"
+
+    extract()
+
+
+sales_report()
+```
+
+## Language SDKs
+
+Airflow 3.4.0 adds a Dag Importer in the Task SDK, which lets the Dag processor read Dag definitions in formats other than `.py`. The release notes name three language SDKs that use it, for Go, Java and TypeScript, plus a YAML Dag format. The release notes describe the Dag Importer framework and the language SDKs as experimental, with APIs that may change.<Ref name="rn34" />
+
+The original AIP-72 proposal covered only task code written in other languages, and stated that Dags themselves must remain Python.<Ref name="aip72" /> Airflow 3.4.0 extends the interface to whole Dags through the Dag Importer, as described above. The `go-sdk`, `java-sdk` and `ts-sdk` directories are in the 3.4.0 source tree.<Ref name="tree34" url="https://github.com/apache/airflow/tree/3.4.0" title="apache/airflow tree at tag 3.4.0" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Not the same as the Python client or the REST API
+
+The Task SDK is used inside task code and by Dag authors. The Stable REST API and the separate Python client (`airflow-client-python`) are the interfaces for tools outside a task, such as an automation script that triggers a Dag. The public interface documentation recommends the REST API, the Python client and the Task SDK for stable integration.<Ref name="public" />
+
+## See also
+
+- [Apache Airflow](/wiki/Apache_Airflow)
+- [DAG (orchestration)](</wiki/DAG_(orchestration)>)
+- [Airflow operator](/wiki/Airflow_operator)
+- [Airflow assets](/wiki/Airflow_assets)
+- [Airflow executor](/wiki/Airflow_executor)
+- [Deferrable operator](/wiki/Deferrable_operator)
+
+## References
+
+<References />

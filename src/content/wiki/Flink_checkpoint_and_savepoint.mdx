@@ -1,0 +1,129 @@
+---
+title: Flink checkpoint and savepoint
+description: In Apache Flink, a checkpoint is an automatic snapshot of a job's state and input positions that Flink takes, owns and uses to recover from failures; a savepoint is a snapshot that the user triggers and owns, used to stop, upgrade, rescale or move a job.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Apache Flink 2.3 documentation (Checkpoints vs. Savepoints, Savepoints, Checkpoints, Checkpointing and its configuration table, Stateful Stream Processing, State Backends, Upgrading Applications and Flink Versions), the Flink 2.0.0 and 2.3.1 release announcements, and the Spark 4.3.0 Structured Streaming guide (recovering from failures with checkpointing)
+infobox:
+  type: concept
+  also_known_as: Flink snapshot; retained (externalized) checkpoint; canonical and native savepoint
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Checkpoint barriers, state backend, checkpoint storage, `_metadata` file, operator IDs (`uid`), claim mode
+  implementations: "[Apache Flink](/wiki/Apache_Flink)"
+  related: "[Streaming checkpoint](/wiki/Streaming_checkpoint), [Stateful stream processing](/wiki/Stateful_stream_processing), [Exactly-once semantics](/wiki/Exactly-once_semantics)"
+navbox: true
+---
+
+In [Apache Flink](/wiki/Apache_Flink), a **checkpoint** is an automatic snapshot of a job's state and input positions that Flink takes, owns and uses to recover from failures; a **savepoint** is a snapshot that the user triggers and owns, used to stop, upgrade, rescale or move a job. The Flink documentation compares the two to recovery logs and backups in a database: both are built with the same snapshot mechanism, but checkpoints are designed to be cheap to take and fast to restore, and savepoints to be portable across changes to the job.<Ref name="cvs" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpoints_vs_savepoints/" title="Checkpoints vs. Savepoints (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Flink docs use "snapshot" for either kind.<Ref name="ssp" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/" title="Stateful Stream Processing (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## How a snapshot is taken
+
+Flink takes snapshots with **checkpoint barriers**. Barriers are injected into the data streams at the sources and flow downstream in line with the records; a barrier never overtakes a record. Each barrier carries the ID of its snapshot and divides the stream into the records that belong to that snapshot and the records that belong to the next one.<Ref name="ssp" />
+
+When an operator has received the barrier for snapshot *n* from all its inputs, it emits barrier *n* downstream and writes its state asynchronously to the state backend. With **aligned** checkpoints, an operator with several inputs holds back records from inputs whose barrier has already arrived until the barrier arrives on the others. **Unaligned** checkpoints let barriers overtake in-flight data, which becomes part of the snapshot; they shorten checkpoints under backpressure. Savepoints are always aligned.<Ref name="ssp" /><Ref name="ckdev" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/fault-tolerance/checkpointing/" title="Checkpointing (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Recovery needs two things outside Flink: a source that can replay records for some time, such as [Apache Kafka](/wiki/Apache_Kafka) or a file system, and durable storage for state, typically a distributed file system or object store.<Ref name="ckdev" /> On failure, Flink picks the latest completed checkpoint, redeploys the whole dataflow, gives each operator the state from that checkpoint and sets the sources to read from the positions stored in it.<Ref name="ssp" /> For end-to-end guarantees, see [Exactly-once semantics](/wiki/Exactly-once_semantics).
+
+## Checkpoints
+
+Checkpointing is disabled by default and is turned on by setting an interval.<Ref name="ckdev" /> Its main settings in Flink 2.3:<Ref name="ckdev" />
+
+| Option | Default | Meaning |
+|---|---|---|
+| `execution.checkpointing.interval` | none (disabled) | How often checkpoints are scheduled |
+| `execution.checkpointing.mode` | `EXACTLY_ONCE` | Alternative: `AT_LEAST_ONCE`, which skips barrier alignment<Ref name="ssp" /> |
+| `execution.checkpointing.timeout` | 10 min | A checkpoint that takes longer is discarded |
+| `execution.checkpointing.num-retained` | 1 | Number of completed checkpoints kept |
+| `execution.checkpointing.incremental` | false | Store only the difference from the previous checkpoint, where the state backend supports it |
+| `execution.checkpointing.unaligned.enabled` | false | Use unaligned checkpoints |
+| `execution.checkpointing.externalized-checkpoint-retention` | `NO_EXTERNALIZED_CHECKPOINTS` | Whether checkpoints are kept after the job is cancelled |
+| `execution.checkpointing.dir` | none | Directory for checkpoint data and metadata |
+
+If a checkpoint directory is configured, Flink stores checkpoints in that file system (`FileSystemCheckpointStorage`); otherwise it keeps them in the JobManager's heap, which suits only local development and very small state.<Ref name="ck" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpoints/" title="Checkpoints (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Inside the directory, each job has a folder with `shared/` (state that can belong to several checkpoints), `taskowned/` and one `chk-<n>/` folder per checkpoint. The documentation notes that this layout is not a public API.<Ref name="ck" />
+
+By default checkpoints are not retained: Flink deletes them when the job is cancelled. With `RETAIN_ON_CANCELLATION`, a checkpoint survives cancellation and must be cleaned up by hand; with `DELETE_ON_CANCELLATION`, it is kept only if the job fails.<Ref name="ck" /> A retained checkpoint can be used to start a job like a savepoint, with `bin/flink run -s <path to the checkpoint's metadata file>`.<Ref name="ck" />
+
+Checkpoints are written in the state backend's own (native) format and may be incremental.<Ref name="cvs" /> An incremental checkpoint stores only the difference from the previous checkpoint, and some state backends do not support it and ignore the option.<Ref name="ckdev" /> The `EmbeddedRocksDBStateBackend` supports incremental checkpoints, and the experimental `ForStStateBackend` always takes them.<Ref name="sb" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/state_backends/" title="State Backends (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> This is why the `shared/` folder exists: its files can belong to several checkpoints.<Ref name="ck" />
+
+## Savepoints
+
+A savepoint is a directory on stable storage with the state data files and a small `_metadata` file that points to them by relative path.<Ref name="sp" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/savepoints/" title="Savepoints (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Flink never deletes a savepoint, either when the job ends or after a restore.<Ref name="cvs" />
+
+Savepoints come in two formats. The **canonical** format is the same for all state backends, so a savepoint taken with one backend can be restored with another; it is the default and the most compatible. The **native** format, available since Flink 1.15, uses the backend's own files (for example RocksDB SST files) and is faster to take and restore, with fewer guarantees.<Ref name="sp" />
+
+```bash
+# Take a savepoint and keep the job running
+bin/flink savepoint <jobId> s3://bucket/savepoints
+
+# Take a savepoint and stop the job in one step
+bin/flink stop --savepointPath s3://bucket/savepoints <jobId>
+
+# Start a (possibly changed) job from the savepoint
+bin/flink run -s s3://bucket/savepoints/savepoint-<id> app.jar
+```
+
+These commands are from the Flink 2.3 savepoint guide. If no target directory is given and `execution.checkpointing.savepoint-dir` is not set, triggering a savepoint fails.<Ref name="sp" />
+
+### Operator IDs
+
+A savepoint maps each stateful operator's ID to its state. Flink generates IDs from the structure of the program when they are not set, so a change to the job graph can change them and leave state unmatched. The documentation therefore recommends setting an ID on every operator with `uid(String)`.<Ref name="sp" /><Ref name="upg" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/upgrading/" title="Upgrading Applications and Flink Versions (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+By default, every piece of state in the savepoint must be matched to an operator in the new job. To drop the state of an operator that was removed, start the job with `--allowNonRestoredState` (`-n`). A newly added stateful operator starts with empty state.<Ref name="sp" />
+
+### Claim mode
+
+The claim mode decides who owns the files of the snapshot a job is restored from:<Ref name="sp" />
+
+- **`NO_CLAIM`** (default): Flink does not take ownership and never deletes the snapshot. Several jobs can start from the same snapshot. The first checkpoint after the restore is a full one, and once it completes the original snapshot can be deleted.
+- **`CLAIM`**: Flink treats the snapshot like one of its own checkpoints and may delete it when it is no longer needed. It is not safe to delete it by hand or to start two jobs from it.
+
+Flink 2.3.1 fixed a bug in which checkpoints could not be restored after a `CLAIM`-mode restore from a native savepoint (FLINK-39964).<Ref url="https://flink.apache.org/2026/12/05/apache-flink-2.3.1-release-announcement/" title="Apache Flink 2.3.1 Release Announcement" publisher="Apache Software Foundation" date="2026-12-05" accessDate="2026-12-08" />
+
+## What each kind of snapshot supports
+
+The Flink 2.3 documentation lists the following capabilities. "Partly" marks operations that work but that Flink does not officially guarantee.<Ref name="cvs" />
+
+| Operation | Canonical savepoint | Native savepoint | Aligned checkpoint | Unaligned checkpoint |
+|---|---|---|---|---|
+| Change the state backend | Yes | No | No | No |
+| Write with the State Processor API | Yes | No | No | No |
+| Read with the State Processor API | Yes | Partly | Partly | No |
+| Self-contained and relocatable | Yes | Yes | No | No |
+| State schema evolution | Yes | Partly | Partly | Partly |
+| Arbitrary job upgrade (changed partitioning or in-flight record types) | Yes | Yes | Yes | No |
+| Non-arbitrary job upgrade (same topology and record types) | Yes | Yes | Yes | Yes |
+| Flink minor version upgrade | Yes | Yes | Yes | No |
+| Flink patch version upgrade | Yes | Yes | Yes | Yes |
+| Rescaling (different parallelism) | Yes | Yes | Yes | Yes |
+
+## Upgrades
+
+Upgrading an application or the Flink version follows the same pattern: stop the job with a savepoint, deploy the new code or Flink version, and start from the savepoint.<Ref name="upg" />
+
+- **Changing the code.** User functions can change freely, but the data type of an operator's state cannot. Operators with internal state, such as windows and joins, derive their state type from their input or output types, so changing those types breaks the restore.<Ref name="upg" />
+- **SQL and Table API jobs.** The planner rebuilds the operators on every start, and a newer Flink version may plan the same query differently, so that the savepoint's state no longer matches. A compiled plan (`COMPILE AND EXECUTE PLAN`) fixes the execution nodes and their versions, so that a newer Flink version can restore the state.<Ref name="upg" />
+- **Flink 1.x to 2.x.** The Flink 2.0.0 release notes state that state compatibility is not guaranteed between 1.x and 2.x.<Ref url="https://flink.apache.org/2025/03/24/apache-flink-2.0.0-a-new-era-of-real-time-data-processing/" title="Apache Flink 2.0.0: A new Era of Real-Time Data Processing" publisher="Apache Software Foundation" date="2025-03-24" accessDate="2026-12-08" />
+
+## Comparison with Spark streaming checkpoints
+
+A Spark Structured Streaming query has one checkpoint location, which holds the offsets processed in each trigger and the running state, and it is used both after a failure and after an intentional shutdown.<Ref name="spark" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html#recovering-from-failures-with-checkpointing" title="Structured Streaming: Recovering from Failures with Checkpointing (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Flink splits these roles between checkpoints and savepoints.
+
+|  | Flink checkpoint | Flink savepoint | [Spark streaming checkpoint](/wiki/Streaming_checkpoint) |
+|---|---|---|---|
+| **Created by** | Flink, periodically<Ref name="cvs" /> | The user<Ref name="cvs" /> | The query, which records the offsets of each trigger<Ref name="spark" /> |
+| **Cleaned up** | By Flink, unless retained<Ref name="ck" /> | Only by the user<Ref name="cvs" /> | Files older than `spark.sql.streaming.minBatchesToRetain` batches (default 100) become eligible for cleanup<Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Main purpose** | Failure recovery | Upgrades, rescaling, migration | Both<Ref name="spark" /> |
+| **Format** | State backend native, possibly incremental<Ref name="cvs" /> | Canonical (default) or native<Ref name="sp" /> | Offset log, commit log and state store files |
+
+## See also
+
+- [Apache Flink](/wiki/Apache_Flink)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [Stateful stream processing](/wiki/Stateful_stream_processing)
+- [State store](/wiki/State_store)
+- [Exactly-once semantics](/wiki/Exactly-once_semantics)
+
+## References
+
+<References />

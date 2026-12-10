@@ -1,0 +1,67 @@
+---
+title: Cost of a query
+description: The cost of a query, in a lakehouse, is the money spent to answer it, made up of compute time, the object storage requests it makes, the data it moves across network boundaries, and its share of the cost of storing and maintaining the data it reads.
+categories: [Concepts, Glossary terms, Object storage]
+verified:
+  date: "2026-12-08"
+  against: the Amazon S3 pricing page, the Amazon EC2 On-Demand pricing page, the Google Cloud Storage pricing page, the Azure Blob Storage pricing page, the BigQuery pricing page and the Amazon Athena pricing page (structure of charges only, not prices), the Apache Iceberg maintenance and Spark Structured Streaming docs at the apache-iceberg-1.12.0 tag, the Apache Hudi file sizing documentation
+infobox:
+  type: concept
+  also_known_as: Query cost, cost per query
+  field: Cloud cost, performance engineering
+  key_parts: Compute, storage, requests, network egress, maintenance
+  related: "[Query performance tuning](/wiki/Query_performance_tuning), [Small files problem](/wiki/Small_files_problem), [File sizing](/wiki/File_sizing), [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>)"
+navbox: true
+---
+
+The **cost of a query**, in a lakehouse, is the money spent to answer it, made up of compute time, the object storage requests it makes, the data it moves across network boundaries, and its share of the cost of storing and maintaining the data it reads. Because an [open lakehouse](/wiki/Open_lakehouse) separates compute from storage, these parts are billed separately, often by different services, and a change that makes a query faster does not always make it cheaper. This page describes the parts and what drives each one; it does not give prices, which differ by provider and region and change over time.
+
+## Compute
+
+Compute is billed in one of two ways.
+
+- **By time.** Clusters of virtual machines running [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino) or another engine are billed for as long as they run, whether or not they are busy. For example, Amazon EC2 On-Demand instances are billed by the hour or by the second, with a minimum of 60 seconds.<Ref name="ec2" url="https://aws.amazon.com/ec2/pricing/on-demand/" title="Amazon EC2 On-Demand Pricing" publisher="Amazon Web Services" accessDate="2026-12-08" /> The cost of one query is then its share of the cluster's time, including time spent waiting for capacity, starting up and sitting idle between queries.
+- **By data scanned.** Some query services bill each query by the bytes it reads. BigQuery's on-demand model charges for the bytes each query processes, and Amazon Athena's per-TB-scanned model charges for bytes scanned, rounded up to the nearest megabyte with a 10 MB minimum per query.<Ref name="bq" url="https://cloud.google.com/bigquery/pricing" title="BigQuery pricing" publisher="Google Cloud" accessDate="2026-12-08" /><Ref name="athena" url="https://aws.amazon.com/athena/pricing/" title="Amazon Athena pricing" publisher="Amazon Web Services" accessDate="2026-12-08" /> Both services also offer capacity-based pricing billed by time.
+
+Under time-based billing, cost follows elapsed time times cluster size, so a query that runs twice as fast on twice the machines costs the same. Under scan-based billing, cost follows bytes read, so [column pruning](/wiki/Column_pruning), [partition pruning](/wiki/Partition_pruning) and compression lower it directly; Athena's pricing page says as much about compression, partitioning and columnar formats.<Ref name="athena" />
+
+## Storage requests
+
+Object stores charge per request, separately from storage. Amazon S3 bills PUT, COPY, POST, LIST, GET and other request types, and charges LIST requests at the same rate as PUT, COPY and POST; DELETE requests are free.<Ref name="s3" url="https://aws.amazon.com/s3/pricing/" title="Amazon S3 Pricing" publisher="Amazon Web Services" accessDate="2026-12-08" /> Google Cloud Storage divides operations into Class A (including object inserts, copies and listing), Class B and free operations, priced per 1,000.<Ref name="gcs" url="https://cloud.google.com/storage/pricing" title="Cloud Storage pricing" publisher="Google Cloud" accessDate="2026-12-08" /> Azure Blob Storage prices write, list and read operations per 10,000.<Ref name="azure" url="https://azure.microsoft.com/en-us/pricing/details/storage/blobs/" title="Azure Blob Storage pricing" publisher="Microsoft" accessDate="2026-12-08" />
+
+A query's request count grows with the number of files it touches, not with their size. Each file needs at least one request regardless of its size, plus fixed costs to open and close it.<Ref name="hudi-size" url="https://hudi.apache.org/docs/file_sizing" title="File Sizing" publisher="Apache Hudi" accessDate="2026-12-08" /> Reading table metadata (Iceberg manifests, the Delta transaction log) and listing directories for Hive-style tables add more. This is why the [small files problem](/wiki/Small_files_problem) is a cost problem as well as a speed problem: splitting the same bytes into ten times as many files multiplies the minimum number of requests by ten. See [file sizing](/wiki/File_sizing).
+
+Writes count too. Every commit writes new data and metadata files, and the Iceberg documentation notes that streaming writes are typically small, so the table ends up tracking many small data and manifest files that later need compaction.<Ref name="ice-stream" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-structured-streaming.md" title="Spark Structured Streaming (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Network transfer and egress
+
+Moving data between locations is billed by the gigabyte, and the price depends on where it goes. On Amazon S3, transfer in from the internet, transfer between buckets in the same region and transfer to other AWS services in the same region are free, while transfer out to the internet is charged beyond a monthly free allowance.<Ref name="s3" /> On Google Cloud Storage, data moving within the same location is free, and transfer out of Google Cloud or between continents is charged.<Ref name="gcs" />
+
+For a query, egress arises when the engine runs in a different region or cloud from the data, when results are sent out to clients over the internet, and when a table is replicated across regions. Placing compute in the same region as the storage avoids most of it.
+
+## Storage and maintenance
+
+A query does not pay for storage directly, but the data it reads has a storage cost per gigabyte per month, and keeping that data fast to query has a cost of its own. Compaction, sorting and clustering jobs, snapshot expiration and orphan file removal all run on compute and make requests.<Ref name="ice-maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Snapshots kept for [time travel](</wiki/Time_travel_(SQL)>) accumulate until they are expired, and expiring them is what deletes data files that are no longer needed.<Ref name="ice-maint" /> Colder storage classes cost less to store but add retrieval fees on read; Google Cloud Storage charges retrieval fees for Nearline, Coldline and Archive data, and S3 for its Infrequent Access and Glacier Instant Retrieval classes.<Ref name="gcs" /><Ref name="s3" />
+
+## Summary of cost drivers
+
+| Part | Billed by | What raises it | What lowers it |
+|---|---|---|---|
+| Compute (time-based) | Machine time | Long runtimes, idle clusters, [spill](</wiki/Spill_(memory)>), [skew](/wiki/Data_skew) | Faster plans, autoscaling, shutting down idle clusters |
+| Compute (scan-based) | Bytes scanned | Full scans, row formats, uncompressed data | Columnar formats, partition and column pruning, compression |
+| Requests | Number of requests | Many small files, frequent small commits, directory listing | Larger files, compaction, metadata-based planning |
+| Network | Gigabytes moved across a boundary | Cross-region or cross-cloud reads, large result sets | Co-locating compute and storage |
+| Storage and maintenance | Gigabytes per month, plus maintenance compute | Retained snapshots, duplicate copies, cold-tier retrieval | Snapshot expiration, appropriate storage classes |
+
+## See also
+
+- [Query performance tuning](/wiki/Query_performance_tuning)
+- [Small files problem](/wiki/Small_files_problem)
+- [File sizing](/wiki/File_sizing)
+- [Partitioning strategy](/wiki/Partitioning_strategy)
+- [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />

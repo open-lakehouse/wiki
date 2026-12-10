@@ -1,0 +1,112 @@
+---
+title: Hudi timeline
+description: In Apache Hudi, the timeline is the ordered log of actions that changed a table, with each action recorded at instants (points in time) and in a state of requested, inflight or completed.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Hudi timeline and table types documentation (version 1.2.1), the apache/hudi tag release-1.2.1 (HoodieTimeline.java, HoodieInstant.java, InstantFileNameGeneratorV2.java, InstantGeneratorV2.java, TimelineLayoutVersion.java, HoodieTableVersion.java, HoodieArchivalConfig.java, HoodieTableConfig.java, TimelineArchivers.java), the apache/hudi tags release-1.0.0 and release-1.1.0 (HoodieTableConfig.java), the Delta Lake PROTOCOL.md at v4.4.1 and the Apache Iceberg table spec at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: Hudi instant timeline; active timeline; LSM timeline
+  field: Table formats
+  introduced: "Hudi 1.0.0 (timeline layout version 2, with LSM timeline history)"
+  key_parts: Instants (requested time and completion time), actions, states (requested, inflight, completed), active timeline, history (archived) timeline
+  implementations: "[Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Table & query types](/wiki/Hudi_table_types), [Hudi record key and precombine field](/wiki/Hudi_record_key_and_precombine_field), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read), [Open table format](/wiki/Open_table_format)"
+navbox: true
+---
+
+In [Apache Hudi](/wiki/Apache_Hudi), the **timeline** is the ordered log of every action that changed a table, such as a write, a compaction or a clean. Each action is recorded at one or more instants (points in time) and moves through the states requested, inflight and completed. The Hudi documentation calls the timeline the source of truth for the state of the table.<Ref name="timeline" url="https://hudi.apache.org/docs/timeline" title="Timeline" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The same idea appears in [Delta Lake](/wiki/Delta_Lake) as the numbered transaction log and in [Apache Iceberg](/wiki/Apache_Iceberg) as the chain of snapshots, which are compared below.
+
+## Instants, actions and states
+
+Each action on the timeline has four attributes. The **requested instant** is the time when the action was requested; it acts as the transaction ID. The **completed instant** is the time when the action finished, and all table data and metadata changes must be made before it. The **state** is one of `REQUESTED`, `INFLIGHT` or `COMPLETED`. The **type** is the kind of action.<Ref name="timeline" />
+
+A write moves through the states in order. A plan for the action is generated, the action is requested, a process performs it (inflight), and it finishes (completed). A failed inflight action can be retried, so the transitions from inflight back to inflight or requested are valid. The current state of an action is the highest state recorded for it, in the order `REQUESTED`, `INFLIGHT`, `COMPLETED`.<Ref name="timeline" />
+
+## Action types
+
+The Hudi timeline defines these action types. The names in parentheses are the strings stored in file names.<Ref name="timeline" /><Ref name="hoodietimeline" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/table/timeline/HoodieTimeline.java" title="HoodieTimeline.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+- **commit** (`commit`): an atomic write of a batch of records into base files. It is used on copy-on-write tables.
+- **delta commit** (`deltacommit`): a write to a merge-on-read table, where some or all data may go to log files.
+- **replace commit** (`replacecommit`): replaces a set of file groups with new ones, for example for `insert_overwrite`, `delete_partition` and clustering.
+- **clean** (`clean`): removes file slices that are no longer needed.
+- **compaction** (`compaction`): merges log files into base files. A completed compaction is recorded as a commit.
+- **log compaction** (`logcompaction`): merges small log files into a larger log file in the same file slice.
+- **clustering** (`clustering`): rewrites file groups with a new sort order or layout.
+- **indexing** (`indexing`): builds an index on a column while writes continue.
+- **rollback** (`rollback`): removes the partial files of an unsuccessful write.
+- **savepoint** (`savepoint`) and **restore** (`restore`): mark file slices so the cleaner keeps them, and return the table to a saved point.
+
+The action name can change between states. A clustering that is requested or inflight becomes a replace commit when it completes, and a compaction completes as a commit.<Ref name="timeline" />
+
+## Requested time and completion time
+
+Hudi 1.x records two times for each completed action. The requested instant is the transaction ID. The completion time is when the action finished. For a completed instant, the file name on the timeline contains both times, in the form `<requested instant>_<completion time>.<action>`.<Ref name="v2gen" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/table/timeline/versioning/v2/InstantFileNameGeneratorV2.java" title="InstantFileNameGeneratorV2.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Because actions occupy an interval from requested to completed, they can be ordered in two ways. Ordering actions by completion time gives a serializable order of writes, as in a relational database. Event time ordering orders actions by commit time but merges the records in them by an event time field, which handles records that arrive out of order.<Ref name="timeline" /> The record-level ordering is covered in [Hudi record key and precombine field](/wiki/Hudi_record_key_and_precombine_field).
+
+Instants written by Hudi 0.x have no completion time in their names. For those instants, Hudi derives the completion time from the file modification time and marks the instant as legacy.<Ref name="v2instantgen" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/table/timeline/versioning/v2/InstantGeneratorV2.java" title="InstantGeneratorV2.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Layout of the timeline
+
+The active timeline is stored in the `timeline` folder under the table's `.hoodie` meta folder.<Ref name="metaclient" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/table/HoodieTableMetaClient.java" title="HoodieTableMetaClient.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="tableconfig" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/table/HoodieTableConfig.java" title="HoodieTableConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Each state transition is a separate file. The file names depend on the timeline layout version.
+
+| Item | Layout version 1 (Hudi 0.x tables) | Layout version 2 (Hudi 1.x tables) |
+|---|---|---|
+| Requested commit | `<instant>.commit.requested` | `<instant>.commit.requested` |
+| Inflight commit | `<instant>.commit.inflight` | `<instant>.commit.inflight` |
+| Completed commit | `<instant>.commit` (no completion time) | `<requested instant>_<completion time>.commit` |
+| Archived actions | Archived log files in the `archived` folder | LSM tree of Parquet files in `timeline/history` |
+
+`TimelineLayoutVersion` defines version 2 as the layout with completion times in instant file names.<Ref name="layout" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/table/timeline/versioning/TimelineLayoutVersion.java" title="TimelineLayoutVersion.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Table versions and layout versions
+
+Each table records a `hoodie.table.version`, and the version determines the timeline layout. In Hudi 1.2.1 the current table version is 9. Table versions 0 to 7 (up to the release 0.16.0) use layout 0 or 1, and table version 8 (Hudi 1.0.0) and version 9 (Hudi 1.1.0) use layout 2.<Ref name="tableversion" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-common/src/main/java/org/apache/hudi/common/table/HoodieTableVersion.java" title="HoodieTableVersion.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Active and history timelines
+
+The **active timeline** holds recent actions as individual files and is read for every query. Archiving moves older completed actions out of the active timeline, so reads do not slow down as the table grows. The archiver removes the side effects of pending actions from storage before it archives the actions that they belong to.<Ref name="timeline" />
+
+In layout 2, archived actions go to the **history timeline** (also called the LSM timeline). It is stored under `timeline/history` and consists of Parquet files of action details, with manifest files that list the current files. Hudi chooses the archiver from the layout version: layout 0 and 1 use the legacy archiver, and layout 2 uses the LSM archiver.<Ref name="timeline" /><Ref name="archivers" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/client/timeline/TimelineArchivers.java" title="TimelineArchivers.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The archival settings control how many instants stay active. `hoodie.keep.max.commits` defaults to 30 and `hoodie.keep.min.commits` defaults to 20. The batch size for compacting the LSM tree, `hoodie.timeline.compaction.batch.size`, defaults to 10.<Ref name="archival" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/config/HoodieArchivalConfig.java" title="HoodieArchivalConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Example
+
+A Hudi 1.x deltacommit that has completed is stored as three kinds of files in the timeline folder. The instant times below are illustrative.
+
+```text
+.hoodie/timeline/20261208101500123.deltacommit.requested
+.hoodie/timeline/20261208101500123.deltacommit.inflight
+.hoodie/timeline/20261208101500123_20261208101512456.deltacommit
+```
+
+The last file is the completed instant.
+
+## Compared with Delta Lake and Apache Iceberg
+
+The three formats record commits in different ways.
+
+| Concept | Apache Hudi | Delta Lake | Apache Iceberg |
+|---|---|---|---|
+| Unit of history | Action on the timeline, with a requested and a completion instant | Table version (an atomic log entry) | Snapshot, the set of data files at a point in time |
+| Identifier | Requested instant (a timestamp-like string) | Integer version, zero-padded to 20 digits in the file name | `snapshot-id` in table metadata |
+| Ordering | Requested and completion times | Contiguous, monotonically increasing integers | Snapshot sequence numbers and the metadata file chain |
+| Where history is kept | Active timeline plus LSM history | `_delta_log` JSON and checkpoint files | Metadata files and snapshot manifest lists |
+
+Delta Lake names each atomic version of the table with the next integer, and the protocol says the versions form one serial history.<Ref name="delta" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Iceberg defines a snapshot as the state of a table at one point in time, and each change creates a new metadata file that replaces the old one with an atomic swap.<Ref name="iceberg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Hudi table types and query types](/wiki/Hudi_table_types)
+- [Hudi record key and precombine field](/wiki/Hudi_record_key_and_precombine_field)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Open table format](/wiki/Open_table_format)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />

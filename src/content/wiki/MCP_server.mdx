@@ -1,0 +1,106 @@
+---
+title: MCP server
+description: An MCP server is a program that implements the server side of the Model Context Protocol, offering tools, resources and prompts to MCP clients over a transport such as stdio or Streamable HTTP.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the Model Context Protocol specification revision 2026-07-28 (server overview, tools, transports, authorization pages), the modelcontextprotocol organization and its servers and python-sdk repositories (python-sdk README at tag v2.3.0), the MotherDuck MCP server repository and the Spark 4.3.0 Declarative Pipelines guide
+infobox:
+  type: concept
+  field: AI agents, data platforms
+  key_parts: Tools, resources, prompts, transport (stdio or Streamable HTTP), authorization for HTTP
+  implementations: Official Python, TypeScript, Java, Kotlin, C#, Go, PHP, Ruby, Rust and Swift SDKs; reference and community servers
+  related: "[Model Context Protocol](/wiki/Model_Context_Protocol), [Tool calling](/wiki/Tool_calling), [MCP tool safety](/wiki/MCP_tool_safety)"
+navbox: true
+---
+
+An **MCP server** is a program that implements the server side of the [Model Context Protocol](/wiki/Model_Context_Protocol) (MCP), offering tools, resources and prompts to MCP clients over a transport such as stdio or Streamable HTTP. For a data platform, an MCP server is the component that exposes catalog, query and pipeline operations to AI agents, and its design decides what an agent can see and change. The protocol defines the messages; the server decides the operations, the limits and the access checks.
+
+The protocol basics are on the [Model Context Protocol](/wiki/Model_Context_Protocol) page, and the model feature that consumes the tools is on [Tool calling](/wiki/Tool_calling).
+
+## Primitives a data platform server exposes
+
+A server offers three kinds of primitives, and each is controlled by a different party. Tools are model-controlled, resources are application-controlled, and prompts are user-controlled.<Ref name="srv-overview" url="https://modelcontextprotocol.io/specification/2026-07-28/server" title="Server Features: Overview" publisher="Model Context Protocol" accessDate="2026-12-08" />
+
+For a data platform, the usual choices are these.
+
+| Operation | Typical primitive | Example |
+|---|---|---|
+| Catalog browsing | Tool, or resources for namespaces and tables | List the schemas in a catalog and the tables in each |
+| Schema lookup | Tool or resource | Return the columns and types of one table |
+| Query execution | Tool | Run one read-only SQL statement and return rows |
+| Pipeline dry run | Tool | Check a pipeline definition without reading or writing data |
+| Saved analysis or runbook | Prompt | A template that a user selects to start an investigation |
+
+The MotherDuck MCP server for DuckDB and MotherDuck shows a tool set of this kind. Its tools are `execute_query`, `list_databases`, `list_tables` and `list_columns`, and it has a `switch_database_connection` tool that works only when the server runs with `--allow-switch-databases`.<Ref name="motherduck" url="https://github.com/motherduckdb/mcp-server-motherduck" title="mcp-server-motherduck" publisher="MotherDuck" accessDate="2026-12-08" /> A pipeline dry run can be wrapped in the same way. The `spark-pipelines dry-run` command, in [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), launches a run that neither reads nor writes data, and reports syntax, analysis and graph errors.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Transports
+
+The protocol defines two standard transports. With **stdio**, the client starts the server as a subprocess and exchanges newline-delimited JSON-RPC messages over its standard input and output. With **Streamable HTTP**, each message is an HTTP POST to one MCP endpoint, and the reply is a JSON object or a server-sent event stream for that request. Other transports are allowed if they keep the JSON-RPC message format.<Ref name="transports" url="https://modelcontextprotocol.io/specification/2026-07-28/basic/transports" title="Transports: Overview" publisher="Model Context Protocol" accessDate="2026-12-08" />
+
+A local server for one user usually runs over stdio. A server shared by several agents or users runs over Streamable HTTP, and then the authorization rules below apply. The Python SDK also offers an SSE transport, but the specification's standard list names only the two above.<Ref name="transports" /><Ref name="py-sdk" url="https://github.com/modelcontextprotocol/python-sdk/blob/v2.3.0/README.md" title="python-sdk README (tag v2.3.0)" publisher="Model Context Protocol" accessDate="2026-12-08" />
+
+## Authorization
+
+Authorization is defined only for HTTP-based transports. The specification says that implementations using stdio should not follow its authorization flow and should instead retrieve credentials from the environment.<Ref name="authz" url="https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization" title="Authorization" publisher="Model Context Protocol" accessDate="2026-12-08" />
+
+For HTTP, the specification builds on OAuth 2.1 (as a draft), bearer token usage, authorization server metadata, dynamic client registration, resource indicators, and OAuth 2.0 Protected Resource Metadata.<Ref name="authz" /> The server acts as an OAuth 2.1 resource server. It must implement Protected Resource Metadata, which tells the client which authorization server to use, and it must check that each access token was issued for it as the intended audience. Tokens must not appear in the URI query string, and an invalid or expired token receives an HTTP 401 response.<Ref name="authz" /> A server must accept only tokens meant for its own resources and must not pass other tokens on to upstream services.<Ref name="authz" /> When a call needs a scope the token lacks, the specification has the server answer with HTTP 403 and a `WWW-Authenticate` header that names the required scope.<Ref name="authz" />
+
+## Software development kits
+
+The modelcontextprotocol organization lists ten official SDKs in its README: Python, TypeScript, Java, Kotlin, C#, Go, PHP, Ruby, Rust and Swift.<Ref name="org" url="https://github.com/modelcontextprotocol" title="Model Context Protocol organization" publisher="GitHub" accessDate="2026-12-08" /> The Python SDK is released under the MIT License and installs with `pip install "mcp[cli]"` or `uv add "mcp[cli]"`.<Ref name="py-sdk" />
+
+At tag v2.3.0, the Python SDK README imports `MCPServer` from `mcp.server` and registers a tool with the `@mcp.tool()` decorator. The following server exposes one schema lookup over a fixed catalog. The catalog dictionary stands in for a real catalog call.
+
+```python
+from mcp.server import MCPServer
+
+mcp = MCPServer("Lakehouse demo")
+
+CATALOG = {
+    "sales.orders": [("order_id", "bigint"), ("region", "string")],
+}
+
+
+@mcp.tool()
+def describe_table(table: str) -> str:
+    """Return the columns of a table, one name and type per line."""
+    columns = CATALOG.get(table)
+    if columns is None:
+        return f"Unknown table: {table}"
+    return "\n".join(f"{name} {dtype}" for name, dtype in columns)
+```
+
+The README starts the server from the command line with `uv run mcp run server.py --transport streamable-http`.<Ref name="py-sdk" /> The README example does not show a call to a run method from Python code.
+
+## Open source examples
+
+The reference servers repository holds servers maintained alongside the protocol. Its active servers are Everything, Fetch, Filesystem, Git, Memory, Sequential Thinking and Time. Earlier reference servers for databases, including PostgreSQL and SQLite, have moved to a separate archived repository.<Ref name="ref-servers" url="https://github.com/modelcontextprotocol/servers" title="modelcontextprotocol/servers" publisher="GitHub" accessDate="2026-12-08" /> The same README states that the project is licensed under the Apache License 2.0 for new contributions, with existing code under the MIT License.<Ref name="ref-servers" />
+
+The MotherDuck server described above is a vendor-published example for a data platform, and its repository is under the MIT License.<Ref name="motherduck" />
+
+## Design guidance
+
+The points below follow from the specification unless a source is named.
+
+- **Read-only by default.** The specification requires servers to validate all tool inputs, implement access controls, rate limit tool calls and sanitize tool outputs.<Ref name="mcp-tools" url="https://modelcontextprotocol.io/specification/2026-07-28/server/tools" title="Tools" publisher="Model Context Protocol" accessDate="2026-12-08" /> A server that runs SQL should therefore start in a read-only mode. The MotherDuck server does this, and its README notes that read-only mode alone is not enough for third-party access, because it still allows some local actions.<Ref name="motherduck" />
+- **Human approval.** The specification says there should be a human in the loop who can deny tool invocations, and that applications should show confirmation prompts for operations.<Ref name="mcp-tools" /> Writes to a catalog or a table are the usual candidates for a prompt.
+- **Untrusted annotations.** Clients must treat tool annotations as untrusted unless they come from a trusted server.<Ref name="mcp-tools" />
+- **Pagination.** `tools/list` supports a `cursor` parameter and returns a `nextCursor` value, so a server with many tools can split the list.<Ref name="mcp-tools" /> Large catalog listings are a separate question. A server should page them with its own cursor and keep each page small enough for the model to use.
+- **Result size.** The tools page sets no size limit for results. Tool results enter the model's context, so a server should return a bounded number of rows with a flag that says whether more exist, and should leave the rest to later calls. This is a design choice that follows from how results are used, not a rule in the specification.
+- **Structured output.** A tool may declare an `outputSchema`. When it does, the server must return results that conform to the schema, and the result is placed in `structuredContent`.<Ref name="mcp-tools" />
+- **Opaque handles.** A tool that keeps state across calls, such as an open transaction, must return an explicit handle and accept it on later calls, because the protocol has no session state. The specification says that for authenticated servers a handle is a name, not a capability, so every call should check the caller's rights.<Ref name="mcp-tools" />
+
+## See also
+
+- [Model Context Protocol](/wiki/Model_Context_Protocol)
+- [Tool calling](/wiki/Tool_calling)
+- [MCP tool safety](/wiki/MCP_tool_safety)
+- [Agent sandbox](/wiki/Agent_sandbox)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [DuckDB](/wiki/DuckDB)
+
+## References
+
+<References />

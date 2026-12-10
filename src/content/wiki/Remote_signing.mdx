@@ -1,0 +1,80 @@
+---
+title: Remote signing
+description: Remote signing is a way for a data catalog to control access to object storage in which the query engine never holds storage credentials; instead it sends each storage request to the catalog, which checks it and returns the request signed with the catalog's own credentials.
+categories: [Concepts, Glossary terms, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: rest-catalog-open-api.yaml, aws/src/main/resources/s3-signer-open-api.yaml and S3V4RestSignerClient.java at tags apache-iceberg-1.2.0, 1.11.0 and 1.12.0; apache/iceberg PR 15450; the Iceberg releases page; the Lakekeeper v0.15.1 storage docs; the Apache Polaris 1.9.1 vended credentials reference; the Apache Gravitino v2.0.0 Iceberg REST service docs; the Nessie 0.110.1 Iceberg REST guide; the PyIceberg 0.12.0 configuration docs; the AWS SigV4 reference
+infobox:
+  type: concept
+  also_known_as: Request signing, S3 remote signing, S3 request signing
+  field: Data security
+  introduced: Apache Iceberg 1.2.0 (S3 signer API in the AWS module, 2023); main REST catalog specification since Apache Iceberg 1.11.0 (2026)
+  key_parts: Sign route on the catalog, AWS Signature Version 4, per-request authorization check, signer client in the engine
+  implementations: "[Lakekeeper](/wiki/Lakekeeper), [Project Nessie](/wiki/Project_Nessie)"
+  related: "[Credential vending](/wiki/Credential_vending), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Data catalog](/wiki/Data_catalog)"
+navbox: true
+---
+
+**Remote signing** is a way for a [data catalog](/wiki/Data_catalog) to control access to object storage in which the query engine never holds storage credentials; instead it sends each storage request to the catalog, which checks it and returns the request signed with the catalog's own credentials. The engine then sends the signed request to the object store itself, so data does not flow through the catalog. In the [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) specification it is one of the two delegated access mechanisms, next to [credential vending](/wiki/Credential_vending), and current implementations use it for Amazon S3 and S3-compatible stores.
+
+## How it works
+
+S3 authenticates requests with AWS Signature Version 4 (SigV4): the client builds a canonical form of the request, calculates a signature from it with its AWS credentials and adds the signature to the request, and the service recomputes the signature and rejects the request if they do not match.<Ref url="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv.html" title="AWS Signature Version 4 for API requests" publisher="Amazon Web Services" accessDate="2026-12-08" /> Remote signing splits that step. The engine builds the S3 request, but instead of signing it, sends its method, URI, region and headers to the catalog. The catalog decides whether the caller may make that request, signs it with credentials only the catalog holds, and returns the signed URI and headers. The engine then sends the request to S3.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="Apache Iceberg REST Catalog API (rest-catalog-open-api.yaml, tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="lkstore" url="https://github.com/lakekeeper/lakekeeper/blob/v0.15.1/docs/docs/storage.md" title="Storage (Lakekeeper v0.15.1 docs)" publisher="Lakekeeper" accessDate="2026-12-08" />
+
+Because the decision is made per request, the catalog can check each object key against the table's location and each operation against the caller's privileges. Lakekeeper, for example, reads the bucket and key from the request URL, requires the read privilege for reads and the write privilege for writes and deletes, and refuses requests outside the table's location.<Ref name="lkstore" /><Ref name="lks3" url="https://github.com/lakekeeper/lakekeeper/blob/v0.15.1/docs/docs/storage-s3.md" title="S3 storage (Lakekeeper v0.15.1 docs)" publisher="Lakekeeper" accessDate="2026-12-08" />
+
+## In the Iceberg REST specification
+
+A client signals support by sending `X-Iceberg-Access-Delegation: remote-signing` when it loads a table. A server that chooses this mechanism sets `s3.remote-signing-enabled` to `true` in the table `config`, and can return a `remote-signing-config` object with static properties and headers that the signer client must pass unchanged on every signing request.<Ref name="spec" />
+
+The sign route is `POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/sign`. Its `RemoteSignRequest` body has the required fields `region`, `uri`, `method` and `headers`, and optional `properties`, `body` and `provider`. The `body` is filled in only for requests whose content must be checked before signing, such as the S3 DeleteObjects call, which names the keys to delete in the body. The `provider` names the storage scheme, such as `s3`, and is assumed to be `s3` when absent. The response, `RemoteSignResult`, carries the signed `uri` and `headers`.<Ref name="spec" />
+
+Older configuration properties, `signer.endpoint` and `signer.uri`, are still accepted at 1.12.0 but are marked deprecated; without them a client contacts the default sign route under the catalog's base URI.<Ref name="spec" />
+
+## History
+
+Remote signing began as a separate, AWS-specific API. The file `s3-signer-open-api.yaml` in Iceberg's AWS module, which defines `POST /v1/aws/s3/sign`, and the Java client `S3V4RestSignerClient` were added in February 2023 and first released in Apache Iceberg 1.2.0 on 20 March 2023.<Ref url="https://github.com/apache/iceberg/commit/80766723588985c4592ffb336a76eabc046d01a9" title="AWS,Core: Add S3 REST Signer client + REST Spec (#6169)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="rel" url="https://iceberg.apache.org/releases/" title="Apache Iceberg Releases" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.2.0/aws/src/main/resources/s3-signer-open-api.yaml" title="s3-signer-open-api.yaml (tag apache-iceberg-1.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+In March 2026 the signing endpoint was promoted into the main REST catalog specification as a table-level route, with a `provider` field so that storage systems other than S3 could reuse it later, and the separate S3 signer specification was deprecated.<Ref name="pr15450" url="https://github.com/apache/iceberg/pull/15450" title="OpenAPI: Promote the S3 signing endpoint to the main spec (#15450)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The change shipped in Apache Iceberg 1.11.0, released on 19 May 2026; at that tag the main specification has the table `sign` route and the S3 signer specification is titled "[DEPRECATED] Apache Iceberg S3 Signer API".<Ref name="rel" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.11.0/aws/src/main/resources/s3-signer-open-api.yaml" title="s3-signer-open-api.yaml (tag apache-iceberg-1.11.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Apache Iceberg 1.12.0 added the `remote-signing-config` object and removed deprecated S3 signer classes and properties.<Ref name="rel" />
+
+## The Iceberg Java signer client
+
+`S3V4RestSignerClient` in the `iceberg-aws` module plugs into the AWS SDK as its S3 signer. At 1.12.0 it:<Ref name="client" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/aws/src/main/java/org/apache/iceberg/aws/s3/signer/S3V4RestSignerClient.java" title="S3V4RestSignerClient.java (tag apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+- sends requests with an unsigned payload, and rejects payload signing and chunked encoding;
+- does not allow pre-signed URLs;
+- caches a signed response for 30 seconds (up to 100 entries) only when the server marks it with `Cache-Control: private`;
+- warns when the deprecated `signer.uri` or `signer.endpoint` properties are set.
+
+PyIceberg 0.12.0 also supports remote signing, configured with `s3.signer`, `s3.signer.uri` and `s3.signer.endpoint`, but only in its `FsspecFileIO`.<Ref url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/mkdocs/docs/configuration.md" title="Configuration (PyIceberg 0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> DuckDB does not support remote signing, according to the Lakekeeper documentation.<Ref name="lkstore" />
+
+## Catalog support
+
+| Catalog | Remote signing | Notes |
+|---|---|---|
+| [Lakekeeper](/wiki/Lakekeeper) 0.15.1 | Yes, for S3 and STACKIT Object Storage<Ref name="lkstore" /> | `remote-signing-enabled` defaults to true; signs when the client asks for both mechanisms and vending is not enabled<Ref name="lks3" /> |
+| [Project Nessie](/wiki/Project_Nessie) 0.110.1 | Yes, S3 request signing<Ref name="nessie" url="https://github.com/projectnessie/nessie/blob/nessie-0.110.1/site/docs/guides/iceberg-rest.md" title="Nessie and Iceberg REST (site/docs/guides/iceberg-rest.md, nessie-0.110.1)" publisher="Project Nessie" accessDate="2026-12-08" /> | Nessie's Iceberg REST support is marked experimental<Ref name="nessie" /> |
+| [Apache Polaris](/wiki/Apache_Polaris) 1.9.1 | No<Ref name="polvend" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/vended-credentials.md" title="Vended Credentials Reference (Apache Polaris, tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Returns 400 if only `remote-signing` is requested and vending is not possible<Ref name="polvend" /> |
+| [Apache Gravitino](/wiki/Apache_Gravitino) 2.0.0 | No<Ref name="grav" url="https://github.com/apache/gravitino/blob/v2.0.0/docs/iceberg-rest-service.md" title="Iceberg REST Catalog Service (Apache Gravitino v2.0.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `gravitino.iceberg-rest.data-access` accepts `remote-signing`, but the docs state that Gravitino does not support this mode yet<Ref name="grav" /> |
+
+## Trade-offs
+
+**Compared with credential vending,** remote signing needs no security token service, so it works with S3-compatible stores that do not offer STS, and the engine never holds a credential that could leak. The cost is a call to the catalog for every storage request, so the catalog takes part in every read and write.<Ref name="nessie" /><Ref name="lks3" /> Nessie's documentation calls credential vending the faster and less resource-intensive approach, and remote signing possibly the only option when the store has no STS.<Ref name="nessie" />
+
+**Client support is narrower.** Vended credentials are plain S3 keys that any S3 client can use; remote signing needs a signer client in the engine. Lakekeeper therefore recommends enabling vended credentials wherever the storage offers STS, and both for the widest client compatibility.<Ref name="lks3" />
+
+**The object store must verify the whole signature.** Remote signing confines a client to its table only if the store checks every signed part of the request. The Lakekeeper documentation warns that MinIO, SeaweedFS, and Ceph RGW before 19.2.6 and 20.2.4 (or with `rgw_sigv4_insecure` enabled) do not, so a client could change a request after it was signed, for example to delete files outside its table; it recommends vended credentials for those stores.<Ref name="lkstore" />
+
+**Access is checked per request, but not per row.** Remote signing restricts which objects an engine can read or write, not which rows or columns inside a file it returns. As with credential vending, [fine-grained access control](/wiki/Fine-grained_access_control) depends on the engine.
+
+## See also
+
+- [Credential vending](/wiki/Credential_vending)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Lakekeeper](/wiki/Lakekeeper)
+- [Data catalog](/wiki/Data_catalog)
+
+## References
+
+<References />

@@ -1,0 +1,81 @@
+---
+title: Semantic layer
+description: A semantic layer is a set of named metric, dimension and entity definitions that sits between stored tables and the tools that query them, so that each business measure is calculated the same way everywhere.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the dbt MetricFlow README and documentation (docs.getdbt.com), the MetricFlow LICENSE file, the Cube Core README and documentation (docs.cube.dev), the Malloy README, the Apache Ossie README (github.com/apache/ossie), the Apache Spark 4.2.0 release notes, the Snowflake semantic view documentation and the Databricks Unity Catalog metric view documentation
+infobox:
+  type: concept
+  field: Data modeling, business intelligence
+  key_parts: Metric definitions, dimensions, entities and joins, query compiler, query interface
+  implementations: "[dbt MetricFlow](https://github.com/dbt-labs/metricflow), [Cube Core](https://github.com/cube-js/cube), [Malloy](https://github.com/malloydata/malloy), [Apache Ossie](https://github.com/apache/ossie), [Metric view](/wiki/Metric_view)"
+  related: "[Metric view](/wiki/Metric_view), [Text-to-SQL](/wiki/Text-to-SQL), [Unity Catalog](/wiki/Unity_Catalog), [Data catalog](/wiki/Data_catalog)"
+navbox: true
+---
+
+A **semantic layer** is a set of named definitions of metrics, dimensions and entities, kept apart from the dashboards, notebooks and agents that use them, so that a measure such as "net revenue" is calculated the same way wherever it is requested. The layer sits between the stored tables and the tools that query them, and it compiles a request for a metric into the SQL that the engine runs. Without one, each dashboard repeats the aggregation logic, and the copies drift apart.
+
+## What a semantic layer defines
+
+A semantic layer usually stores four kinds of definition.
+
+- **Entities** are the keys that connect tables, such as a customer identifier that appears in both an orders table and a customers table. The layer uses them to build joins.
+- **Dimensions** are attributes that group or filter a measure, such as a region, a product category or a date.
+- **Measures or metrics** are aggregations, such as a sum of order amounts, or metrics derived from other metrics, such as a ratio.
+- **Filters and time grains** fix how a metric is scoped, such as only completed orders, or how a time column is truncated.
+
+The definitions are kept in a text format, typically YAML, JSON or a dedicated language, and are version controlled with the rest of the project. The query interface is separate: a client asks for a metric by name, with a set of dimensions, and the layer returns the result.
+
+## How agents use a semantic layer
+
+[Text-to-SQL](/wiki/Text-to-SQL) systems that write SQL directly must choose the join path and the aggregation for each question, and a small error in either changes the answer. A semantic layer narrows the task. The agent maps the question to a defined metric and dimensions, and the layer writes the SQL. The agent's output is then a request, not a free-form statement, which is easier to check and to log. The same request format can also be exposed to an agent as a [tool](/wiki/Tool_calling) with named arguments.
+
+The trade-off is coverage. A question that the definitions do not cover cannot be answered through the layer, so the agent must fall back to raw tables or report that the metric is not defined.
+
+## Open implementations
+
+The projects below are open source or publish an open format.
+
+| Project | Origin | License | Definition format | Query interface |
+|---|---|---|---|---|
+| [dbt MetricFlow](https://github.com/dbt-labs/metricflow) | dbt Labs | Apache License 2.0 | YAML semantic models and metrics in a dbt project; semantic models can also be written as Apache Ossie documents (dbt v1.12 onward) | MetricFlow commands, and SQL generation for the dbt Semantic Layer integrations |
+| [Cube Core](https://github.com/cube-js/cube) | Cube | Apache 2.0 for the server packages and MIT for the client packages | Data model files in YAML or JavaScript, with cubes, views, measures and dimensions | SQL, REST and GraphQL APIs |
+| [Malloy](https://github.com/malloydata/malloy) | malloydata GitHub organization | MIT | The Malloy language, which describes data relationships and transformations | Queries written in the Malloy language |
+| [Apache Ossie](https://github.com/apache/ossie) | Apache Software Foundation, incubating; formerly Open Semantic Interchange (OSI) | Apache License 2.0 | A single JSON and YAML specification for semantic models | Query interface drafts are kept in the repository |
+| [Snowflake semantic views](https://docs.snowflake.com/en/user-guide/views-semantic/overview) | Snowflake | Platform feature, not an open source project | `CREATE SEMANTIC VIEW` SQL statement with tables, relationships, facts, dimensions and metrics | Queried with `SELECT`; also used through Cortex Agents and the Cortex Analyst REST API |
+| [Unity Catalog metric views](/wiki/Metric_view) | Databricks | Platform feature; not part of Unity Catalog OSS | YAML inside a `CREATE VIEW ... WITH METRICS LANGUAGE YAML` statement | SQL with the `MEASURE()` function |
+| [Apache Spark metric views](/wiki/Metric_view#Apache_Spark) | Apache Software Foundation (Spark 4.2.0 onward) | Apache License 2.0 | `CREATE VIEW ... WITH METRICS` with a YAML definition | Spark SQL |
+
+### Notes on the table
+
+Apache Spark 4.2.0 lists metric views among its highlights, as declarative semantic modeling with a `CREATE VIEW ... WITH METRICS` surface.<Ref name="spark-420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The Open Semantic Interchange effort is now called Apache Ossie. Its repository states that it "was formerly known as Open Semantic Interchange (OSI)" and labels the project "incubating". The repository describes the specification as a way to exchange semantic metadata between analytics, AI and BI tools.<Ref name="ossie" url="https://github.com/apache/ossie" title="Apache Ossie (repository README)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+dbt MetricFlow is licensed under the Apache License 2.0.<Ref name="metricflow-license" url="https://github.com/dbt-labs/metricflow/blob/main/LICENSE" title="MetricFlow LICENSE" publisher="dbt Labs" accessDate="2026-12-08" /> The dbt documentation says that MetricFlow is developed and maintained by dbt Labs, that it defines the format for dbt semantic models and metrics, and that it works with the Apache Ossie format.<Ref name="metricflow-docs" url="https://docs.getdbt.com/docs/build/about-metricflow" title="About MetricFlow" publisher="dbt Labs" accessDate="2026-12-08" />
+
+Cube describes Cube Core as "the open-source semantic layer", and says that its SQL, REST and GraphQL APIs serve downstream tools. The repository states that Cube Core is open source, with the client packages under MIT and the server packages under Apache 2.0.<Ref name="cube-readme" url="https://github.com/cube-js/cube" title="Cube (repository README)" publisher="Cube" accessDate="2026-12-08" /> Cube's documentation describes its model files as available in YAML or JavaScript.<Ref name="cube-docs" url="https://docs.cube.dev/docs/data-modeling/overview" title="Data Modeling Overview" publisher="Cube" accessDate="2026-12-08" />
+
+Malloy is described in its README as "an open source language for describing data relationships and transformations". The repository is under the MIT license.<Ref name="malloy-readme" url="https://github.com/malloydata/malloy" title="Malloy (repository README)" publisher="malloydata" accessDate="2026-12-08" /> Malloy is a language rather than a service, so it is compared here on definition format only.
+
+Snowflake documents a semantic view as a schema-level object that stores business metrics, entities and relationships, and says that such views can be queried with a `SELECT` statement.<Ref name="snowflake-sv" url="https://docs.snowflake.com/en/user-guide/views-semantic/overview" title="Semantic views overview" publisher="Snowflake" accessDate="2026-12-08" /> The Snowflake page gives the `CREATE SEMANTIC VIEW` syntax with `TABLES`, `RELATIONSHIPS`, `FACTS`, `DIMENSIONS` and `METRICS` clauses.<Ref name="snowflake-create" url="https://docs.snowflake.com/en/sql-reference/sql/create-semantic-view" title="CREATE SEMANTIC VIEW" publisher="Snowflake" accessDate="2026-12-08" />
+
+## Choosing between them
+
+The projects differ mainly in where the definitions live and how they are queried. A dbt project keeps metric definitions beside transformation code and compiles them for the dbt Semantic Layer. Cube runs as a service that exposes APIs to BI tools and applications. Ossie is a specification, so a tool must implement it to read or write its files. Catalog objects such as Snowflake semantic views and Unity Catalog metric views keep the definitions inside the database, so they are governed with the tables and need no separate service.
+
+Open formats make it possible to move definitions between tools, but the query semantics do not always transfer. Two layers that define "active customer" differently will return different numbers for the same question, even when the definition text is copied.
+
+## See also
+
+- [Metric view](/wiki/Metric_view)
+- [Text-to-SQL](/wiki/Text-to-SQL)
+- [Tool calling](/wiki/Tool_calling)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Data catalog](/wiki/Data_catalog)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+
+## References
+
+<References />

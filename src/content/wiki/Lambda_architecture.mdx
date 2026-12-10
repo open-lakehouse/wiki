@@ -1,0 +1,59 @@
+---
+title: Lambda architecture
+description: The Lambda architecture is a data processing design in which the same input is processed twice, by a batch layer that periodically recomputes complete results from all data and by a real-time layer that covers recent data, with the two merged at query time.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: Nathan Marz's "How to beat the CAP theorem" (13 October 2011, Internet Archive copy), the Manning page for Big Data by Nathan Marz and James Warren, Jay Kreps's "Questioning the Lambda Architecture" (O'Reilly, 2 July 2014), the Dataflow Model paper (VLDB 2015) and the Spark 4.3.0 Structured Streaming guide
+infobox:
+  type: concept
+  also_known_as: λ architecture
+  field: "Data architecture, [stream processing](/wiki/Stream_processing)"
+  introduced: 2011, Nathan Marz
+  key_parts: Immutable master dataset, batch layer with precomputed views, real-time layer, merge at query time
+  related: "[Kappa architecture](/wiki/Kappa_architecture), [Streaming lakehouse](/wiki/Streaming_lakehouse), [Medallion architecture](/wiki/Medallion_architecture)"
+navbox: true
+---
+
+The **Lambda architecture** is a data processing design in which the same input is processed twice, by a batch layer that periodically recomputes complete results from all data and by a real-time layer that covers recent data, with the two merged at query time. It was proposed by Nathan Marz, the creator of Apache Storm, in a 2011 blog post and later presented in the book *Big Data*.<Ref name="marz" url="https://web.archive.org/web/2024/http://nathanmarz.com/blog/how-to-beat-the-cap-theorem.html" title="How to beat the CAP theorem" author="Nathan Marz" date="2011-10-13" publisher="nathanmarz.com (archived by the Internet Archive)" accessDate="2026-12-08" /><Ref name="manning" url="https://www.manning.com/books/big-data" title="Big Data: Principles and best practices of scalable realtime data systems" author="Nathan Marz and James Warren" publisher="Manning Publications" accessDate="2026-12-08" /> It was a common way to get low-latency results from the batch and stream processing tools of the early 2010s, such as Hadoop and Storm. It fell out of favor mainly because every pipeline had to be written and operated twice.
+
+## How it works
+
+In the 2011 post, all data is kept as an immutable, append-only master dataset. Queries are treated as functions of all the data. Because running them over all data is slow, the **batch layer** precomputes their results, recomputing everything when new data arrives; in Marz's example this ran on Hadoop and served the precomputed views from a read-only database. The results are therefore a few hours behind.<Ref name="marz" />
+
+The **real-time layer** covers those hours. It uses read/write databases such as Cassandra or Riak and incremental algorithms to update results as data arrives. Everything it computes is eventually overridden by the next batch run, so a mistake in the real-time layer is temporary: the batch layer corrects it.<Ref name="marz" /> Marz also pointed out that the split allows an exact algorithm in the batch layer and an approximate one in the real-time layer, giving what he called "eventual accuracy".<Ref name="marz" />
+
+A query reads from both layers and combines the batch result for older data with the real-time result for recent data. Jay Kreps's summary of the design is that an immutable sequence of records is fed into a batch system and a stream processing system in parallel, the transformation logic is implemented twice, and the results are stitched together at query time.<Ref name="kreps" url="https://www.oreilly.com/radar/questioning-the-lambda-architecture/" title="Questioning the Lambda Architecture" author="Jay Kreps" publisher="O'Reilly Radar" date="2014-07-02" accessDate="2026-12-08" />
+
+## Why it was used
+
+The design answered real problems. Kreps credited it with two lasting lessons: keep the input data unchanged, and plan for **reprocessing**, the need to recompute output whenever code changes or a bug is fixed.<Ref name="kreps" /> Marz's own argument was about complexity and human error: keeping the hard parts (incremental updates, eventually consistent databases) in the real-time layer, while the immutable dataset in the batch layer lets any mistake be recovered by recomputing.<Ref name="marz" />
+
+## Criticism and decline
+
+Kreps's 2014 article is the best-known critique. Its central point is that maintaining code that must produce the same result in two complex distributed systems is as painful as it sounds, and he did not think the problem was fixable. Frameworks that compile one program to both a batch and a streaming engine, such as Summingbird, reduce the duplicated code but not the burden of operating and debugging two systems, and can only offer the features both engines share.<Ref name="kreps" /> Kreps also disputed two motivations: that stream processing is inherently approximate, and that the design "beats the CAP theorem".<Ref name="kreps" /> He described the architecture as a temporary state driven by the limits of the tools of the time, and proposed what he called the [Kappa architecture](/wiki/Kappa_architecture) instead.<Ref name="kreps" />
+
+The Dataflow Model paper from Google (2015) made a similar judgment: Lambda systems can meet many requirements but fail on simplicity, because two systems must be built and maintained. It described a Google team whose customers stopped trusting a weakly consistent streaming result that was corrected by a nightly batch job, and cited that experience as one motivation for a single model that runs in both batch and streaming mode.<Ref name="dataflow" url="https://www.vldb.org/pvldb/vol8/p1792-Akidau.pdf" title="The Dataflow Model: A Practical Approach to Balancing Correctness, Latency, and Cost in Massive-Scale, Unbounded, Out-of-Order Data Processing" author="Tyler Akidau et al." publisher="Proceedings of the VLDB Endowment, Vol. 8, No. 12" date="2015" accessDate="2026-12-08" />
+
+Engines built after that point removed the need for two code bases. [Structured Streaming](/wiki/Structured_Streaming), for example, lets a streaming computation be written the same way as a batch computation and runs it incrementally on the same engine.<Ref name="ssindex" url="https://spark.apache.org/docs/4.3.0/streaming/index.html" title="Structured Streaming Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> With one program for both modes, the separate batch and real-time layers lost their main reason to exist.
+
+## Lambda, Kappa and the streaming lakehouse
+
+|  | Lambda architecture | [Kappa architecture](/wiki/Kappa_architecture) | [Streaming lakehouse](/wiki/Streaming_lakehouse) |
+|---|---|---|---|
+| **Code paths** | Two: batch and streaming<Ref name="kreps" /> | One streaming job<Ref name="kreps" /> | One engine for batch and streaming reads and writes |
+| **Source of truth** | Immutable master dataset<Ref name="marz" /> | A retained log, such as a Kafka topic<Ref name="kreps" /> | Tables in an [open table format](/wiki/Open_table_format) |
+| **Reprocessing** | The batch layer recomputes continuously<Ref name="marz" /> | Replay the log with a new job version<Ref name="kreps" /> | Recompute from table history, or fully refresh a pipeline |
+| **Serving** | Merge batch and real-time views at query time<Ref name="kreps" /> | Read the job's output table<Ref name="kreps" /> | Query the table directly |
+
+## See also
+
+- [Kappa architecture](/wiki/Kappa_architecture)
+- [Streaming lakehouse](/wiki/Streaming_lakehouse)
+- [Stream processing](/wiki/Stream_processing)
+- [Medallion architecture](/wiki/Medallion_architecture)
+- [Structured Streaming](/wiki/Structured_Streaming)
+
+## References
+
+<References />

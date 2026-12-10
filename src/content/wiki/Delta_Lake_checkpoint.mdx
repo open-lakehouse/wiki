@@ -1,0 +1,113 @@
+---
+title: Delta Lake checkpoint
+description: A Delta Lake checkpoint is a file in a Delta table's _delta_log directory that holds the complete, reconciled state of the table at one version, so that readers do not have to replay every earlier commit.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: Delta Lake PROTOCOL.md at tag v4.4.1 (checkpoints, sidecar files, checkpoint specs and naming schemes, V2 checkpoint table feature, metadata cleanup, checkpoint and last checkpoint schemas), DeltaConfig.scala, Checkpoints.scala, TableFeature.scala and util/TransactionHelper.scala at v4.4.1, and the Delta Lake table properties, versioning and drop feature documentation at v4.4.1
+infobox:
+  type: concept
+  also_known_as: Delta log checkpoint
+  field: Table formats
+  key_parts: Classic checkpoint (V1 or V2 spec), multi-part checkpoint (deprecated), UUID-named V2 checkpoint, sidecar files, checkpointMetadata action, _last_checkpoint
+  implementations: "[Delta Lake](/wiki/Delta_Lake)"
+  related: "[Delta Lake transaction log](/wiki/Delta_Lake_transaction_log), [Delta table features](/wiki/Delta_table_features), [Streaming checkpoint](/wiki/Streaming_checkpoint)"
+navbox: true
+---
+
+A **Delta Lake checkpoint** is a file in a Delta table's `_delta_log` directory that holds the complete, reconciled state of the table at one version, so that readers do not have to replay every earlier commit. A reader loads the newest suitable checkpoint and then applies only the JSON commits written after it.<Ref name="proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Checkpoints are part of the [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log). The protocol defines two checkpoint specs (V1 and V2) and three file naming schemes (classic, multi-part and UUID-named).
+
+## What a checkpoint contains
+
+A checkpoint is the result of replaying all actions up to and including its version, with actions that later ones cancel out removed. It must hold the table's `protocol` and `metaData`, every file that has been added and not yet removed, the `remove` tombstones that have not yet expired, the transaction identifiers (`txn`) and the live domain metadata. It must not keep `commitInfo` or change data (`cdc`) actions.<Ref name="proto" />
+
+Each row of a Parquet checkpoint is one action, stored as a struct column per action type. Inside the `add` struct, file statistics are written as a JSON string (`stats`) when `delta.checkpoint.writeStatsAsJson` is true, which is the default, and as a typed struct (`stats_parsed`) when `delta.checkpoint.writeStatsAsStruct` is true. The struct form lets a reader skip files using column statistics without parsing JSON.<Ref name="proto" /> `remove` actions in a checkpoint drop their `stats` and `tags`, because they are kept only as tombstones for `VACUUM`.<Ref name="proto" />
+
+Checkpoints are an optimisation, not a source of truth. The protocol says readers should not assume checkpoints exist at any particular frequency, with one exception: when old commits are deleted, a checkpoint must be kept for the oldest retained version.<Ref name="proto" /> A checkpoint for a version may be written only after that version's commit file exists.<Ref name="proto" />
+
+## Kinds of checkpoint
+
+| Kind | File names | Spec | Status in the protocol |
+|---|---|---|---|
+| Classic | `n.checkpoint.parquet` | V1, or V2 when the `v2Checkpoint` feature is enabled | Always allowed with the V1 spec |
+| Multi-part | `n.checkpoint.o.p.parquet` for part `o` of `p` | V1 only | Deprecated; forbidden when `v2Checkpoint` is enabled |
+| UUID-named | `n.checkpoint.<uuid>.json` or `n.checkpoint.<uuid>.parquet` | V2 only | Requires the `v2Checkpoint` feature |
+
+In every case `n` is the table version zero-padded to 20 digits; in multi-part names, `o` and `p` are zero-padded to 10 digits.<Ref name="proto" />
+
+```text
+_delta_log/00000000000000000010.checkpoint.parquet
+_delta_log/00000000000000000010.checkpoint.0000000001.0000000003.parquet
+_delta_log/00000000000000000010.checkpoint.80a083e8-7026-4e79-81be-64bd76c43a11.json
+_delta_log/_sidecars/3a0d65cd-4056-49b8-937b-95f9e3ee90e5.parquet
+```
+
+### Classic checkpoints
+
+A classic checkpoint is a single Parquet file for a version. If two writers race to create the same classic checkpoint, the last one wins, which the protocol accepts because both should hold the same state.<Ref name="proto" />
+
+### Multi-part checkpoints
+
+A multi-part checkpoint splits one checkpoint into several Parquet files so that it can be written in parallel. Because the parts cannot be written atomically, the protocol lists several problems: a writer cannot validate the checkpoint before readers use it, two racing writers can leave an arbitrary mix of parts, the parts cannot carry their own skipping statistics or be reused across checkpoints, and they add files to the log directory. Readers must ignore a multi-part checkpoint with missing parts, and the protocol marks the scheme as deprecated in favour of UUID-named V2 checkpoints.<Ref name="proto" />
+
+### V2 checkpoints and sidecars
+
+The V2 spec adds two actions that may appear only in checkpoints. Every V2 checkpoint has exactly one `checkpointMetadata` action, holding the checkpoint version and optional tags. It may also have `sidecar` actions, each pointing to a Parquet **sidecar file** in `_delta_log/_sidecars` that holds some of the checkpoint's `add` and `remove` actions.<Ref name="proto" />
+
+All non-file actions (protocol, metadata, transaction identifiers, domain metadata) stay in the top-level checkpoint file. The file actions are either all embedded in it or all in sidecars; mixing the two is not allowed.<Ref name="proto" /> The top-level file of a UUID-named checkpoint can be JSON or Parquet, so a small top-level file can point to large Parquet sidecars:
+
+```json
+{"checkpointMetadata":{"version":364475,"tags":{}}}
+{"metaData":{...}}
+{"protocol":{...}}
+{"txn":{"appId":"3ba13872-2d47-4e17-86a0-21afd2a22395","version":364475}}
+{"sidecar":{"path":"3a0d65cd-4056-49b8-937b-95f9e3ee90e5.parquet","sizeInBytes":2341330,"modificationTime":1512909768000,"tags":{}}}
+```
+
+This example is adapted from the V2 spec section of the protocol.<Ref name="proto" /> A writer may also embed part or all of a V2 checkpoint in `_last_checkpoint`, so that readers can skip reading the checkpoint file.<Ref name="proto" />
+
+Because UUID-named files have unique names, two writers cannot overwrite each other's checkpoint, which addresses the race problems of multi-part checkpoints.<Ref name="proto" /> Older clients do not recognise UUID-named checkpoints, so the protocol asks writers on V2-enabled tables to also write a classic-named checkpoint (with V2 content) from time to time; an old client can then read the `protocol` action from it and fail cleanly with an unsupported protocol error.<Ref name="proto" />
+
+## The _last_checkpoint file
+
+`_delta_log/_last_checkpoint` is a small JSON file pointing to a recent checkpoint. It records the checkpoint `version` and `size` (the number of actions), and optionally `parts` (for a multi-part checkpoint), `sizeInBytes`, `numOfAddFiles`, `checkpointSchema`, `tags` and an MD5 `checksum` over its own canonicalised content.<Ref name="proto" /> Reading it lets a client find a recent checkpoint without listing the whole log directory.<Ref name="proto" />
+
+## Enabling V2 checkpoints
+
+V2 checkpoints are the `v2Checkpoint` table feature, a reader and writer feature that needs reader version 3 and writer version 7.<Ref name="proto" /> The Delta Lake documentation lists Delta Lake 3.0.0 as the first release that supports it.<Ref name="versioning" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/versioning.mdx" title="How does Delta Lake manage feature compatibility? (docs at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+In Delta Lake for Apache Spark, the kind of checkpoint written is chosen by the table property `delta.checkpointPolicy`, which is `classic` by default and can be set to `v2`.<Ref name="props" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/table-properties.mdx" title="Delta Table Properties Reference (docs at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Setting the policy to `v2` adds the `v2Checkpoint` feature to the table's protocol automatically.<Ref name="tf" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/TableFeature.scala" title="TableFeature.scala (v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+```sql
+-- Delta Lake on Apache Spark: write V2 checkpoints from now on
+ALTER TABLE events SET TBLPROPERTIES ('delta.checkpointPolicy' = 'v2');
+```
+
+The feature can be removed again with `ALTER TABLE ... DROP FEATURE v2Checkpoint`, which the documentation says is available from Delta Lake 3.1.0.<Ref name="drop" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-drop-feature.mdx" title="Drop Delta table features (docs at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+## How often checkpoints are written
+
+The protocol leaves checkpoint frequency to writers and only encourages checkpointing often enough that readers do not replay many commits.<Ref name="proto" /> Delta Lake for Apache Spark controls it with the table property `delta.checkpointInterval`, whose default is 10.<Ref name="configs" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/DeltaConfig.scala" title="DeltaConfig.scala (v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> After a commit, it writes a checkpoint when the committed version is not 0 and is a multiple of that interval.<Ref name="txhelper" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/util/TransactionHelper.scala" title="util/TransactionHelper.scala (v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+## Checkpoints and log cleanup
+
+Checkpoints are what make it safe to delete old commit files. The protocol's cleanup procedure picks a cutoff, keeps the newest checkpoint at or before it together with that version's commit file and every later commit, and deletes older commits, checkpoints and checksum files. It then keeps the sidecar files that remaining checkpoints reference, and sidecars less than a day old so as not to break checkpoints still being written, and deletes the other sidecars.<Ref name="proto" />
+
+In Delta Lake for Apache Spark, the related table properties and their defaults are `delta.logRetentionDuration` (`interval 30 days`) for commit files and `delta.checkpointRetentionDuration` (`interval 2 days`) for checkpoint files; the source notes that the most recent checkpoint is never deleted.<Ref name="configs" />
+
+## Not to be confused with
+
+- **[Streaming checkpoint](/wiki/Streaming_checkpoint)**: the checkpoint location of a Structured Streaming query, which stores offsets, commits and state for that query, not the state of a table.
+- **[Checkpointing (Spark)](</wiki/Checkpointing_(Spark)>)**: saving an RDD or DataFrame to storage to cut its lineage.
+- **Iceberg metadata files**: [Apache Iceberg](/wiki/Apache_Iceberg) has no checkpoint files; each commit writes a new table metadata file whose snapshot points to a manifest list, so there is no log of commits to replay.<Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log)
+- [Delta table features](/wiki/Delta_table_features)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />

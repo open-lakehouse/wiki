@@ -1,0 +1,83 @@
+---
+title: Vortex file format
+description: Vortex is an open source columnar file format and toolkit for compressed columnar data that separates logical types from physical encodings, compresses with cascading lightweight encodings, and describes a file as a tree of layouts.
+categories: [Table formats]
+verified:
+  date: "2026-12-08"
+  against: the vortex-data/vortex repository at tag 0.96.0 (README.md, CITATION.cff, docs/concepts/file-format.md, docs/concepts/layouts.md, docs/specs/file-format.md, docs/specs/versioning.md), the GitHub repository and release records, and the DuckDB 2.0 Vortex extension documentation
+infobox:
+  type: software
+  developer: Vortex project (Linux Foundation, LF AI & Data); originally developed at Spiral
+  initial_release: 2024 (repository created February 2024)
+  latest_release: "0.96.0"
+  latest_release_date: "2026-12-01"
+  written_in: Rust
+  type_of: Columnar file format and compressed array library
+  license: Apache License 2.0
+  website: "[vortex.dev](https://vortex.dev)"
+  repo: "[github.com/vortex-data/vortex](https://github.com/vortex-data/vortex)"
+  related: "[Apache Parquet](/wiki/Apache_Parquet), [Lance file format](/wiki/Lance_file_format), [Row-oriented vs column-oriented storage](/wiki/Row-oriented_vs_column-oriented_storage)"
+navbox: true
+---
+
+**Vortex** is an open source columnar file format and toolkit for compressed columnar data that separates logical types from physical encodings, compresses with cascading lightweight encodings, and describes a file as a tree of layouts. The project covers in-memory arrays, an on-disk file format, wire protocols and query engine integrations, and converts to and from Apache Arrow arrays without copying.<Ref name="cff" url="https://github.com/vortex-data/vortex/blob/0.96.0/CITATION.cff" title="Vortex CITATION.cff (0.96.0)" publisher="Vortex project" accessDate="2026-12-08" /><Ref name="readme" url="https://github.com/vortex-data/vortex/blob/0.96.0/README.md" title="Vortex README (0.96.0)" publisher="Vortex project" accessDate="2026-12-08" /> It is positioned as a file format for data systems built on object storage, comparable in role to [Apache Parquet](/wiki/Apache_Parquet) and the [Lance file format](/wiki/Lance_file_format).
+
+## Project
+
+The repository was created in February 2024. Its citation file lists three authors affiliated with Spiral.<Ref name="cff" /><Ref name="repo" url="https://github.com/vortex-data/vortex" title="vortex-data/vortex" publisher="GitHub" accessDate="2026-12-08" /> The README describes Vortex as a Linux Foundation project under LF AI & Data, licensed under Apache 2.0.<Ref name="readme" /> The library is written in Rust and is published as the `vortex` crate and the `vortex-data` Python package; a command-line tool, `vx`, browses the structure of Vortex files.<Ref name="readme" /> Release 0.96.0 was published on 1 December 2026.<Ref url="https://github.com/vortex-data/vortex/releases/tag/0.96.0" title="Vortex 0.96.0" publisher="GitHub" accessDate="2026-12-08" />
+
+## Stability
+
+The library's programming interfaces still change between versions, but the project considers the file format stable. From release 0.36.0, later releases should be able to read files written by any version from 0.36.0 on.<Ref name="readme" /> The guarantee is expressed through **editions**: an edition names the wire formats a writer may use, and once frozen it stays fixed. The first frozen edition is `core2025.05.0`, supported from version 0.36.0 of the Rust library. Newer libraries keep the code to decode frozen wire formats, and a writer that targets older readers must stay within an edition they support.<Ref name="versioning" url="https://github.com/vortex-data/vortex/blob/0.96.0/docs/specs/versioning.md" title="Versioning and compatibility (Vortex 0.96.0)" publisher="Vortex project" accessDate="2026-12-08" />
+
+## Design
+
+**Logical types and physical encodings.** Vortex separates a column's logical data type from the physical encoding of its values. Built-in encodings are compatible with Arrow's memory format, and extension encodings add compression schemes such as run-length and dictionary encoding. Encodings can be nested ("cascading compression"), and compute kernels can operate on encoded data.<Ref name="readme" />
+
+**Layouts.** A layout is the on-disk counterpart of an array: a serializable tree with metadata, a data type, children and lazily loaded data buffers called segments. Built-in layouts include `FlatLayout` (one serialized array), `StructLayout` (named child layouts, one per field), `ChunkedLayout` (row-wise partitions), `DictionaryLayout` (a shared dictionary with an index child) and `ZonedLayout` (zone maps of statistics for pruning). Layouts can be composed freely; the documentation shows how to imitate Parquet row groups with a chunked layout over a struct layout.<Ref name="layouts" url="https://github.com/vortex-data/vortex/blob/0.96.0/docs/concepts/layouts.md" title="Layouts (Vortex 0.96.0)" publisher="Vortex project" accessDate="2026-12-08" />
+
+**Default file layout.** The default writer strategy is, from the top down: a struct layout to split columns; a zoned layout with pruning statistics for every 8k rows; a chunked layout with chunks of 2 MB of uncompressed data; a compressor layout; a buffered layout that keeps up to 1 MB of compressed chunks per column together; and flat layouts for the individual chunks.<Ref name="concept" url="https://github.com/vortex-data/vortex/blob/0.96.0/docs/concepts/file-format.md" title="File format (Vortex 0.96.0 concepts)" publisher="Vortex project" accessDate="2026-12-08" />
+
+**Compression strategies.** Two strategies come with the format. The default, based on the BtrBlocks paper, cascades lightweight encodings for a balance of compression ratio and read speed. The "Compact" strategy aims for smaller files at the cost of read speed, mainly using Zstandard for binary data and Pcodec for numbers.<Ref name="concept" />
+
+## File structure
+
+A Vortex file begins and ends with the magic bytes `VTXF`. Between them are data segments, then a postscript, then a 16-bit version tag and the 16-bit length of the postscript.<Ref name="spec" url="https://github.com/vortex-data/vortex/blob/0.96.0/docs/specs/file-format.md" title="File format specification (Vortex 0.96.0)" publisher="Vortex project" accessDate="2026-12-08" />
+
+```text
+<4 bytes>  magic 'VTXF'
+...        data segments
+...        postscript
+<2 bytes>  version tag
+<2 bytes>  postscript length
+<4 bytes>  magic 'VTXF'
+```
+
+The postscript gives the location of a `dtype` segment (the schema), a `layout` segment (the root layout), a `statistics` segment (per-field statistics for the whole file), a `footer` segment (a segment map and shared settings such as compression and encryption), and up to 16 user-defined metadata segments, which readers do not load unless asked.<Ref name="spec" /> The specification lists fine-grained encryption and cheap access to a few columns or rows of wide or long arrays among the format's design considerations.<Ref name="spec" />
+
+## Comparison with Parquet and Lance
+
+|  | Vortex | [Apache Parquet](/wiki/Apache_Parquet) | [Lance file](/wiki/Lance_file_format) |
+|---|---|---|---|
+| Structure | A tree of composable layouts<Ref name="layouts" /> | Fixed: [row groups](/wiki/Parquet_row_group), column chunks, pages | Columns of pages, no row groups |
+| Encodings | Pluggable and nestable<Ref name="readme" /> | A fixed list in the specification | Pluggable, described per column |
+| Statistics | Zone maps in the layout, plus file-level statistics<Ref name="concept" /><Ref name="spec" /> | Footer and page index | Kept outside the file, as indices |
+| Metadata encoding | FlatBuffers (dtype segment)<Ref name="spec" /> | Thrift | Protobuf |
+
+The Vortex project publishes its own benchmarks against Parquet at bench.vortex.dev.<Ref name="readme" />
+
+## Integrations
+
+[DuckDB](/wiki/DuckDB) 2.0 has a `vortex` extension with a `read_vortex` function and `COPY ... (FORMAT vortex)` for writing; it is available on Linux (x86-64 and Arm64) and macOS (Arm64).<Ref url="https://duckdb.org/docs/2.0/core_extensions/vortex.html" title="Vortex Extension (DuckDB 2.0)" publisher="DuckDB" accessDate="2026-12-08" /> The README lists integrations with Arrow, ClickHouse, Apache DataFusion, DuckDB, [Apache Spark](/wiki/Apache_Spark), Pandas and Polars, and lists [Apache Iceberg](/wiki/Apache_Iceberg) as coming.<Ref name="readme" />
+
+## See also
+
+- [Lance file format](/wiki/Lance_file_format)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Iceberg File Format API](/wiki/Iceberg_File_Format_API)
+- [File format vs table format](/wiki/File_format_vs_table_format)
+- [Row-oriented vs column-oriented storage](/wiki/Row-oriented_vs_column-oriented_storage)
+
+## References
+
+<References />

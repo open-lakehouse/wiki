@@ -1,0 +1,79 @@
+---
+title: Text-to-SQL
+description: Text-to-SQL is the task of translating a natural-language question into a SQL query that answers it, usually against a database or catalog of tables, and checking the result.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the Spider project page (yale-lily.github.io/spider) and its EMNLP 2018 paper (arXiv 1809.08887), the BIRD benchmark page (bird-bench.github.io) and its arXiv paper (2305.03111), the Spider 2.0 project page (spider2-sql.github.io) and its arXiv paper (2411.07763), and the DIN-SQL arXiv paper (2304.11015)
+infobox:
+  type: concept
+  field: Natural language processing, data engineering
+  key_parts: Schema linking, prompt context, SQL generation, execution-based checks
+  related: "[Semantic layer](/wiki/Semantic_layer), [Metric view](/wiki/Metric_view), [Agentic lakehouse](/wiki/Agentic_lakehouse), [Model Context Protocol](/wiki/Model_Context_Protocol), [Tool calling](/wiki/Tool_calling), [Retrieval-augmented generation](/wiki/Retrieval-augmented_generation), [Data catalog](/wiki/Data_catalog)"
+navbox: true
+---
+
+**Text-to-SQL** is the task of translating a natural-language question into a SQL query that answers it, usually against a set of relational tables, and then returning the query's result. The task lets people ask questions of a database without writing SQL, and it is one of the main ways an AI agent reads data in a [lakehouse](/wiki/Open_lakehouse). A generated query is only useful when it is correct, so the quality of the result depends on how the query is checked as much as on how it is generated.
+
+## The task
+
+The input is a question such as "How many orders did each region place last quarter?" and a description of the schema it refers to. The output is a SQL statement in a particular dialect. The question may name business concepts ("active customer", "revenue") that do not appear in the schema, so a system has to map those words onto tables, columns, joins and filters.
+
+The problem was studied for relational databases long before large language models. The [Spider](https://yale-lily.github.io/spider) dataset, from Yale University, was introduced with a paper at EMNLP 2018, and contains 10,181 questions and 5,693 unique SQL queries across 200 databases in 138 domains.<Ref name="spider-site" url="https://yale-lily.github.io/spider" title="Spider: Yale LILY text-to-SQL dataset" publisher="Yale LILY" accessDate="2026-12-08" /><Ref name="spider-arxiv" url="https://arxiv.org/abs/1809.08887" title="Spider: A Large-Scale Human-Labeled Dataset for Complex and Cross-Domain Semantic Parsing and Text-to-SQL Task" publisher="arXiv" date="2018-09-24" accessDate="2026-12-08" />
+
+## Approaches
+
+Most systems combine several of the following steps.
+
+- **Schema linking.** The system selects the tables and columns that a question probably needs, so that the model sees a short, relevant part of a large schema instead of every table. Large catalogs make this step necessary, because the full schema may not fit in the model's context.
+- **Few-shot prompting.** The prompt includes example question and SQL pairs that show the dialect and the house style for joins and aggregations.
+- **LLM generation with catalog metadata.** The model writes the query from the question, the selected schema, and metadata such as column types, primary keys and table or column comments. A catalog that stores this metadata in one place, as described in [Data catalog](/wiki/Data_catalog), makes it easier to supply.
+- **Decomposition.** The problem is split into sub-problems, such as schema linking, classification of the query's difficulty, and SQL generation, and the answers are fed into the next step. The DIN-SQL paper reports this approach for in-context learning.<Ref name="din-sql" url="https://arxiv.org/abs/2304.11015" title="DIN-SQL: Decomposed In-Context Learning of Text-to-SQL with Self-Correction" publisher="arXiv" accessDate="2026-12-08" />
+- **Semantic-layer grounding.** Business metrics and dimensions are defined once, outside the generated SQL, and the model chooses among them instead of writing aggregations from raw columns. See [Semantic layer](/wiki/Semantic_layer) and [Metric view](/wiki/Metric_view).
+- **Self-correction.** The generated query is executed. If the engine returns an error, or the result fails a check such as an empty result or an unexpected column count, the error is returned to the model, which writes a new query. The DIN-SQL paper includes self-correction in its method, although the abstract does not describe it.<Ref name="din-sql" />
+
+## Evaluation
+
+Two metrics are common. **Exact match** compares the predicted SQL with a reference query, clause by clause. The Spider project describes its exact set match as decomposing each query into clauses and comparing the sets within each clause.<Ref name="spider-site" /> Exact match penalizes any query that differs in form from the reference, even when it returns the same rows.
+
+**Execution accuracy** runs the predicted query and a reference query against the same database and compares the results. It accepts different SQL that gives the same answer. The BIRD benchmark uses execution accuracy as its main metric.<Ref name="bird-site" url="https://bird-bench.github.io/" title="BIRD: BIg Bench for LaRge-scale Database Grounded Text-to-SQL Evaluation" publisher="BIRD benchmark" accessDate="2026-12-08" /> It covers about 95 databases and over 12,751 question and SQL pairs, and the benchmark's authors study how large database contents affect parsing.<Ref name="bird-site" /><Ref name="bird-arxiv" url="https://arxiv.org/abs/2305.03111" title="Can LLM Already Serve as A Database Interface? A BIg Bench for Large-Scale Database Grounded Text-to-SQLs" publisher="arXiv" date="2023-05-04" accessDate="2026-12-08" />
+
+Execution accuracy depends on the database state, so a benchmark score is only comparable with another score on the same data. Execution accuracy also cannot detect a query that returns the right rows for the wrong reason.
+
+Spider 2.0 is a later benchmark built from enterprise workflows. It contains 632 problems drawn from enterprise database use cases, stored in systems such as BigQuery and Snowflake. Its tasks often need many queries, very long context and, in one setting, work on a dbt project.<Ref name="spider2-site" url="https://spider2-sql.github.io/" title="Spider 2.0: Evaluating Language Models on Real-World Enterprise Text-to-SQL Workflows" publisher="Spider 2.0 project" accessDate="2026-12-08" /><Ref name="spider2-arxiv" url="https://arxiv.org/abs/2411.07763" title="Spider 2.0: Evaluating Language Models on Real-World Enterprise Text-to-SQL Workflows" publisher="arXiv" date="2024-11-12" accessDate="2026-12-08" />
+
+## Failure modes
+
+Text-to-SQL systems fail in ways that are hard to see from the output alone.
+
+- **Wrong joins.** The query joins tables through the wrong key, or omits a join, and returns rows that exist but are counted incorrectly. A fan-out join can multiply rows and inflate a sum.
+- **Ambiguous metric definitions.** "Revenue" may mean gross or net, booked or recognized, and in one currency or several. The model chooses one definition without saying so.
+- **Hallucinated columns and tables.** The model uses a column name that looks plausible but does not exist. A strict catalog returns an error; a loose one may match a similar name.
+- **Dialect errors.** Functions, date arithmetic and quoting differ between engines, so SQL that runs on one engine fails on another.
+- **Correct-looking wrong answers.** The query runs, returns a plausible number, and is wrong: a filter excludes null values, a time window has the wrong boundary, or a deduplication step is missing. Only a reviewer who knows the data can catch these.
+
+## Use in a lakehouse
+
+In an [open lakehouse](/wiki/Open_lakehouse), the tables are in open formats and the catalog lists them. A text-to-SQL agent typically reads the catalog through an API, retrieves the relevant tables and their comments, and runs its query through an engine such as [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino) or [DuckDB](/wiki/DuckDB). Tool access for this is often exposed through the [Model Context Protocol](/wiki/Model_Context_Protocol).
+
+Several controls reduce the failure modes above:
+
+- The agent's database role is read-only, so a generated statement cannot change data.
+- Table and column comments state what each field means, which reduces misreading of ambiguous names.
+- Metrics are defined once in a [semantic layer](/wiki/Semantic_layer), so the model selects a defined measure instead of writing its own aggregation.
+- Queries are executed with a row or time limit, and the result is shown with the SQL that produced it, so a reviewer can check the logic.
+- Generated queries are logged, which allows later evaluation with execution accuracy on a set of questions with known answers.
+
+## See also
+
+- [Semantic layer](/wiki/Semantic_layer)
+- [Metric view](/wiki/Metric_view)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+- [Model Context Protocol](/wiki/Model_Context_Protocol)
+- [Tool calling](/wiki/Tool_calling)
+- [Retrieval-augmented generation](/wiki/Retrieval-augmented_generation)
+- [Data catalog](/wiki/Data_catalog)
+
+## References
+
+<References />

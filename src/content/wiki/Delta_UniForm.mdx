@@ -1,0 +1,108 @@
+---
+title: Delta UniForm
+description: Delta UniForm (Universal Format) is a Delta Lake feature that writes Apache Iceberg metadata, and in some releases Apache Hudi metadata, for a Delta table, so that Iceberg and Hudi clients can read the same Parquet data files without a copy.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the delta-uniform documentation page at tag v4.4.1, Delta Lake PROTOCOL.md at tag v4.4.1 (Iceberg Compatibility V1 and V2), protocol_rfcs/iceberg-compat-v3.md and protocol_rfcs/README.md at tag v4.4.1, and the Delta Lake 3.0.0, 3.1.0, 3.2.0, 3.3.0, 4.0.0, 4.1.0, 4.2.0, 4.3.0, 4.4.0 and 4.4.1 release notes
+infobox:
+  type: concept
+  also_known_as: Universal Format, UniForm
+  field: Table formats
+  introduced: Delta Lake 3.0.0 (Iceberg); 3.2.0 (Hudi, preview)
+  key_parts: "`delta.universalFormat.enabledFormats`, `icebergCompatV2` table feature, column mapping, the delta-iceberg and delta-hudi modules"
+  implementations: "[Delta Lake](/wiki/Delta_Lake)"
+  related: "[Apache Iceberg](/wiki/Apache_Iceberg), [Apache Hudi](/wiki/Apache_Hudi), [Delta column mapping](/wiki/Delta_column_mapping), [Table format interoperability](/wiki/Table_format_interoperability)"
+navbox: true
+---
+
+**Delta UniForm** (Universal Format) is a [Delta Lake](/wiki/Delta_Lake) feature that writes [Apache Iceberg](/wiki/Apache_Iceberg) metadata, and in some releases [Apache Hudi](/wiki/Apache_Hudi) metadata, for a Delta table, so that Iceberg and Hudi clients can read the same Parquet data files without a copy.<Ref name="doc" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-uniform.mdx" title="Universal Format (UniForm) (documentation source at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> It relies on the fact that all three formats keep their data in Parquet files and differ in their metadata layer. The Delta table stays the source of truth: Iceberg and Hudi clients can read a UniForm table but not write to it.<Ref name="doc" /> UniForm is one approach to [table format interoperability](/wiki/Table_format_interoperability).
+
+## How it works
+
+UniForm is turned on with the table property `delta.universalFormat.enabledFormats`, whose value is `iceberg`, `hudi` or `iceberg,hudi`. Iceberg output also needs `delta.enableIcebergCompatV2` set to `true`.<Ref name="doc" />
+
+```sql
+CREATE TABLE events (event_time TIMESTAMP, user_id BIGINT)
+USING DELTA
+TBLPROPERTIES (
+  'delta.enableIcebergCompatV2' = 'true',
+  'delta.universalFormat.enabledFormats' = 'iceberg'
+);
+```
+
+After a Delta commit, Delta Lake generates the matching Iceberg or Hudi metadata. The Delta Lake documentation describes this as asynchronous, run on the compute that made the Delta commit, with at most one generation process per format in progress on a cluster; frequent Delta commits can therefore be bundled into a single Iceberg or Hudi commit.<Ref name="doc" /> Iceberg metadata files are written under the table directory as `<table-path>/metadata/v<version-number>-uuid.metadata.json`, and each generated Iceberg or Hudi version carries the table properties `converted_delta_version` and `converted_delta_timestamp`, which name the Delta version it reflects.<Ref name="doc" />
+
+Versions do not line up across formats. Delta and Iceberg versions match neither by version number nor by commit timestamp; Delta and Hudi share commit timestamps but not version numbers.<Ref name="doc" />
+
+## Iceberg compatibility table features
+
+UniForm for Iceberg depends on Delta protocol features that keep a table convertible to Iceberg. The protocol defines them as writer features and says that they guarantee convertibility but do not themselves specify the conversion.<Ref name="proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+| Feature | Property | Requires | Blocks | Status at v4.4.1 |
+|---|---|---|---|---|
+| `icebergCompatV1` | `delta.enableIcebergCompatV1` | Column mapping (`name` or `id`), writer version 7, materialized partition values, `numRecords` statistics | Deletion vectors; `Map`, `Array` and `Void` columns | In the protocol |
+| `icebergCompatV2` | `delta.enableIcebergCompatV2` | As V1, plus IDs for nested array and map fields, int64 timestamps, an allow-list of types (which includes arrays and maps) | Deletion vectors; `icebergCompatV1` | In the protocol |
+| `icebergCompatV3` | `delta.enableIcebergCompatV3` | Column mapping, row tracking, nested field IDs; types include `variant`, `geometry` and `geography` | `icebergCompatV1` and `icebergCompatV2` | Proposed RFC; does not forbid deletion vectors |
+
+The V1 and V2 rows come from the protocol; the V3 row from its RFC, which the RFC index lists as proposed (May 2025), not yet accepted.<Ref name="proto" /><Ref name="rfc3" url="https://github.com/delta-io/delta/blob/v4.4.1/protocol_rfcs/iceberg-compat-v3.md" title="IcebergCompatV3 RFC (protocol_rfcs/iceberg-compat-v3.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /><Ref name="rfcidx" url="https://github.com/delta-io/delta/blob/v4.4.1/protocol_rfcs/README.md" title="Delta protocol RFCs (protocol_rfcs/README.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Both compatibility features rely on [column mapping](/wiki/Delta_column_mapping), because Iceberg resolves columns by field ID; see [Delta table features](/wiki/Delta_table_features) for how protocol features work.
+
+## Requirements
+
+According to the Delta Lake documentation, UniForm for Iceberg needs:<Ref name="doc" />
+
+- column mapping enabled (it is set automatically when a UniForm table is created);
+- `minReaderVersion` 2 or higher and `minWriterVersion` 7 or higher;
+- writers on Delta Lake 3.1 or later, because of the `IcebergCompatV2` writer feature;
+- the `delta-iceberg` package on the Spark classpath (`delta-hudi` for Hudi);
+- Hive Metastore configured as the catalog.
+
+UniForm for Hudi, a preview, needs writers on Delta Lake 3.2 or later.<Ref name="doc" />
+
+On an existing table, Delta Lake 3.3 and later can enable UniForm for Iceberg with `ALTER TABLE ... SET TBLPROPERTIES`, without rewriting data files.<Ref name="doc" /><Ref name="rel330" url="https://github.com/delta-io/delta/releases/tag/v3.3.0" title="Delta Lake 3.3.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2025-01-06" accessDate="2026-12-08" /> The documentation instead uses `REORG TABLE t APPLY (UPGRADE UNIFORM(ICEBERG_COMPAT_VERSION=2))`, which may rewrite data files, when the table has deletion vectors, was on IcebergCompatV1, or must be read by Iceberg engines that do not accept Hive-style Parquet files. The REORG disables and purges [deletion vectors](/wiki/Deletion_vector).<Ref name="doc" />
+
+Turning UniForm off means unsetting `delta.universalFormat.enabledFormats`. The protocol upgrades and column mapping that came with it stay.<Ref name="doc" />
+
+## Limitations
+
+<Warning>UniForm tables are read-only for Iceberg and Hudi clients, but nothing enforces this. The Delta Lake documentation warns that an Iceberg or Hudi writer may clean up or garbage-collect files that Delta still uses, which can corrupt the Delta table and lose data.<Ref name="doc" /></Warning>
+
+The documentation lists these limitations:<Ref name="doc" />
+
+- UniForm does not work on tables with deletion vectors enabled.
+- The `VOID` type is not supported.
+- Iceberg and Hudi clients can only read; writes are not supported.
+- Each Iceberg or Hudi reader has its own limitations.
+- Change data feed and Delta Sharing work for Delta clients only and have no Iceberg equivalent.
+
+The documentation also notes that the first metadata generation after enabling UniForm must finish before Iceberg or Hudi clients can query the table.<Ref name="doc" />
+
+## History
+
+| Release | Date | UniForm change |
+|---|---|---|
+| Delta Lake 3.0.0 | 2023-10-17 | First release; generates Iceberg metadata and commits to Hive Metastore<Ref name="rel300" url="https://github.com/delta-io/delta/releases/tag/v3.0.0" title="Delta Lake 3.0.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2023-10-17" accessDate="2026-12-08" /> |
+| Delta Lake 3.1.0 | 2024-01-30 | IcebergCompatV2 (adds `LIST` and `MAP` types); `REORG ... UPGRADE UNIFORM`; Delta statistics converted to Iceberg<Ref name="rel310" url="https://github.com/delta-io/delta/releases/tag/v3.1.0" title="Delta Lake 3.1.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2024-01-30" accessDate="2026-12-08" /> |
+| Delta Lake 3.2.0 | 2024-05-09 | Hudi metadata as a preview, contributed by the XTable project<Ref name="rel320" url="https://github.com/delta-io/delta/releases/tag/v3.2.0" title="Delta Lake 3.2.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2024-05-09" accessDate="2026-12-08" /> |
+| Delta Lake 3.3.0 | 2025-01-06 | Enable on existing tables without rewrites; timestamp partition columns; automatic Iceberg snapshot expiry on `OPTIMIZE`<Ref name="rel330" /> |
+| Delta Lake 4.0.0 | 2025-06-09 | UniForm with Iceberg unavailable in Delta Spark, pending Iceberg support for Spark 4.0<Ref name="rel400" url="https://github.com/delta-io/delta/releases/tag/v4.0.0" title="Delta Lake 4.0.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2025-06-09" accessDate="2026-12-08" /> |
+| Delta Lake 4.1.0 | 2026-02-26 | UniForm available again for Spark 4.0<Ref name="rel410" url="https://github.com/delta-io/delta/releases/tag/v4.1.0" title="Delta Lake 4.1.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2026-02-26" accessDate="2026-12-08" /> |
+| Delta Lake 4.2.0 | 2026-04-16 | Work toward synchronous metadata generation; Hive Metastore support deprecated in favour of Unity Catalog as the Iceberg committing catalog<Ref name="rel420" url="https://github.com/delta-io/delta/releases/tag/v4.2.0" title="Delta Lake 4.2.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2026-04-16" accessDate="2026-12-08" /> |
+| Delta Lake 4.3.0 | 2026-06-18 | Iceberg metadata for large commits written atomically with the Delta commit; incremental conversion of only the changed log range; Spark 4.0 and 4.1 support<Ref name="rel430" url="https://github.com/delta-io/delta/releases/tag/v4.3.0" title="Delta Lake 4.3.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2026-06-18" accessDate="2026-12-08" /> |
+| Delta Lake 4.4.0 | 2026-08-20 | UniForm metadata can be initialized atomically with table creation<Ref name="rel440" url="https://github.com/delta-io/delta/releases/tag/v4.4.0" title="Delta Lake 4.4.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2026-08-20" accessDate="2026-12-08" /> |
+
+The asynchronous model described in the documentation therefore predates the 4.2.0 to 4.4.0 changes, which move Iceberg metadata generation into the Delta commit.<Ref name="rel420" /><Ref name="rel430" /><Ref name="doc" /> The release notes for 4.2.0 and 4.3.0 describe both the `delta-iceberg` and `delta-hudi` modules and list artifacts for both; those for 4.4.0 and 4.4.1 describe and list only `delta-iceberg`.<Ref name="rel420" /><Ref name="rel430" /><Ref name="rel440" /><Ref name="rel441" url="https://github.com/delta-io/delta/releases/tag/v4.4.1" title="Delta Lake 4.4.1 release notes" publisher="Delta Lake (Linux Foundation)" date="2026-10-05" accessDate="2026-12-08" /> The 4.4.0 notes also say that `delta-iceberg_2.13` supports Spark 4.1 and not Spark 4.2.<Ref name="rel440" />
+
+## See also
+
+- [Table format interoperability](/wiki/Table_format_interoperability)
+- [Delta column mapping](/wiki/Delta_column_mapping)
+- [Delta table features](/wiki/Delta_table_features)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Hudi](/wiki/Apache_Hudi)
+- [Open table format](/wiki/Open_table_format)
+
+## References
+
+<References />

@@ -1,0 +1,106 @@
+---
+title: Unity Catalog OSS API
+description: "The Unity Catalog OSS API is the REST API of the open source Unity Catalog server, covering catalogs, schemas, tables, volumes, functions, registered models, grants and temporary credentials."
+categories: [Catalogs]
+verified:
+  date: "2026-12-08"
+  against: api/all.yaml, api/delta.yaml and api/control.yaml at the v0.7.0 tag of unitycatalog/unitycatalog, the docs/usage pages and server source at the same tag, and the v0.5.0 and v0.7.0 release pages
+infobox:
+  type: software
+  type_of: REST API, defined in OpenAPI files
+  repo: "[unitycatalog/unitycatalog](https://github.com/unitycatalog/unitycatalog)"
+  related: "[Unity Catalog](/wiki/Unity_Catalog), [Volumes (Unity Catalog)](</wiki/Volumes_(Unity_Catalog)>), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)"
+navbox: true
+---
+
+The **Unity Catalog OSS API** is the REST API of the open source [Unity Catalog](/wiki/Unity_Catalog) server. It exposes the catalog objects of the server, including catalogs, schemas, tables, volumes, functions, registered models, grants and temporary storage credentials. The API is defined by OpenAPI files in the project repository.<Ref name="spec" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/api/all.yaml" title="api/all.yaml (unitycatalog/unitycatalog, tag v0.7.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+## Base path and versions
+
+The main API sits under the base path `/api/2.1/unity-catalog`. The reference server listens on `http://localhost:8080` by default, so the full base URL for a local server is `http://localhost:8080/api/2.1/unity-catalog`.<Ref name="spec" /><Ref name="apivol" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/usage/api/volumes.md" title="How to work with Volumes using the REST API (docs/usage/api/volumes.md, tag v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+
+A second group of endpoints, for user management and login tokens, uses the base path `/api/1.0/unity-control`. It implements SCIM user endpoints and the `/auth/tokens` and `/auth/logout` paths.<Ref name="control" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/api/control.yaml" title="api/control.yaml (unitycatalog/unitycatalog, tag v0.7.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+The Delta API is a separate surface under `/api/2.1/unity-catalog/delta/v1/`. The section on the Delta and Iceberg endpoints below describes it.<Ref name="delta" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/api/delta.yaml" title="api/delta.yaml (unitycatalog/unitycatalog, tag v0.7.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+The latest release at the time of writing is v0.7.0, published on 13 October 2026.<Ref name="rel070" url="https://github.com/unitycatalog/unitycatalog/releases/tag/v0.7.0" title="Release v0.7.0" publisher="GitHub" date="2026-10-13" accessDate="2026-12-08" /> Version 0.5.0, published on 18 June 2026, introduced the Delta API.<Ref name="rel050" url="https://github.com/unitycatalog/unitycatalog/releases/tag/v0.5.0" title="Release v0.5.0" publisher="GitHub" date="2026-06-18" accessDate="2026-12-08" /><Ref name="deltadoc" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/usage/api/delta.md" title="UC Delta API (docs/usage/api/delta.md, tag v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+
+## Resources
+
+The main API groups its paths by resource. Paths are relative to the base path. Most resources are addressed by their full three-level name, such as `catalog.schema.volume`.<Ref name="spec" />
+
+| Resource | Paths in the v0.7.0 spec |
+|---|---|
+| Catalogs | `/catalogs`, `/catalogs/{name}` |
+| Schemas | `/schemas`, `/schemas/{full_name}` |
+| Tables | `/tables`, `/tables/{full_name}`, `/staging-tables` |
+| Volumes | `/volumes`, `/volumes/{name}` |
+| Functions | `/functions`, `/functions/{name}` |
+| Registered models | `/models`, `/models/{full_name}` |
+| Model versions | `/models/versions`, `/models/{full_name}/versions`, `/models/{full_name}/versions/{version}` and its `finalize` path |
+| Temporary credentials | `/temporary-table-credentials`, `/temporary-volume-credentials`, `/temporary-model-version-credentials`, `/temporary-path-credentials` |
+| Grants | `/permissions/{securable_type}/{full_name}` |
+| Storage | `/credentials`, `/external-locations` |
+| Metastore | `/metastore_summary` |
+
+The spec groups the same paths under tags such as Catalogs, Volumes, Functions, RegisteredModels, ModelVersions, TemporaryCredentials and Permissions.<Ref name="spec" /> The spec lists the operations for each path. Not every resource supports every operation.<Ref name="spec" />
+
+## Functions
+
+The API stores function definitions. The v0.7.0 spec defines four operations for functions: create, list, get and delete, on the paths `/functions` and `/functions/{name}`.<Ref name="spec" /><Ref name="fnsvc" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/server/src/main/java/io/unitycatalog/server/service/FunctionService.java" title="FunctionService.java (tag v0.7.0)" publisher="GitHub" accessDate="2026-12-08" /> A function record holds the parameters, the return type, and either an SQL routine body or an external body with an `external_language` value. The function body is kept as text.<Ref name="spec" />
+
+The server does not run functions. The reference command-line client runs a Python function on the client side. Its `call` command passes the stored body to a local Python helper script.<Ref name="fncli" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/examples/cli/src/main/java/io/unitycatalog/cli/FunctionCli.java" title="FunctionCli.java (tag v0.7.0)" publisher="GitHub" accessDate="2026-12-08" /> The CLI documentation states that only Python is supported as the function language.<Ref name="fndoc" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/usage/functions.md" title="Functions (docs/usage/functions.md, tag v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+
+Example: fetch the metadata of a function named `lowercase` in the `unity.default` schema.
+
+```sh
+curl -s "http://localhost:8080/api/2.1/unity-catalog/functions/unity.default.lowercase"
+```
+
+The documentation example response includes `"external_language": "python"`.<Ref name="apifn" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/usage/api/functions.md" title="How to work with Functions using the REST API (tag v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+
+## Volumes
+
+Volumes are described in [Volumes (Unity Catalog)](</wiki/Volumes_(Unity_Catalog)>). The `/volumes` paths support list, get, create, update and delete. The update operation changes the comment and the name.<Ref name="apivol" /><Ref name="spec" />
+
+## Registered models and MLflow
+
+A registered model is the container for the versions of one machine learning model. Its three-level name follows the same pattern as tables.<Ref name="spec" /> Each model version has an integer `version`, a `source` URI, an optional `run_id`, a `storage_location`, and a `status`. The status values are `PENDING_REGISTRATION`, `FAILED_REGISTRATION` and `READY`.<Ref name="spec" />
+
+The [MLflow](/wiki/MLflow) client can register models in Unity Catalog. The client sets its registry to a `uc:` URI that points at the server, for example `mlflow.set_registry_uri("uc:http://127.0.0.1:8080")`. The documented prerequisites are MLflow 2.16.1 or later and Unity Catalog 0.4 or later.<Ref name="modeldoc" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/usage/models.md" title="Unity Catalog Registered Models and Model Versions (docs/usage/models.md, tag v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+
+The temporary credential endpoint for model versions takes the model version and an operation, either `READ_MODEL_VERSION` or `READ_WRITE_MODEL_VERSION`.<Ref name="spec" />
+
+## Permissions
+
+Grants use the path `/permissions/{securable_type}/{full_name}`. The securable type is one of `metastore`, `catalog`, `schema`, `table`, `function`, `volume`, `registered_model`, `external_location` or `credential`.<Ref name="spec" />
+
+The privilege names in the v0.7.0 spec include `CREATE FUNCTION`, `EXECUTE`, `CREATE VOLUME`, `READ VOLUME`, `CREATE MODEL` and `CREATE EXTERNAL VOLUME`. The spec describes `EXECUTE` as the privilege to invoke user-defined functions or to load models for inference.<Ref name="spec" />
+
+## Temporary credentials
+
+The `/temporary-*-credentials` paths return a short-lived credential for a table, volume, model version or storage path. The response object has a field for each supported cloud: AWS temporary credentials, an Azure user delegation SAS token, or a GCP OAuth token. It also has an `expiration_time` in epoch milliseconds.<Ref name="spec" /> For volumes, the server checks the caller's privileges before it issues a credential. See [Credential vending](/wiki/Credential_vending) and [Volumes (Unity Catalog)](</wiki/Volumes_(Unity_Catalog)>).
+
+## Example request
+
+The following request lists the volumes in one schema. The reference server returns a JSON object with a `volumes` array and, when more pages exist, a `next_page_token`.<Ref name="apivol" /><Ref name="spec" />
+
+```sh
+curl -s "http://localhost:8080/api/2.1/unity-catalog/volumes?catalog_name=unity&schema_name=default"
+```
+
+## Delta and Iceberg endpoints
+
+The Delta API covers catalog-managed Delta tables. It supports creating, loading, listing, altering, renaming and deleting these tables, and it also covers temporary credentials and commits.<Ref name="deltadoc" /> The [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) endpoint is a separate interface that the server serves under `/api/2.1/unity-catalog/iceberg`.<Ref name="uniform" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/usage/tables/uniform.md" title="UniForm and Iceberg clients (docs/usage/tables/uniform.md, tag v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" /> See [Unity Catalog](/wiki/Unity_Catalog) for how the three interfaces fit together.
+
+## See also
+
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Volumes (Unity Catalog)](</wiki/Volumes_(Unity_Catalog)>)
+- [Data catalog](/wiki/Data_catalog)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Credential vending](/wiki/Credential_vending)
+
+## References
+
+<References />

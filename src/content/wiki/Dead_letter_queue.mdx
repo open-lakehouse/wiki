@@ -1,0 +1,70 @@
+---
+title: Dead letter queue
+description: A dead letter queue is a separate queue or topic that receives the messages a pipeline could not process, so the main pipeline can continue and the failed messages can be inspected or replayed later.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Apache Kafka 4.4 Kafka Connect configuration reference and user guide, KIP-298 on the Apache Kafka wiki, the Amazon SQS Developer Guide (dead-letter queues), the Apache Spark 4.3.0 JSON data source and configuration pages, and the Databricks bad records documentation
+infobox:
+  type: concept
+  also_known_as: DLQ
+  field: "[Stream processing](/wiki/Stream_processing) and message queues"
+  key_parts: Failed record, error context, a separate destination, a way to inspect and replay
+  implementations: Kafka Connect sink connectors (error handling settings), Amazon Simple Queue Service (SQS) redrive policies
+  related: "[Poison message](/wiki/Poison_message), [Exactly-once sink](/wiki/Exactly-once_sink), [Stream processing](/wiki/Stream_processing)"
+navbox: true
+---
+
+A **dead letter queue** (DLQ) is a separate queue or topic that receives the messages a pipeline could not process, so the rest of the pipeline can keep running and the failed messages can be inspected or replayed later. The term is used in message queues such as Amazon Simple Queue Service (SQS) and in Kafka Connect, where the setting names differ by system. A DLQ holds the records that a pipeline gave up on, which is why it complements a rule for handling a [poison message](/wiki/Poison_message).
+
+## When a message goes to the queue
+
+There are two common triggers.
+
+- **Attempt count.** In SQS, a redrive policy sets `maxReceiveCount`, the number of times a consumer can receive a message from the source queue before it moves to the dead-letter queue. A value of 1 moves a message to the dead-letter queue after one failed receive.<Ref name="sqs" url="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html" title="Using dead-letter queues in Amazon SQS" publisher="Amazon Web Services" accessDate="2026-12-08" />
+- **Error.** In Kafka Connect, a sink connector sends records that fail in the connector, its converters or its transformations to a DLQ topic named by `errors.deadletterqueue.topic.name`. The setting is blank by default, which sends nothing to a DLQ. By default a connector fails fast, so `errors.tolerance` must be `all` for the task to skip the record and continue.<Ref name="connect-cfg" url="https://kafka.apache.org/44/configuration/kafka-connect-configs/" title="Kafka Connect Configs (Apache Kafka 4.4 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The design of these settings is described in KIP-298.<Ref name="kip298" url="https://cwiki.apache.org/confluence/display/KAFKA/KIP-298%3A+Error+Handling+in+Connect" title="KIP-298: Error Handling in Connect" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```properties
+# Kafka Connect sink connector
+errors.tolerance=all
+errors.deadletterqueue.topic.name=orders-dlq
+errors.deadletterqueue.context.headers.enable=true
+errors.log.enable=true
+```
+
+The `errors.deadletterqueue.context.headers.enable` setting adds headers with the error context to each DLQ record, so the failure can be understood without the logs.<Ref name="connect-cfg" />
+
+## Dead letter handling in Spark
+
+Apache Spark has no dead letter queue. For file sources, the JSON and CSV readers can keep malformed records in a column instead of failing: in `PERMISSIVE` mode the malformed text goes into the column named by `columnNameOfCorruptRecord`, and the other fields are set to null.<Ref name="spark-json" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-json.html" title="JSON Files (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The default column name is `_corrupt_record`, set by `spark.sql.columnNameOfCorruptRecord`.<Ref name="spark-cfg" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```python
+from pyspark.sql.types import LongType, StringType, StructField, StructType
+
+schema = StructType([
+    StructField("order_id", LongType()),
+    StructField("amount", LongType()),
+    StructField("_corrupt_record", StringType()),
+])
+
+orders = spark.read.schema(schema).option("mode", "PERMISSIVE").json("/data/orders")
+```
+
+Rows with a non-null `_corrupt_record` can then be written to a quarantine location. This is a pattern built from the reader's options, not a queue. The Databricks `badRecordsPath` option is a separate, Databricks-documented feature that writes bad records and files for file-based sources to a path. Databricks documents it as non-transactional, and the Apache Spark JSON and CSV pages do not mention it.<Ref name="dbx-bad" url="https://docs.databricks.com/aws/en/ingestion/bad-records" title="Bad records and files (Databricks documentation)" publisher="Databricks" accessDate="2026-12-08" />
+
+## Limits
+
+- A DLQ holds records that were not processed, so the main pipeline's results are missing them until someone replays them.
+- Replaying a DLQ record into a sink that is not idempotent can produce a duplicate for a record that partly succeeded before it failed. The [exactly-once sink](/wiki/Exactly-once_sink) page covers which sinks protect against this.
+- The DLQ itself needs monitoring and an owner; a DLQ that nobody reads only moves the failure out of sight.
+
+## See also
+
+- [Poison message](/wiki/Poison_message)
+- [Exactly-once sink](/wiki/Exactly-once_sink)
+- [Stream processing](/wiki/Stream_processing)
+- [Structured Streaming](/wiki/Structured_Streaming)
+
+## References
+
+<References />

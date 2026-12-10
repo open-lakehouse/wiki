@@ -1,0 +1,53 @@
+---
+title: Incremental processing
+description: Incremental processing is computing a result from only the data that changed since the last run, instead of recomputing it from all the data; engines and table formats implement it as incremental reads, change feeds, streaming tables and incrementally refreshed views.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the Apache Iceberg 1.12.0 Spark queries and procedures pages, the Delta Lake streaming and change data feed docs, the Apache Hudi 1.2.1 table types and SQL queries pages, the Spark 4.3.0 Structured Streaming and Declarative Pipelines guides and DatasetManager.scala at tag v4.3.0, the Trino 484 Iceberg connector page and the Apache Flink 2.3 materialized table overview
+infobox:
+  type: concept
+  also_known_as: Incremental computation, incremental ETL
+  field: "Data pipelines, [stream processing](/wiki/Stream_processing)"
+  key_parts: A position (offset, snapshot, version or instant), the changes since that position, a way to apply them
+  related: "[Change data feed](/wiki/Change_data_feed), [Streaming table](/wiki/Streaming_table), [Materialized view](/wiki/Materialized_view), [Streaming lakehouse](/wiki/Streaming_lakehouse)"
+navbox: true
+---
+
+**Incremental processing** is computing a result from only the data that changed since the last run, instead of recomputing it from all the data. Every form of it needs a remembered position (an offset, a snapshot, a table version or a commit instant) and a way to read and apply the changes after it. [Stream processing](/wiki/Stream_processing) is incremental by nature, but batch jobs over lakehouse tables can be incremental too. Projects use different words for overlapping ideas, so this page sorts the vocabulary and links to the articles on each.
+
+## Vocabulary across projects
+
+| Term | Where | What it means | Article |
+|---|---|---|---|
+| Incremental read | [Apache Iceberg](/wiki/Apache_Iceberg) | A batch read of data appended between two snapshots (`start-snapshot-id`, exclusive; `end-snapshot-id`, inclusive); replace, overwrite and delete snapshots are not supported<Ref name="iceq" url="https://iceberg.apache.org/docs/latest/spark-queries/" title="Spark Queries (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | [Apache Iceberg](/wiki/Apache_Iceberg) |
+| Changelog view | Apache Iceberg | Row-level inserts, deletes and update images between snapshots<Ref name="icep" url="https://iceberg.apache.org/docs/latest/spark-procedures/" title="Spark Procedures (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | [Change data feed](/wiki/Change_data_feed) |
+| Change data feed | [Delta Lake](/wiki/Delta_Lake) | Row-level changes between table versions, once enabled on the table<Ref name="deltacdf" url="https://docs.delta.io/delta-change-data-feed/" title="Change data feed" publisher="Delta Lake" accessDate="2026-12-08" /> | [Change data feed](/wiki/Change_data_feed) |
+| Incremental query | [Apache Hudi](/wiki/Apache_Hudi) | Records written since an instant on the timeline, with their latest values; a CDC variant returns each change with before and after images<Ref name="hudityp" url="https://hudi.apache.org/docs/table_types" title="Table and Query Types (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | [Change data feed](/wiki/Change_data_feed) |
+| Streaming read of a table | Delta Lake, Iceberg, [Structured Streaming](/wiki/Structured_Streaming) | A stream that processes a table's existing data and then each new commit<Ref name="deltastream" url="https://docs.delta.io/delta-streaming/" title="Table streaming reads and writes" publisher="Delta Lake" accessDate="2026-12-08" /> | [Streaming lakehouse](/wiki/Streaming_lakehouse) |
+| Streaming table | [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) | A table whose flows process only new data on each run<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | [Streaming table](/wiki/Streaming_table) |
+| Incremental refresh | [Trino](/wiki/Trino) Iceberg connector | A materialized view refresh that appends only the delta from the source tables, when the query and snapshot history allow it<Ref name="trino" url="https://trino.io/docs/current/connector/iceberg.html" title="Iceberg connector (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> | [Materialized view](/wiki/Materialized_view) |
+| Continuous refresh mode | [Apache Flink](/wiki/Apache_Flink) materialized tables | A streaming job that updates the table incrementally to meet a freshness target<Ref name="flinkmt" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/sql/materialized-table/overview/" title="Materialized Table overview (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | [Materialized view](/wiki/Materialized_view) |
+| Change data capture | Databases, [Debezium](/wiki/Debezium) | Changes read from a source database's log and applied to a target | [Change data capture](/wiki/Change_data_capture) |
+
+## Same word, different meaning
+
+- **"Incremental" does not always include updates and deletes.** An Iceberg incremental read sees only appends, while a changelog view, a Delta change data feed or a Hudi CDC query also returns updates and deletes.<Ref name="iceq" /><Ref name="icep" /><Ref name="deltacdf" /><Ref name="hudityp" /> A Hudi incremental query in the default latest-state format returns the current values of changed records, not each change.<Ref name="hudityp" />
+- **"Materialized view" does not imply incremental refresh.** In Spark Declarative Pipelines 4.3.0, a materialized view is recomputed from scratch on each run, while the streaming table is the incremental dataset.<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Trino's Iceberg connector and Flink's continuous mode can refresh incrementally.<Ref name="trino" /><Ref name="flinkmt" />
+- **"Streaming" does not imply always running.** A Structured Streaming query with the available-now trigger processes what is available and stops, which makes it a scheduled incremental batch job.<Ref name="ssapis" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html" title="Structured Streaming: APIs on DataFrames and Datasets (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>).
+
+## What every form needs
+
+All of these keep a position and move it forward only after the changes are applied: a [streaming checkpoint](/wiki/Streaming_checkpoint) records source offsets, a changelog read names start and end snapshots, and a Hudi incremental query names a start instant.<Ref name="icep" /><Ref name="hudityp" /> If the position is lost or the code changes, the result has to be rebuilt, which is why pipeline tools such as Spark Declarative Pipelines offer a full refresh.<Ref name="sdp" /> Reprocessing is also the problem that the [Lambda architecture](/wiki/Lambda_architecture) and [Kappa architecture](/wiki/Kappa_architecture) were designed around.<Ref name="kreps" url="https://www.oreilly.com/radar/questioning-the-lambda-architecture/" title="Questioning the Lambda Architecture" author="Jay Kreps" publisher="O'Reilly Radar" date="2014-07-02" accessDate="2026-12-08" />
+
+## See also
+
+- [Change data feed](/wiki/Change_data_feed)
+- [Change data capture](/wiki/Change_data_capture)
+- [Streaming table](/wiki/Streaming_table)
+- [Materialized view](/wiki/Materialized_view)
+- [Streaming lakehouse](/wiki/Streaming_lakehouse)
+
+## References
+
+<References />

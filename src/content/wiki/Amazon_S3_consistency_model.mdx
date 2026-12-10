@@ -1,0 +1,80 @@
+---
+title: Amazon S3 consistency model
+description: The Amazon S3 consistency model is the set of guarantees Amazon S3 gives about what a read or a listing returns after a write or delete. Since December 2020, S3 has provided strong read-after-write consistency for object PUT and DELETE requests and for listings, in all AWS Regions.
+categories: [Concepts, Glossary terms, Object storage]
+verified:
+  date: "2026-12-08"
+  against: the Amazon S3 User Guide (data consistency model, conditional requests, conditional writes), the AWS announcements of 1 December 2020, 20 August 2024 and 25 November 2024, the Hadoop S3A docs at rel/release-3.2.0 and current S3Guard page, HADOOP-13345, HADOOP-13786, HADOOP-17409 and HADOOP-17480, the Apache Iceberg spec and AWS docs at apache-iceberg-1.12.0, the Delta Lake protocol at v4.4.1, the Delta Lake storage docs and the Delta Lake 1.2.0 release notes
+infobox:
+  type: concept
+  also_known_as: S3 strong consistency, S3 read-after-write consistency
+  field: Object storage
+  introduced: Strong consistency for all object operations on 1 December 2020
+  key_parts: Read-after-write for PUT and DELETE, consistent LIST, atomic single-key updates, last-writer-wins, conditional writes
+  implementations: Amazon S3
+  related: "[Object storage](/wiki/Object_storage), [Open table format](/wiki/Open_table_format), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake)"
+navbox: true
+---
+
+The **Amazon S3 consistency model** is the set of guarantees that Amazon S3 gives about what a read or a listing returns after a write or delete. Since December 2020, S3 has provided strong read-after-write consistency for PUT and DELETE requests of objects, and for listings, in all AWS Regions.<Ref name="consistency" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html#ConsistencyModel" title="What is Amazon S3? (Amazon S3 data consistency model)" publisher="Amazon Web Services" accessDate="2026-12-08" /><Ref name="ann2020" url="https://aws.amazon.com/about-aws/whats-new/2020/12/amazon-s3-now-delivers-strong-read-after-write-consistency-automatically-for-all-applications/" title="Amazon S3 now delivers strong read-after-write consistency automatically for all applications" publisher="Amazon Web Services" date="2020-12-01" accessDate="2026-12-08" /> Before that change, S3 could return stale data or stale listings for a time after a write, which shaped how Hadoop, Spark and the [open table formats](/wiki/Open_table_format) were built on top of it. Strong consistency does not make S3 a file system: it still has no atomic rename, no locks and no transactions across keys.
+
+## What S3 guarantees today
+
+The S3 User Guide states the model in a few rules:<Ref name="consistency" />
+
+- **Read-after-write.** After a successful PUT of a new object or an overwrite of an existing one, any GET or LIST that starts after the PUT response returns the new data. After a successful DELETE, a GET returns no data and a LIST no longer shows the key.
+- **Metadata reads.** Reads of object metadata (for example a HEAD request), access control lists and object tags are also strongly consistent.
+- **Atomic single-key updates.** A GET that runs concurrently with a PUT to the same key returns either the old object or the new one, never a partial or corrupt object.
+- **No locking, last writer wins.** S3 does not lock objects for concurrent writers. If two PUT requests to the same key overlap, the one with the latest timestamp wins, and applications that need mutual exclusion must build it themselves.
+- **No multi-key atomicity.** Updates are per key. There is no way to update two keys atomically, or to make one key's update depend on another's.
+- **Bucket configuration is eventually consistent.** A deleted bucket can still appear in a bucket listing for a short time, and AWS recommends waiting 15 minutes after first enabling versioning before writing to the bucket.
+
+AWS announced the change on 1 December 2020. It applied automatically to all buckets in all Regions, including the AWS GovCloud (US) and China Regions, with no change to performance or availability and no extra charge.<Ref name="ann2020" />
+
+## Before December 2020
+
+Before the change, S3 did not guarantee that every read reflected the latest write. The Apache Hadoop S3A documentation of the time warned that newly created files might not be immediately visible, and that deletes and updates might not propagate at once, so old copies of a file could be read for an indeterminate time.<Ref name="s3a32" url="https://github.com/apache/hadoop/blob/rel/release-3.2.0/hadoop-tools/hadoop-aws/src/site/markdown/tools/hadoop-aws/index.md" title="Hadoop-AWS module: Integration with Amazon Web Services (Hadoop 3.2.0), Warning #1: S3 Consistency model" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Listings were the weak point for analytics: a job that listed a directory to find its input files could miss files that had just been written, or see files that had just been deleted.
+
+AWS later described the cause as the metadata cache in front of S3's storage, which was designed for availability and in rare cases served an object version that had not fully propagated. Strong consistency was added by tracking the order of writes per object and using a "witness" component that lets the cache detect when its view is stale.<Ref name="vogels" url="https://www.allthingsdistributed.com/2021/04/s3-strong-consistency.html" title="Diving Deep on S3 Consistency" publisher="All Things Distributed" date="2021-04-20" accessDate="2026-12-08" />
+
+Users built workarounds that kept a consistent copy of S3's metadata in another store. Netflix's s3mper used Amazon DynamoDB to detect inconsistent listings, and the Hadoop project built **S3Guard**, which stored a shadow copy of S3A's directory metadata in a consistent database.<Ref name="vogels" /><Ref name="s3guard32" url="https://github.com/apache/hadoop/blob/rel/release-3.2.0/hadoop-tools/hadoop-aws/src/site/markdown/tools/hadoop-aws/s3guard.md" title="S3Guard: Consistency and Metadata Caching for S3A (Hadoop 3.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> S3Guard was tracked in HADOOP-13345 and first shipped in Hadoop 2.9.0 and 3.0.0-beta1.<Ref url="https://issues.apache.org/jira/browse/HADOOP-13345" title="HADOOP-13345: S3Guard: Improved Consistency for S3A" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## What changed for Hadoop and the table formats
+
+Once S3 was consistent, S3Guard was no longer needed. Hadoop 3.3.1 updated the S3A documentation to say that S3 is consistent and deprecated S3Guard (HADOOP-17480), and HADOOP-17409 removed S3Guard from the source; its fix version is 3.3.5.<Ref url="https://issues.apache.org/jira/browse/HADOOP-17480" title="HADOOP-17480: S3A docs to state s3 is consistent, deprecate S3Guard" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref url="https://issues.apache.org/jira/browse/HADOOP-17409" title="HADOOP-17409: Remove S3Guard - no longer needed" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Hadoop documentation now describes S3Guard as retired.<Ref url="https://hadoop.apache.org/docs/stable/hadoop-aws/tools/hadoop-aws/s3guard.html" title="S3Guard (retired)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Apache Iceberg](/wiki/Apache_Iceberg)'s AWS documentation says that its `S3FileIO` was updated to rely on strong consistency and no longer performs extra consistency waits or checks.<Ref name="iceaws" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/aws.md" title="Iceberg AWS Integrations (Iceberg 1.12.0), S3 Strong Consistency" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Strong consistency did not fix the problems that came from S3 not being a file system, and those problems shaped the table formats more than consistency did:
+
+- **No atomic rename.** S3A implements a directory rename as a copy and delete of every object, which takes time proportional to the number of files and can fail partway. Hadoop's documentation warns that callers "cannot safely rely on atomic renames as part of a commit algorithm".<Ref name="s3a32" /> The S3A committers (HADOOP-13786, Hadoop 3.1.0) were added so that jobs could write output to S3 without renames.<Ref url="https://issues.apache.org/jira/browse/HADOOP-13786" title="HADOOP-13786: Add S3A committers for zero-rename commits to S3 endpoints" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Iceberg avoids listing and rename.** The Iceberg spec requires only in-place writes, seekable reads and deletes from storage, and says these are compatible with object stores such as S3. A table's files are tracked in metadata, not found by listing, and a commit is an atomic swap of the table's metadata pointer, done by a catalog with a check-and-put operation. The spec marks the older rename-based commit scheme as deprecated and unsafe on object stores.<Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Delta Lake needs put-if-absent.** The [Delta Lake](/wiki/Delta_Lake) protocol says writers must never overwrite an existing log entry and should use atomic primitives of the storage system to prevent it.<Ref url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md#creation-of-new-log-entries" title="Delta Transaction Log Protocol (v4.4.1), Creation of New Log Entries" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Because "S3 currently does not provide mutual exclusion", the Delta Lake storage documentation says concurrent writes to one table on S3 must come from a single Spark driver, or go through the experimental `S3DynamoDBLogStore`, which uses DynamoDB for mutual exclusion.<Ref name="deltastorage" url="https://docs.delta.io/latest/delta-storage.html" title="Storage configuration (Delta Lake documentation)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> That LogStore was added in Delta Lake 1.2.0 in April 2022.<Ref url="https://github.com/delta-io/delta/releases/tag/v1.2.0" title="Delta Lake 1.2.0 release notes" publisher="GitHub (delta-io/delta)" date="2022-04-13" accessDate="2026-12-08" />
+
+## Conditional writes
+
+In August 2024, S3 added conditional writes with the `If-None-Match` header, which makes a PUT fail if an object with the same key already exists. In November 2024 it added the `If-Match` header, which makes a write succeed only if the object's ETag still matches the value the client supplies.<Ref url="https://aws.amazon.com/about-aws/whats-new/2024/08/amazon-s3-conditional-writes/" title="Amazon S3 adds support for conditional writes" publisher="Amazon Web Services" date="2024-08-20" accessDate="2026-12-08" /><Ref url="https://aws.amazon.com/about-aws/whats-new/2024/11/amazon-s3-functionality-conditional-writes/" title="Amazon S3 adds new functionality for conditional writes" publisher="Amazon Web Services" date="2024-11-25" accessDate="2026-12-08" /> Both work with `PutObject`, `CompleteMultipartUpload` and `CopyObject`.<Ref name="condwrites" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html" title="How to prevent object overwrites with conditional writes" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+A failed condition returns `412 Precondition Failed`. When several conditional writes race for the same key, the first to finish succeeds and the others get `412`; a concurrent delete can instead cause `409 Conflict` or `404 Not Found`.<Ref name="condwrites" /> These headers give S3 the put-if-absent and compare-and-swap primitives that the consistency model alone lacks, for a single key. They still do not make an update across several keys atomic.<Ref name="consistency" />
+
+```bash
+# Create the object only if no object with this key exists yet.
+aws s3api put-object --bucket example-bucket \
+  --key table/_log/00000000000000000042.json \
+  --body commit.json --if-none-match "*"
+```
+
+## Other object stores
+
+Strong consistency is not unique to S3, and S3-compatible servers do not inherit S3's guarantees. Google Cloud Storage documents object read-after-write, read-after-delete and object listing as strongly consistent, and access changes as eventually consistent.<Ref url="https://docs.cloud.google.com/storage/docs/consistency" title="Consistency (Cloud Storage)" publisher="Google Cloud" accessDate="2026-12-08" /> For an S3-compatible server such as [MinIO](/wiki/MinIO), [Ceph](/wiki/Ceph) or [SeaweedFS](/wiki/SeaweedFS), the guarantees depend on that server and should be checked in its own documentation.
+
+## See also
+
+- [Object storage](/wiki/Object_storage)
+- [S3 Express One Zone](/wiki/S3_Express_One_Zone)
+- [Open table format](/wiki/Open_table_format)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Delta Lake](/wiki/Delta_Lake)
+- [HDFS](/wiki/HDFS)
+
+## References
+
+<References />

@@ -1,0 +1,84 @@
+---
+title: Columnar execution
+description: Columnar execution is query processing in which the engine keeps data in memory as one contiguous array per column, and its operators read and produce those arrays, instead of working on rows that hold every column of a record together.
+categories: [Concepts, Glossary terms, Query engines]
+verified:
+  date: "2026-12-08"
+  against: the C-Store paper (VLDB 2005), Abadi et al. on materialization strategies (ICDE 2007) and on column-stores vs row-stores (SIGMOD 2008), the MonetDB/X100 paper (CIDR 2005), the Apache Arrow columnar format spec and FAQ, the Apache Parquet and Apache ORC docs, the DuckDB 2.0 docs, and SQLConf.scala, ColumnarBatch.java and Columnar.scala at the v4.3.0 tag of apache/spark plus the Spark 4.3.0 performance tuning guide
+infobox:
+  type: concept
+  also_known_as: Column-oriented execution, column-oriented query processing
+  field: Query execution
+  key_parts: Column vectors or arrays in memory, late materialization, operating on compressed data
+  implementations: "[DuckDB](/wiki/DuckDB), [Apache DataFusion](/wiki/Apache_DataFusion), [Velox](/wiki/Velox), C-Store, MonetDB"
+  related: "[Vectorized execution](/wiki/Vectorized_execution), [Row-oriented vs column-oriented storage](/wiki/Row-oriented_vs_column-oriented_storage), [Apache Arrow](/wiki/Apache_Arrow), [Apache Parquet](/wiki/Apache_Parquet)"
+navbox: true
+---
+
+**Columnar execution** is query processing in which the engine keeps data in memory as one contiguous array per column, and its operators read and produce those arrays, instead of working on rows that hold every column of a record together. It is the execution-side counterpart of column-oriented storage: a column store reads only the columns a query needs, and columnar execution keeps them apart while the query runs.<Ref name="abadi08" url="https://www.cs.umd.edu/~abadi/papers/abadi-sigmod08.pdf" title="Column-Stores vs. Row-Stores: How Different Are They Really?" author="Daniel J. Abadi, Samuel R. Madden, Nabil Hachem" publisher="SIGMOD 2008" accessDate="2026-12-08" /> The term is often used together with [vectorized execution](/wiki/Vectorized_execution), but the two describe different things, and a columnar file format such as [Apache Parquet](/wiki/Apache_Parquet) does not by itself make an engine's execution columnar.
+
+## What it is not
+
+Three ideas are often run together:
+
+| Term | What it describes | Examples |
+|---|---|---|
+| Columnar storage (on disk) | How a file or table lays out data at rest | Parquet, "a column-oriented data file format designed for efficient data storage and retrieval"<Ref name="parquet" url="https://parquet.apache.org/docs/overview/" title="Overview" publisher="Apache Software Foundation" accessDate="2026-12-08" />; ORC, "a self-describing type-aware columnar file format designed for Hadoop workloads"<Ref name="orc" url="https://orc.apache.org/docs/" title="Background" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Columnar in-memory format | How data is laid out in memory while an engine works on it | [Apache Arrow](/wiki/Apache_Arrow)<Ref name="arrowspec" url="https://arrow.apache.org/docs/format/Columnar.html" title="Arrow Columnar Format" publisher="Apache Software Foundation" accessDate="2026-12-08" />, DuckDB vectors<Ref name="duckvec" url="https://duckdb.org/docs/2.0/internals/vector.html" title="Execution Format" publisher="DuckDB Foundation" accessDate="2026-12-08" /> |
+| Columnar execution | Whether operators process columns or rows | DuckDB, DataFusion, Velox |
+| [Vectorized execution](/wiki/Vectorized_execution) | How many values an operator handles per call (a batch rather than one row) | MonetDB/X100, DuckDB<Ref name="x100" url="https://www.cidrdb.org/cidr2005/papers/P19.pdf" title="MonetDB/X100: Hyper-Pipelining Query Execution" author="Peter Boncz, Marcin Zukowski, Niels Nes" publisher="CIDR 2005" accessDate="2026-12-08" /> |
+
+Columnar and vectorized are independent axes. The MonetDB/MIL engine was columnar but processed a whole column per operator, not a batch; MonetDB/X100 kept the columnar layout and added vector-at-a-time pipelining.<Ref name="x100" /> Engines based on data-centric code generation, such as [Apache Spark](/wiki/Apache_Spark)'s [whole-stage code generation](/wiki/Whole-stage_code_generation), can read columnar files but process one row at a time inside generated code.<Ref name="kersten" url="https://www.vldb.org/pvldb/vol11/p2209-kersten.pdf" title="Everything You Always Wanted to Know About Compiled and Vectorized Queries But Were Afraid to Ask" author="Timo Kersten et al." publisher="PVLDB 11(13)" date="2018" accessDate="2026-12-08" /> DuckDB is both: it describes its engine as columnar-vectorized.<Ref name="whyduck" url="https://duckdb.org/why_duckdb" title="Why DuckDB" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+
+## Why storage alone is not enough
+
+A 2008 study by Daniel Abadi, Samuel Madden and Nabil Hachem tested the common assumption that a row-store database could match a column store by splitting tables vertically or indexing every column. It found the assumption false: the row store stayed much slower on a data warehouse benchmark, and the gap came from the query executor as well as the storage layer. The paper concluded that both the storage layer and the executor must change to get the full benefit of a column-oriented design.<Ref name="abadi08" /> The executor techniques it measured were vectorized processing (which it called block iteration), operating directly on compressed data, late materialization and a new join algorithm.<Ref name="abadi08" />
+
+## Late materialization
+
+A columnar engine must at some point turn columns back into rows, because clients expect rows. **Early materialization** stitches the needed columns into rows as soon as they are read. **Late materialization** first evaluates predicates column by column, producing lists of matching positions, intersects the position lists, and only then fetches the values of the surviving rows and builds tuples.<Ref name="abadi07" url="https://www.cs.umd.edu/~abadi/papers/abadiicde2007.pdf" title="Materialization Strategies in a Column-Oriented DBMS" author="Daniel J. Abadi, Daniel S. Myers, David J. DeWitt, Samuel R. Madden" publisher="ICDE 2007" accessDate="2026-12-08" />
+
+Late materialization builds fewer tuples, keeps data compressed longer, and works on position lists, which are small and can be combined cheaply, for example with bitwise AND. Its cost is that it has to go back to the base columns to fetch values. In the paper's experiments on the C-Store system, neither strategy always won: late materialization was an order of magnitude faster on some workloads, and early materialization was faster on others.<Ref name="abadi07" /> The selection vectors of vectorized engines, which record matching positions instead of copying rows, apply the same idea within a batch.<Ref name="x100" />
+
+## Columnar in memory and on disk
+
+[Apache Arrow](/wiki/Apache_Arrow) defines a columnar in-memory format that many engines share. Its specification is language-independent and lists the goals of the layout: data adjacency for sequential scans, constant-time random access, friendliness to SIMD and vectorization, and relocation without pointer rewriting, which allows zero-copy access in shared memory. A record batch, Arrow's unit of rows, is an ordered collection of arrays, one per field.<Ref name="arrowspec" />
+
+On-disk columnar formats are designed for different goals. According to the Arrow FAQ, Parquet is a storage format designed for maximum space efficiency, using compression and encoding, and is "not a runtime in-memory format": Parquet data must be decoded in large chunks before it can be operated on, whereas Arrow data is typically uncompressed and laid out for the CPU.<Ref name="arrowfaq" url="https://arrow.apache.org/faq/" title="Frequently Asked Questions" publisher="Apache Software Foundation" accessDate="2026-12-08" /> An engine that reads Parquet into Arrow arrays, or into its own column vectors, therefore decodes column chunks from one columnar layout into another.
+
+Some engines keep encodings during execution. DuckDB has dictionary and constant vector formats, and its storage layer can emit dictionary vectors so that data stays compressed while the query runs.<Ref name="duckvec" />
+
+## Columnar execution in Apache Spark
+
+Spark mixes columnar and row-based processing. Its vectorized Parquet and ORC readers decode data into a `ColumnarBatch`, a set of column vectors that also gives a row view of the batch so that Spark can read it row by row.<Ref name="colbatch" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/vectorized/ColumnarBatch.java" title="ColumnarBatch.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Both readers are on by default in Spark 4.3.0 and read 4,096 rows per batch by default.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A Spark physical operator is row-based unless it declares columnar support (`supportsColumnar` defaults to `false`),<Ref name="sparkplan" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala" title="SparkPlan.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> and Spark inserts a `ColumnarToRowExec` operator in the physical plan wherever columnar batches must become rows.<Ref name="columnar" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala" title="Columnar.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Spark's cache is also columnar. `spark.catalog.cacheTable` and `DataFrame.cache()` store data in an in-memory columnar format, scan only the required columns, and choose a compression codec per column; `spark.sql.inMemoryColumnarStorage.batchSize` (default 10,000) sets the batch size.<Ref name="tuning" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Native execution engines](</wiki/Native_execution_engine_(Spark)>) run more of the plan as columnar, vectorized native code.
+
+## Example
+
+The same three rows, laid out by row and by column:
+
+```text
+Row layout (one record after another):
+  [1, "NL", 9.5] [2, "US", 3.0] [3, "NL", 7.25]
+
+Column layout (one array per column):
+  id:      [1, 2, 3]
+  country: ["NL", "US", "NL"]
+  amount:  [9.5, 3.0, 7.25]
+```
+
+A query such as `SELECT sum(amount) FROM t WHERE country = 'NL'` touches only the `country` and `amount` arrays. A columnar engine can scan `country` to produce the matching positions (0 and 2), then sum `amount` at those positions, without ever building a row.
+
+## See also
+
+- [Vectorized execution](/wiki/Vectorized_execution)
+- [Row-oriented vs column-oriented storage](/wiki/Row-oriented_vs_column-oriented_storage)
+- [Apache Arrow](/wiki/Apache_Arrow)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Query engine](/wiki/Query_engine)
+- [Native execution engine (Spark)](</wiki/Native_execution_engine_(Spark)>)
+
+## References
+
+<References />

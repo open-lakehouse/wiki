@@ -1,0 +1,114 @@
+---
+title: Data retention and deletion
+description: Data retention and deletion is how a data platform keeps stored data for a set period and removes it physically; table formats do this in several steps because data files are not changed in place.
+categories: [Concepts, Glossary terms, Table formats, Governance and security]
+verified:
+  date: "2026-12-08"
+  against: "the EUR-Lex text of Regulation (EU) 2016/679, the California Attorney General CCPA page, the Delta Lake documentation and the delta-io/delta source at tag v4.4.1, the Apache Iceberg documentation and source at tag apache-iceberg-1.12.0, and the Apache Hudi source at tag release-1.2.1"
+infobox:
+  type: concept
+  field: Data management
+  key_parts: Logical delete, physical rewrite, snapshot or version expiry, file removal
+  implementations: "[Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg), [Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Deletion vector](/wiki/Deletion_vector), [Time travel (SQL)](</wiki/Time_travel_(SQL)>), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read), [Open table format](/wiki/Open_table_format)"
+navbox: true
+---
+
+**Data retention and deletion** is the set of rules and operations that decide how long stored data is kept and how it is removed from storage. In a lakehouse, a delete has two parts: the table stops returning the rows, and the bytes that hold them are removed. The second part is harder, because older versions still refer to those bytes.<Ref name="iceproc" url="https://iceberg.apache.org/docs/latest/spark-procedures/" title="Spark Procedures" publisher="Apache Iceberg" accessDate="2026-12-08" /><Ref name="deltavac" url="https://docs.delta.io/delta-utility/" title="Delta Lake utility functions (VACUUM)" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## Legal drivers
+
+This section describes what the texts say. It is not legal advice, and the exceptions in each text decide individual cases.
+
+The General Data Protection Regulation of the European Union gives a data subject a right to have personal data erased in listed cases. Two of these are that the data are no longer needed for the purposes for which they were collected, and that the data subject withdraws consent where no other legal ground for the processing exists.<Ref name="gdpr" url="https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng" title="Regulation (EU) 2016/679 (General Data Protection Regulation)" publisher="EUR-Lex (Publications Office of the European Union)" accessDate="2026-12-08" /> Article 5(1)(e) of the same regulation sets a storage limitation principle: personal data must be kept in a form that identifies the data subject for no longer than the processing purposes require, with separate exceptions for archiving, research and statistics.<Ref name="gdpr" />
+
+The California Consumer Privacy Act gives consumers a right to ask a business to delete the personal information it has collected, and to ask the business to tell its service providers to do the same. The California Attorney General lists exceptions, such as completing a transaction, certain security practices and compliance with legal obligations.<Ref name="ccpa" url="https://oag.ca.gov/privacy/ccpa" title="California Consumer Privacy Act (CCPA)" publisher="California Attorney General" accessDate="2026-12-08" />
+
+## Why deletion is hard in a lakehouse
+
+Table formats write a change as new data and a new table version, and the earlier files stay in place for the earlier versions. The Iceberg documentation says that each write, update or delete produces a new snapshot and keeps the old data and metadata for snapshot isolation and time travel.<Ref name="iceproc" /> Delta Lake documents the same effect: after a logical delete, the modified data may still exist in the old files until `VACUUM` removes them.<Ref name="deltadv" url="https://docs.delta.io/delta-deletion-vectors/" title="What are deletion vectors?" publisher="Delta Lake" accessDate="2026-12-08" />
+
+So a `DELETE` that removes rows from the current version does not, by itself, remove the bytes. The old files stay on storage while an older version refers to them. Iceberg's `expire_snapshots` removes the data files that only expired snapshots require, and it never removes a file that a non-expired snapshot still requires.<Ref name="iceproc" />
+
+## Mechanisms by format
+
+### Delta Lake
+
+- With deletion vectors enabled (`delta.enableDeletionVectors`), `DELETE` marks rows in a bitmap and leaves the data file unchanged.<Ref name="deltadv" />
+- `REORG TABLE ... APPLY (PURGE)` rewrites only the files that contain soft-deleted rows.<Ref name="deltadv" /><Ref name="deltagrammar" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/antlr4/io/delta/sql/parser/DeltaSqlBase.g4" title="DeltaSqlBase.g4 (v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" />
+- `VACUUM` deletes files that the table no longer references and that are older than the retention threshold. The threshold is the table property `delta.deletedFileRetentionDuration`, which defaults to one week (7 days).<Ref name="deltaconf" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/DeltaConfig.scala" title="DeltaConfig.scala (v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" /><Ref name="deltaprops" url="https://docs.delta.io/table-properties/" title="Delta table properties reference" publisher="Delta Lake" accessDate="2026-12-08" />
+- A `RETAIN` value other than 0 hours is ignored by default, and the table property applies instead.<Ref name="deltavacsrc" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/commands/VacuumCommand.scala" title="VacuumCommand.scala (v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" />
+- The retention check is on by default. It rejects a `VACUUM` whose honoured retention is shorter than the configured threshold, such as `RETAIN 0 HOURS`, unless `spark.databricks.delta.retentionDurationCheck.enabled` is set to false.<Ref name="deltasqlconf" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/sources/DeltaSQLConf.scala" title="DeltaSQLConf.scala (v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" /><Ref name="deltavacsrc" />
+- `delta.logRetentionDuration` controls how long table history is kept. It defaults to 30 days, and the source requires it to be at least `delta.deletedFileRetentionDuration`.<Ref name="deltaconf" /><Ref name="deltaprops" />
+
+```sql
+-- Delta Lake: remove rows, rewrite the files that still hold them, then remove old files
+DELETE FROM events WHERE user_id = 'u-1042';
+REORG TABLE events APPLY (PURGE);
+VACUUM events;  -- removes only files older than the retention threshold (7 days by default)
+
+-- Set a 30 day threshold for deleted files
+ALTER TABLE events SET TBLPROPERTIES ('delta.deletedFileRetentionDuration' = 'interval 30 days');
+```
+
+### Apache Iceberg
+
+- The table property `write.delete.mode` defaults to `copy-on-write`. The other documented value is `merge-on-read`, which is available from format version 2.<Ref name="icecfg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="icetp" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableProperties.java" title="TableProperties.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The delete file types are described in [Iceberg position delete](/wiki/Iceberg_position_delete) and [Deletion vector](/wiki/Deletion_vector).
+- `rewrite_data_files` selects data files for rewriting by their number of deletes (`delete-file-threshold`) or their share of deleted rows (`delete-ratio-threshold`). The option `remove-dangling-deletes` removes delete files that no live data file needs.<Ref name="iceproc" />
+- `rewrite_position_delete_files` compacts position delete files and drops entries for data files that are no longer live.<Ref name="iceproc" />
+- `expire_snapshots` removes snapshots older than `older_than`, which defaults to five days, and keeps at least `retain_last` snapshots, which defaults to 1. The table properties `history.expire.max-snapshot-age-ms` (five days) and `history.expire.min-snapshots-to-keep` (1) set the same defaults.<Ref name="iceproc" /><Ref name="icecfg" />
+- `remove_orphan_files` removes files under the table location that no table metadata refers to. Its `older_than` argument defaults to three days ago. The maintenance guide warns that a shorter interval can corrupt a table if an in-progress write is treated as orphaned.<Ref name="icemaint" url="https://iceberg.apache.org/docs/latest/maintenance/" title="Maintenance" publisher="Apache Iceberg" accessDate="2026-12-08" />
+- Old metadata files stay tracked unless `write.metadata.delete-after-commit.enabled` is set to true, which defaults to false.<Ref name="icemaint" /><Ref name="icetp" />
+
+```sql
+-- Iceberg (Spark SQL): rewrite files with many deletes, expire old snapshots, then remove orphans
+CALL my_catalog.system.rewrite_data_files(table => 'db.events', options => map('delete-file-threshold', '1'));
+CALL my_catalog.system.expire_snapshots(table => 'db.events', older_than => TIMESTAMP '2026-09-01 00:00:00');
+CALL my_catalog.system.remove_orphan_files(table => 'db.events');
+```
+
+### Apache Hudi
+
+The cleaner of [Apache Hudi](/wiki/Apache_Hudi) uses the policy `hoodie.clean.policy`, which defaults to `KEEP_LATEST_COMMITS`. Under that policy, `hoodie.clean.commits.retained` keeps the last 10 commits, which is also the amount of history that incremental queries can use.<Ref name="hudicfg" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/config/HoodieCleanConfig.java" title="HoodieCleanConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> This page does not describe Hudi's delete or compaction operations.
+
+## Full sequence for a hard delete
+
+A hard delete takes four steps. Skipping one leaves the old bytes reachable.
+
+1. Delete the rows. This is a logical delete; the table no longer returns them.
+2. Rewrite every file that still holds the rows, or purge the deletion vectors or delete files that mark them. Delta Lake uses `REORG TABLE ... APPLY (PURGE)`; Iceberg uses `rewrite_data_files` and `rewrite_position_delete_files`.
+3. Expire the older snapshots or versions that refer to the old files. Iceberg uses `expire_snapshots`; in Delta Lake, time travel to versions older than the retention threshold ends when `VACUUM` runs.<Ref name="deltavac" />
+4. Remove the files that no version refers to. Delta Lake uses `VACUUM`; Iceberg removes files that only expired snapshots needed, and uses `remove_orphan_files` for files that no metadata refers to.
+
+Copies outside the table, such as backups, replicas and caches, are not changed by these steps and need their own deletion process. Delta Lake's `VACUUM` also treats change data files as candidates for removal.<Ref name="deltavacsrc" />
+
+<Warning>`VACUUM` physically deletes the old files. Time travel to a version older than the retention threshold is lost after `VACUUM` runs, and Iceberg's `expire_snapshots` ends time travel to the expired snapshots.<Ref name="deltavac" /><Ref name="iceproc" /></Warning>
+
+## Comparison
+
+| | Delta Lake | Apache Iceberg | Apache Hudi |
+|---|---|---|---|
+| Logical delete | `DELETE`; marks rows in deletion vectors when they are enabled | `DELETE`; copy-on-write by default, with merge-on-read as the other mode | Not covered on this page |
+| Physical rewrite | `REORG TABLE ... APPLY (PURGE)`; `OPTIMIZE` | `rewrite_data_files`, `rewrite_position_delete_files` | Not covered on this page |
+| Snapshot or version expiry | Log cleanup under `delta.logRetentionDuration` | `expire_snapshots` | Cleaner retains 10 commits by default |
+| File removal | `VACUUM` | `expire_snapshots` (files unique to expired snapshots); `remove_orphan_files` | Cleaner, under `hoodie.clean.policy` |
+| Default retention | Deleted files: 1 week; log: 30 days | Snapshots: 5 days, at least 1 kept; orphan files: older than 3 days | 10 commits under `KEEP_LATEST_COMMITS` |
+
+## Retention policies and time travel
+
+A retention policy sets how long a table keeps data that is no longer current. Longer windows keep more versions available for [time travel](</wiki/Time_travel_(SQL)>) and protect readers that started before a rewrite. Delta Lake documents that the deleted-file threshold guards against failures in stale readers after compactions or partition overwrites.<Ref name="deltaprops" /> Shorter windows remove deleted data sooner but shrink the range of versions that can be read. Delta Lake's retention check, on by default, rejects a `VACUUM` retention shorter than the threshold unless the check is turned off.<Ref name="deltasqlconf" />
+
+## See also
+
+- [Deletion vector](/wiki/Deletion_vector)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Iceberg position delete](/wiki/Iceberg_position_delete)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Snapshot expiration](/wiki/Snapshot_expiration)
+- [Delta Lake vacuum](/wiki/Delta_Lake_vacuum)
+- [PII detection](/wiki/PII_detection)
+- [Audit log (data platforms)](</wiki/Audit_log_(data_platforms)>)
+
+## References
+
+<References />

@@ -1,0 +1,95 @@
+---
+title: Kafka Connect
+description: Kafka Connect is the framework and runtime in Apache Kafka for streaming data between Kafka and other systems with reusable connectors; source connectors import data into Kafka topics, and sink connectors export topics to other systems.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Kafka Connect overview, user guide and connector development guide and the Kafka Connect configs in the Apache Kafka 4.4 documentation; the Kafka 0.9.0.0 release notes and KIP-26; the geo-replication page (MirrorMaker); the Debezium 3.7 architecture page; the Apache Iceberg 1.12.0 Kafka Connect page
+infobox:
+  type: concept
+  also_known_as: Connect; developed as Copycat
+  field: Data integration, [stream processing](/wiki/Stream_processing)
+  introduced: Apache Kafka 0.9.0.0 (2015)
+  key_parts: Workers, connectors, tasks, converters, transformations, offset/config/status topics
+  implementations: "[Apache Kafka](/wiki/Apache_Kafka)"
+  related: "[Debezium](/wiki/Debezium), [Change data capture](/wiki/Change_data_capture), [Schema registry](/wiki/Schema_registry), [Apache Iceberg](/wiki/Apache_Iceberg), [Kafka consumer group](/wiki/Kafka_consumer_group)"
+navbox: true
+---
+
+**Kafka Connect** is the framework and runtime in [Apache Kafka](/wiki/Apache_Kafka) for streaming data between Kafka and other systems with reusable connectors; source connectors import data into Kafka topics, and sink connectors export topics to other systems.<Ref name="overview" url="https://kafka.apache.org/44/kafka-connect/overview/" title="Kafka Connect Overview (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Connect handles the parts every integration needs (running and scaling the work, tracking offsets, retrying, converting formats), so a connector only has to know how to talk to its external system. Connectors are deployed by configuration, usually without writing code. In a lakehouse, Kafka Connect is a common way to land database changes and events in Kafka and to write Kafka topics into tables.
+
+## History
+
+Kafka Connect was proposed in KIP-26, under the working name Copycat, and first shipped in Kafka 0.9.0.0, released on 23 November 2015.<Ref name="kip26" url="https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=58851767" title="KIP-26: Add Kafka Connect framework for data import/export" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="rn090" url="https://archive.apache.org/dist/kafka/0.9.0.0/RELEASE_NOTES.html" title="Release Notes, Kafka 0.9.0.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="downloads" url="https://kafka.apache.org/community/downloads/" title="Downloads" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Exactly-once support came to sink connectors in 0.11.0 and to source connectors in 3.3.0.<Ref name="guide" url="https://kafka.apache.org/44/kafka-connect/user-guide/" title="Kafka Connect User Guide (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Concepts
+
+| Term | What it is |
+|---|---|
+| **Worker** | A Connect process. Workers run connectors and tasks. |
+| **Connector** | A plugin for one external system. A **source connector** imports data into Kafka; a **sink connector** exports data from Kafka. A connector does not copy data itself: it splits the job into tasks.<Ref name="devguide" url="https://kafka.apache.org/44/kafka-connect/connector-development-guide/" title="Kafka Connect Connector Development Guide (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Task** | A unit of copying work (`SourceTask` or `SinkTask`) that workers run in parallel. `tasks.max` sets an upper bound; a connector may create fewer.<Ref name="devguide" /><Ref name="guide" /> |
+| **Converter** | Turns Connect's internal records into bytes for Kafka and back, for example JSON or Avro. Converters are set separately from connectors (`key.converter`, `value.converter`), so any connector works with any format.<Ref name="guide" /> |
+| **Transformation** | A lightweight, record-at-a-time change (adding a field, renaming, routing to another topic) configured as a chain with `transforms`.<Ref name="guide" /> |
+| **Offsets** | A source connector's position in the external system (a file byte offset, a database log position or a timestamp). Connect stores and commits these, so a restarted task resumes where it stopped.<Ref name="devguide" /> |
+
+Records in Connect have a key, a value and a schema that can describe nested structures; the runtime format does not depend on any serialization format.<Ref name="devguide" /> The Kafka documentation names JSON and Avro as common formats; converters for schema-based formats are often paired with a [schema registry](/wiki/Schema_registry).<Ref name="guide" />
+
+## Standalone and distributed mode
+
+Connect runs in one of two modes.<Ref name="guide" />
+
+| | Standalone | Distributed |
+|---|---|---|
+| **Processes** | One worker process | A cluster of workers sharing a `group.id` |
+| **Connector configuration** | Properties files on the command line, or the REST API | The REST API only |
+| **Where offsets live** | A local file (`offset.storage.file.filename`) | Kafka topics |
+| **Fault tolerance** | None | Work is rebalanced to other workers when one fails |
+| **Typical use** | Development, or a job where one worker makes sense (such as tailing a log file) | Production |
+
+In distributed mode, Connect keeps its state in three compacted Kafka topics: connector and task configurations (`config.storage.topic`, one partition), source offsets (`offset.storage.topic`) and statuses (`status.storage.topic`).<Ref name="guide" /> Workers coordinate through Kafka's group management protocol, the same mechanism that [consumer groups](/wiki/Kafka_consumer_group) use, so the worker `group.id` must not clash with any consumer group id.<Ref name="overview" /><Ref name="guide" /> Each sink connector reads its topics through its own consumer group, named `connect-<connector name>` by default.<Ref name="guide" />
+
+The REST API listens on port 8083 over HTTP unless `listeners` says otherwise.<Ref name="guide" /> A minimal sink connector configuration, as submitted to it:
+
+```json
+{
+  "name": "orders-to-files",
+  "config": {
+    "connector.class": "FileStreamSink",
+    "tasks.max": "1",
+    "topics": "orders",
+    "file": "/tmp/orders.txt"
+  }
+}
+```
+
+`FileStreamSink` is the example connector shipped with Kafka; it is not on the worker's plugin path by default.<Ref name="guide" />
+
+## Errors and delivery guarantees
+
+By default a connector task fails at the first error (`errors.tolerance=none`). It can instead retry, log failed records, tolerate errors, and send bad records to a dead letter queue topic (`errors.deadletterqueue.topic.name`).<Ref name="guide" />
+
+Connect commits offsets periodically (`offset.flush.interval.ms`, default 60000 ms), and a task resumes from the last committed offsets after a failure, so records handled after that commit can be delivered again.<Ref name="devguide" /><Ref name="configs" url="https://kafka.apache.org/44/configuration/kafka-connect-configs/" title="Kafka Connect Configs (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Exactly-once](/wiki/Exactly-once_semantics) depends on the connector. For sources, the worker setting `exactly.once.source.support` (default `disabled`) makes Connect write records and their source offsets in one Kafka transaction and fence old task generations. For sinks, the connector must be designed for it, and the worker's consumer must read with `consumer.isolation.level=read_committed` so that records from aborted transactions are skipped.<Ref name="guide" /><Ref name="configs" />
+
+## Connectors relevant to the lakehouse
+
+Most connectors are developed outside the Kafka project. Two kinds matter most for a lakehouse:
+
+- **Change data capture sources.** [Debezium](/wiki/Debezium) is most commonly deployed as a set of Kafka Connect source connectors that read a database's change log (for example the MySQL binlog or a PostgreSQL logical replication stream) and write one topic per table by default.<Ref name="debezium" url="https://debezium.io/documentation/reference/stable/architecture.html" title="Debezium Architecture (Debezium 3.7)" publisher="Debezium project" accessDate="2026-12-08" /> See [Change data capture](/wiki/Change_data_capture).
+- **Table format sinks.** The Apache Iceberg Sink Connector, built in the Iceberg repository, writes topics into [Iceberg](/wiki/Apache_Iceberg) tables. It coordinates commits centrally through a control topic (commit interval default 5 minutes), offers exactly-once delivery (it relies on KIP-447 and needs Kafka 2.5 or later), and can fan out to several tables, create tables and evolve their schemas.<Ref name="iceberg" url="https://iceberg.apache.org/docs/latest/kafka-connect/" title="Kafka Connect (Apache Iceberg 1.12.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The same page documents transformations for Debezium change events.
+
+A sink connector is one way to land Kafka data in tables; a stream processor such as [Structured Streaming](/wiki/Structured_Streaming) or [Apache Flink](/wiki/Apache_Flink) is the other. Connect transformations work on one record at a time, so joins, aggregations and deduplication across records are done in a stream processor.<Ref name="guide" />
+
+Kafka's MirrorMaker, which replicates topics and consumer group offsets between clusters, is itself built on Kafka Connect.<Ref name="georep" url="https://kafka.apache.org/44/operations/geo-replication-cross-cluster-data-mirroring/" title="Geo-Replication (Cross-Cluster Data Mirroring) (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [Kafka consumer group](/wiki/Kafka_consumer_group)
+- [Debezium](/wiki/Debezium)
+- [Schema registry](/wiki/Schema_registry)
+- [Change data capture](/wiki/Change_data_capture)
+
+## References
+
+<References />

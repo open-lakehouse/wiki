@@ -1,0 +1,57 @@
+---
+title: One big table
+description: One big table (OBT) is an informal name for a single wide table that holds fact rows together with the dimension attributes they need, so that queries run without joins.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the Google Cloud BigQuery documentation page "Use nested and repeated fields", the Wikipedia articles on denormalization and star schemas (secondary sources, used for definitions only), and a check that the Delta Lake batch documentation, the Apache Iceberg specification and the Apache Parquet logical types specification do not define the term; the term is informal and no standard definition was found
+infobox:
+  type: concept
+  also_known_as: OBT
+  field: Data modeling
+  key_parts: Fact rows, copied dimension attributes, no joins at query time
+  related: "[Denormalization](/wiki/Denormalization), [Star schema](/wiki/Star_schema), [Dynamic partition pruning](/wiki/Dynamic_partition_pruning)"
+navbox: true
+---
+
+**One big table** (OBT) is an informal name for a single wide table that holds fact rows together with the dimension attributes they need, so that queries run without joins. It is an extreme form of [denormalization](/wiki/Denormalization): where a [star schema](/wiki/Star_schema) keeps dimensions in their own tables and joins them at query time, an OBT copies each dimension attribute into every fact row.
+
+
+## Trade-offs
+
+The main benefit is the removal of joins. Google's documentation for BigQuery notes that storing related data in a single table can reduce or eliminate expensive table joins, because joins require data to be moved between workers.<Ref name="bq-nested" url="https://cloud.google.com/bigquery/docs/best-practices-performance-nested" title="Use nested and repeated fields" publisher="Google Cloud" accessDate="2026-12-08" />
+
+The cost is redundancy. A dimension attribute such as a customer's region is stored once per fact row rather than once per customer. Storage grows with the number of fact rows, and a change to a dimension attribute must be applied to every row that carries a copy of it. Denormalization in general improves read performance at the cost of write performance and of keeping copies consistent.<Ref name="wiki-denorm" url="https://en.wikipedia.org/wiki/Denormalization" title="Denormalization" publisher="Wikipedia" accessDate="2026-12-08" />
+
+## Example
+
+A star schema table set can be flattened into one table with a single statement:
+
+```sql
+CREATE TABLE sales_obt AS
+SELECT
+  f.order_id,
+  f.order_date,
+  f.amount,
+  c.customer_name,
+  c.region,
+  p.product_name,
+  p.category
+FROM fact_sales AS f
+JOIN dim_customer AS c ON f.customer_key = c.customer_key
+JOIN dim_product AS p ON f.product_key = p.product_key;
+```
+
+## Difference from a star schema
+
+A [star schema](/wiki/Star_schema) is a set of tables: fact tables and the dimension tables they reference. A star schema denormalizes dimension attributes into single wide tables, for understandability and fewer joins in analytic workloads.<Ref name="wiki-star" url="https://en.wikipedia.org/wiki/Star_schema" title="Star schema" publisher="Wikipedia" accessDate="2026-12-08" /> An OBT merges the fact and dimension tables into one table. A star schema keeps the dimension tables separate, so a dimension attribute is stored once and can be changed in one place.
+
+## See also
+
+- [Denormalization](/wiki/Denormalization)
+- [Star schema](/wiki/Star_schema)
+- [Dynamic partition pruning](/wiki/Dynamic_partition_pruning)
+
+## References
+
+<References />

@@ -1,0 +1,112 @@
+---
+title: Schema registry
+description: A schema registry is a service that stores versioned schemas for the records in a streaming system, gives each schema an identifier that producers attach to their records, and checks every new schema version against a compatibility rule before accepting it.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Confluent Platform Schema Registry docs (schema evolution and compatibility, serializers and wire format, configuration) and the confluentinc/schema-registry README; the Apicurio Registry 3.3.6 docs sources (compatibility modes, rules, Confluent compatibility API) and release; Karapace 6.2.4 README and source (`compatibility/__init__.py`, `config.py`); the AWS Glue Schema Registry developer guide; the Redpanda 26.3 Schema Registry docs; the Apache Pulsar 5.0.x schema docs; the Apache Flink 2.3 Confluent Avro format page; the Kafka Connect 4.4 user guide; the Redpanda licensing page
+infobox:
+  type: concept
+  also_known_as: Schema registry service
+  field: "[Stream processing](/wiki/Stream_processing), data serialization"
+  key_parts: Subjects, schema versions, schema IDs, compatibility rules, serializers and deserializers
+  implementations: Confluent Schema Registry, Apicurio Registry, Karapace, AWS Glue Schema Registry, Redpanda Schema Registry, Apache Pulsar schema registry
+  related: "[Apache Kafka](/wiki/Apache_Kafka), [Kafka Connect](/wiki/Kafka_Connect), [Apache Pulsar](/wiki/Apache_Pulsar), [Redpanda](/wiki/Redpanda), [Apache Flink](/wiki/Apache_Flink)"
+navbox: true
+---
+
+A **schema registry** is a service that stores versioned schemas for the records in a streaming system, gives each schema an identifier that producers attach to their records, and checks every new schema version against a compatibility rule before accepting it. Brokers such as [Apache Kafka](/wiki/Apache_Kafka) store records as plain bytes, so producers and consumers need a shared, external agreement on what those bytes mean; the registry is that agreement.<Ref name="rp-sr" url="https://docs.redpanda.com/current/manage/schema-reg/schema-reg-overview/" title="Redpanda Schema Registry (Redpanda 26.3)" publisher="Redpanda Data" accessDate="2026-12-08" /><Ref name="cf-overview" url="https://docs.confluent.io/platform/current/schema-registry/index.html" title="Schema Registry Overview" publisher="Confluent" accessDate="2026-12-08" /> The common schema languages are Apache Avro, Protocol Buffers (Protobuf) and JSON Schema. Several registries from different projects implement the same REST API, first defined by Confluent Schema Registry.
+
+## How a schema registry works
+
+Most Kafka-ecosystem registries follow the model of Confluent Schema Registry, whose REST interface stores and retrieves Avro, JSON Schema and Protobuf schemas and keeps a versioned history of each.<Ref name="cf-readme" url="https://github.com/confluentinc/schema-registry/blob/master/README.md" title="confluentinc/schema-registry README" publisher="Confluent" accessDate="2026-12-08" />
+
+- **Subject.** Schemas are grouped into subjects, and each subject has a list of versions. The default naming strategy, `TopicNameStrategy`, derives the subject from the topic name, which implicitly requires all records of a topic to share one evolving schema. `RecordNameStrategy` and `TopicRecordNameStrategy` allow several record types in one topic.<Ref name="cf-serdes" url="https://docs.confluent.io/platform/current/schema-registry/fundamentals/serdes-develop/index.html" title="Formats, Serializers, and Deserializers" publisher="Confluent" accessDate="2026-12-08" />
+- **Schema ID.** Registering a schema returns a numeric ID. The producer's serializer looks up or registers the schema and writes the ID into each record; the consumer's deserializer reads the ID and fetches the schema to decode the record.<Ref name="cf-serdes" />
+- **Compatibility check.** When a new version is registered under a subject, the registry checks it against earlier versions using the subject's compatibility mode, and rejects it if the check fails.<Ref name="cf-evo" url="https://docs.confluent.io/platform/current/schema-registry/fundamentals/schema-evolution.html" title="Schema Evolution and Compatibility for Schema Registry" publisher="Confluent" accessDate="2026-12-08" />
+- **Storage.** Confluent Schema Registry keeps its data in a Kafka topic, `_schemas` by default, which must be a compacted, single-partition topic.<Ref name="cf-config" url="https://docs.confluent.io/platform/current/schema-registry/installation/config.html" title="Schema Registry Configuration Reference" publisher="Confluent" accessDate="2026-12-08" /> Redpanda's built-in registry also uses an internal `_schemas` topic.<Ref name="rp-sr" />
+
+### Wire format
+
+In the Confluent format with the ID in the payload, each serialized key or value starts with a version byte (0), then a 4-byte big-endian schema ID, then, for Protobuf only, a list of message indexes that names the message type within the schema, and then the encoded data.<Ref name="cf-serdes" /> Newer Confluent serializers can instead put a schema GUID in a record header.<Ref name="cf-serdes" /> Redpanda reads the same headers (`__key_schema_id` and `__value_schema_id`) from version 26.3.<Ref name="rp-sr" />
+
+| Bytes | Content |
+|---|---|
+| 0 | Version byte, `0` |
+| 1 to 4 | Schema ID, big-endian |
+| 5 to x | Protobuf message indexes (empty for Avro and JSON Schema) |
+| x+1 onward | The data, in the schema's encoding |
+
+## Compatibility modes
+
+A compatibility mode says which earlier versions a new schema is checked against, and in which direction. The names below are those of Confluent Schema Registry, which are also used by Apicurio Registry, Karapace and Redpanda. In Confluent Schema Registry, `BACKWARD` is the default, chosen so that consumers can be rewound to the start of a topic.<Ref name="cf-evo" />
+
+| Mode | Checked against | Guarantee | Typical safe changes (Avro) | Upgrade order |
+|---|---|---|---|---|
+| `BACKWARD` | The previous version | Consumers on the new schema read data written with the previous one | Delete fields, add optional fields | Consumers first |
+| `BACKWARD_TRANSITIVE` | All earlier versions | Consumers on the new schema read data written with any earlier one | As `BACKWARD` | Consumers first |
+| `FORWARD` | The previous version | Data written with the new schema is readable by consumers on the previous one | Add fields, delete optional fields | Producers first |
+| `FORWARD_TRANSITIVE` | All earlier versions | Data written with the new schema is readable by consumers on any earlier one | As `FORWARD` | Producers first |
+| `FULL` | The previous version | Both of the above | Add or remove optional fields only | Any order |
+| `FULL_TRANSITIVE` | All earlier versions | Both of the above, for every earlier version | As `FULL` | Any order |
+| `NONE` | Nothing | No check | Any | Coordinated by hand |
+
+Sources for the table: the Confluent compatibility page, which also gives the upgrade order for each mode.<Ref name="cf-evo" />
+
+The non-transitive modes only compare with the latest version, so a chain of individually compatible changes can still leave version 3 unable to read data written with version 1. The transitive modes close that gap at the cost of stricter checks.<Ref name="cf-evo" />
+
+## Comparison of schema registries
+
+| Registry | Formats | Compatibility modes | Storage | License or model |
+|---|---|---|---|---|
+| Confluent Schema Registry | Avro, JSON Schema, Protobuf<Ref name="cf-readme" /> | The seven modes above; default `BACKWARD`<Ref name="cf-evo" /> | A compacted Kafka topic (`_schemas`)<Ref name="cf-config" /> | Confluent Community License, except some modules such as the client and Avro libraries, which are Apache License 2.0<Ref name="cf-readme" /> |
+| Apicurio Registry | Avro, JSON Schema, Protobuf, AsyncAPI, OpenAPI and other artifact types<Ref name="ap-intro" url="https://github.com/Apicurio/apicurio-registry/blob/3.3.6/docs/modules/ROOT/pages/getting-started/assembly-intro-to-the-registry.adoc" title="Introduction to Apicurio Registry (docs source, 3.3.6)" publisher="Apicurio project" accessDate="2026-12-08" /> | The seven modes above, as a `COMPATIBILITY` rule set globally, per group or per artifact; no rule applies unless one is configured<Ref name="ap-compat" url="https://github.com/Apicurio/apicurio-registry/blob/3.3.6/docs/modules/ROOT/pages/getting-started/assembly-registry-compatibility-modes.adoc" title="Apicurio Registry schema compatibility modes (docs source, 3.3.6)" publisher="Apicurio project" accessDate="2026-12-08" /><Ref name="ap-rules" url="https://github.com/Apicurio/apicurio-registry/blob/3.3.6/docs/modules/ROOT/pages/getting-started/assembly-intro-to-registry-rules.adoc" title="Apicurio Registry rules (docs source, 3.3.6)" publisher="Apicurio project" accessDate="2026-12-08" /> | PostgreSQL or Kafka; an in-memory H2 database by default, for development only<Ref name="ap-intro" /> | Apache License 2.0<Ref name="ap-repo" url="https://github.com/Apicurio/apicurio-registry" title="Apicurio/apicurio-registry" publisher="GitHub" accessDate="2026-12-08" /> |
+| Karapace | Avro, JSON Schema, Protobuf<Ref name="karapace" url="https://github.com/Aiven-Open/karapace/blob/6.2.4/README.rst" title="Karapace README (6.2.4)" publisher="Aiven" accessDate="2026-12-08" /> | The seven modes above; default `BACKWARD`<Ref name="karapace-src" url="https://github.com/Aiven-Open/karapace/blob/6.2.4/src/karapace/core/config.py" title="karapace/core/config.py (6.2.4)" publisher="Aiven" accessDate="2026-12-08" /> | A Kafka topic<Ref name="karapace-src" /> | Apache License 2.0<Ref name="karapace" /> |
+| AWS Glue Schema Registry | Avro, JSON Schema, Protobuf<Ref name="glue" url="https://docs.aws.amazon.com/glue/latest/dg/schema-registry.html" title="AWS Glue Schema Registry" publisher="Amazon Web Services" accessDate="2026-12-08" /> | Eight modes with its own names: `NONE`, `DISABLED`, `BACKWARD`, `BACKWARD_ALL`, `FORWARD`, `FORWARD_ALL`, `FULL`, `FULL_ALL`<Ref name="glue" /> | Managed by AWS | Managed cloud service |
+| Redpanda Schema Registry | Avro, JSON Schema, Protobuf<Ref name="rp-sr" /> | The seven modes above; default `BACKWARD`<Ref name="rp-api" url="https://docs.redpanda.com/current/manage/schema-reg/schema-reg-api/" title="Use the Schema Registry API (Redpanda 26.3)" publisher="Redpanda Data" accessDate="2026-12-08" /> | Internal `_schemas` topic, inside the Redpanda broker binary<Ref name="rp-sr" /> | Part of [Redpanda](/wiki/Redpanda) |
+| Apache Pulsar schema registry | Avro, JSON, Protobuf, Protobuf native, primitive and key/value types<Ref name="pulsar-understand" url="https://pulsar.apache.org/docs/5.0.x/schema-understand/" title="Understand schema (Pulsar 5.0.x)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Eight strategies: `ALWAYS_COMPATIBLE`, `ALWAYS_INCOMPATIBLE` and the six backward, forward and full modes; default `FULL` for Avro and JSON, `ALWAYS_INCOMPATIBLE` for other types<Ref name="pulsar-understand" /> | Built into the brokers, stored in [Apache BookKeeper](/wiki/Apache_BookKeeper)<Ref name="pulsar-overview" url="https://pulsar.apache.org/docs/5.0.x/schema-overview/" title="Schema overview (Pulsar 5.0.x)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Apache License 2.0, as part of [Apache Pulsar](/wiki/Apache_Pulsar) |
+
+The registries differ in more than modes:
+
+- **API compatibility.** Apicurio Registry serves the Confluent REST API at `/apis/ccompat/v7` and `/apis/ccompat/v8`, so Confluent client libraries can use it by changing the registry URL; it lists Schema Linking, data contracts and client-side field encryption as unsupported.<Ref name="ap-ccompat" url="https://github.com/Apicurio/apicurio-registry/blob/3.3.6/docs/modules/ROOT/pages/getting-started/assembly-confluent-schema-registry-compatibility.adoc" title="Confluent Schema Registry compatibility API (Apicurio docs source, 3.3.6)" publisher="Apicurio project" accessDate="2026-12-08" /> Karapace states API-level compatibility with Confluent Schema Registry 6.1.1.<Ref name="karapace" />
+- **Where the check happens.** In Pulsar, the registry is part of the broker: a producer sends its schema when it connects, the broker checks and stores it, and the producer's messages are tagged with the resulting schema version.<Ref name="pulsar-overview" /> With Apache Kafka, the serializers in the clients talk to the registry, and the broker stores the record bytes without reading the schema.<Ref name="cf-serdes" /> Some Kafka-compatible brokers add optional server-side schema ID validation, such as Redpanda's enterprise feature that drops records whose schema ID is not registered.<Ref name="rp-lic" url="https://docs.redpanda.com/current/get-started/licensing/overview/" title="Redpanda Licenses and Enterprise Features (Redpanda 26.3)" publisher="Redpanda Data" accessDate="2026-12-08" />
+- **AWS Glue naming.** Glue's `*_ALL` modes correspond to the transitive modes of the other registries, and `DISABLED` stops any new version from being added to a schema.<Ref name="glue" />
+
+## Use in an open lakehouse
+
+A schema registry is often what lets a stream become a typed table. Engines and connectors that land Kafka topics in [open table formats](/wiki/Open_table_format) need the record schema to build columns:
+
+- [Apache Flink](/wiki/Apache_Flink) has an `avro-confluent` format that reads records written by Confluent's `KafkaAvroSerializer` and writes records that its deserializer can read.<Ref name="flink" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/connectors/table/formats/avro-confluent/" title="Confluent Avro format (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- Redpanda's Iceberg topics can create an [Apache Iceberg](/wiki/Apache_Iceberg) table whose columns follow the topic's registered schema (`value_schema_id_prefix` mode), when producers use the registry wire format.<Ref name="rp-iceberg" url="https://docs.redpanda.com/current/manage/iceberg/about-iceberg-topics/" title="About Iceberg Topics (Redpanda 26.3)" publisher="Redpanda Data" accessDate="2026-12-08" />
+- [Kafka Connect](/wiki/Kafka_Connect) separates serialization from connectors: the `key.converter` and `value.converter` settings choose the class that converts between Connect's data format and the bytes in Kafka, so a registry-aware Avro converter can feed any sink connector.<Ref name="kc" url="https://kafka.apache.org/44/kafka-connect/user-guide/" title="Kafka Connect User Guide (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Compatibility modes and table [schema evolution](/wiki/Iceberg_schema_evolution) are separate controls. A schema change that the registry accepts under `BACKWARD` still has to be a change that the target table format and its writer can apply.
+
+## Example
+
+Register a schema version and set a subject's compatibility, using the Confluent REST API (also served by Karapace, Redpanda and Apicurio's compatibility endpoint):
+
+```bash
+# Register a new Avro schema version for the value of topic "orders"
+curl -X POST -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+  --data '{"schema": "{\"type\":\"record\",\"name\":\"Order\",\"fields\":[{\"name\":\"id\",\"type\":\"long\"}]}"}' \
+  http://localhost:8081/subjects/orders-value/versions
+
+# Require every new version to be readable by and from all earlier ones
+curl -X PUT -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+  --data '{"compatibility": "FULL_TRANSITIVE"}' \
+  http://localhost:8081/config/orders-value
+```
+
+## See also
+
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [Kafka Connect](/wiki/Kafka_Connect)
+- [Apache Pulsar](/wiki/Apache_Pulsar)
+- [Redpanda](/wiki/Redpanda)
+- [Logical type](/wiki/Logical_type)
+- [Message queue vs event log](/wiki/Message_queue_vs_event_log)
+
+## References
+
+<References />

@@ -1,0 +1,74 @@
+---
+title: Commit conflict
+description: "A commit conflict happens when two writers change the same table at the same time and the one that commits second finds that the first writer's change invalidates its own. Table formats then either rebase and retry the commit or fail it with a conflict error."
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: "the Apache Iceberg table spec (Commit Conflict Resolution and Retry), `docs/docs/configuration.md`, `SnapshotProducer.java`, `MergingSnapshotProducer.java` and `RowDelta.java` at tag apache-iceberg-1.12.0, the Iceberg REST catalog OpenAPI spec at the same tag, the Delta Lake concurrency control docs, `OptimisticTransaction.scala` and `DeltaSQLConf.scala` at tag v4.4.1, and the Apache Hudi 1.2.1 concurrency control docs"
+infobox:
+  type: concept
+  also_known_as: Write conflict, concurrent modification, commit failure
+  field: "[Open table formats](/wiki/Open_table_format)"
+  key_parts: Base version, winning commit, validation, retry with backoff
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) (`CommitFailedException`, `ValidationException`), [Delta Lake](/wiki/Delta_Lake) (`ConcurrentAppendException` and related), [Apache Hudi](/wiki/Apache_Hudi) (OCC conflict resolution)"
+  related: "[Optimistic concurrency control](/wiki/Optimistic_concurrency_control), [Compaction](/wiki/Compaction), [Table maintenance](/wiki/Table_maintenance)"
+navbox: true
+---
+
+A **commit conflict** happens when two writers change the same table at the same time and the one that commits second finds that the table has moved on from the version its change was based on. Under [optimistic concurrency control](/wiki/Optimistic_concurrency_control), which [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) and [Apache Hudi](/wiki/Apache_Hudi) use, the second writer then checks whether the winning change really overlaps its own. If it does not, the writer rebases and retries; if it does, the commit fails with a conflict error and the job has to run again.<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="delta-cc" url="https://docs.delta.io/concurrency-control/" title="Concurrency control" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## Two kinds of failure
+
+It helps to separate a **physical** conflict from a **logical** one.
+
+- A physical conflict means only that another commit won the race for the next version. In Iceberg the catalog's atomic swap fails; in Delta the next log file already exists. The change itself may be compatible with the winner.
+- A logical conflict means the winning commit changed something this commit depended on, such as deleting a file this commit also rewrites. Retrying blindly would lose data or break isolation, so the format fails the commit.
+
+The Iceberg spec states the rule: when two commits are based on the same version only one succeeds, and in most cases the failed commit can be applied to the new current version and retried, as long as the update's conditions still hold.<Ref name="ice-spec" />
+
+## Common conflicts
+
+| Situation | Apache Iceberg | Delta Lake |
+|---|---|---|
+| Two jobs append new rows | Appends have no requirements and can always be reapplied<Ref name="ice-spec" /> | INSERT against INSERT cannot conflict<Ref name="delta-cc" /> |
+| A compaction runs while a job deletes or updates rows in the same files | The replace must verify that the files it removes are still in the table, so the second of the two fails<Ref name="ice-spec" /> | Compaction against UPDATE, DELETE or MERGE can conflict; two compactions of the same files raise `ConcurrentDeleteDeleteException`<Ref name="delta-cc" /> |
+| An UPDATE, DELETE or MERGE reads data that a concurrent job adds to | Under serializable isolation, files added after the base snapshot that may match the operation's filter fail the commit with a `ValidationException` ("Found conflicting files ...")<Ref name="ice-rowdelta" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/api/src/main/java/org/apache/iceberg/RowDelta.java" title="RowDelta.java (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="ice-merging" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/MergingSnapshotProducer.java" title="MergingSnapshotProducer.java (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `ConcurrentAppendException` when files are added to a partition the operation read (anywhere, for an unpartitioned table)<Ref name="delta-cc" /> |
+| A job rewrites files that a concurrent job deleted | Replace and file-level delete operations check that their files still exist<Ref name="ice-spec" /> | `ConcurrentDeleteReadException`<Ref name="delta-cc" /> |
+| Schema or partition change during a write | Schema and partition spec updates must validate that the schema did not change since the base version<Ref name="ice-spec" /> | `MetadataChangedException`; `ProtocolChangedException` for protocol upgrades or concurrent table creation<Ref name="delta-cc" /> |
+
+Delta's documentation adds `ConcurrentTransactionException`, raised when two runs of a streaming query share a checkpoint location and write at the same time.<Ref name="delta-cc" />
+
+In Hudi's multi-writer OCC mode, writers that touch non-overlapping files both succeed; when they touch the same file groups, only one succeeds. Hudi notes that with OCC an `UPSERT` never produces duplicates, while `INSERT` and `BULK_INSERT` from concurrent writers might, even with deduplication enabled.<Ref name="hudi-cc" url="https://hudi.apache.org/docs/concurrency_control" title="Concurrency Control (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Retry behaviour
+
+|  | Apache Iceberg (Java library) | Delta Lake (Delta Spark) | Apache Hudi |
+|---|---|---|---|
+| **What triggers a retry** | `CommitFailedException` only; the operation is reapplied to the new metadata and its validations run again<Ref name="ice-producer" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/SnapshotProducer.java" title="SnapshotProducer.java (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | The next log file already exists; the transaction checks the winning commits and retries at the next version if none conflicts<Ref name="delta-txn" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/OptimisticTransaction.scala" title="OptimisticTransaction.scala (Delta Lake 4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> | Lock acquisition is retried; an aborted write restarts from the beginning<Ref name="hudi-cc" /> |
+| **Settings and defaults** | `commit.retry.num-retries` 4, `commit.retry.min-wait-ms` 100, `commit.retry.max-wait-ms` 60000, `commit.retry.total-timeout-ms` 1800000<Ref name="ice-config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Internal `spark.databricks.delta.maxCommitAttempts`, default 10000000<Ref name="delta-sqlconf" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/sources/DeltaSQLConf.scala" title="DeltaSQLConf.scala (Delta Lake 4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> | `hoodie.write.lock.num_retries`, `hoodie.write.lock.wait_time_ms` and client-level equivalents<Ref name="hudi-cc" /> |
+| **Logical conflict** | `ValidationException`; not retried<Ref name="ice-producer" /><Ref name="ice-merging" /> | One of the concurrent modification exceptions above<Ref name="delta-cc" /> | One writer is aborted<Ref name="hudi-cc" /> |
+
+Iceberg waits with exponential backoff between attempts.<Ref name="ice-producer" /> Through the [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), a commit whose requirements fail returns HTTP 409 with `CommitFailedException`, and the specification says the client may retry.<Ref name="ice-rest" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="Iceberg REST Catalog API (open-api/rest-catalog-open-api.yaml, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### Unknown commit state
+
+A worse case than a conflict is not knowing whether the commit happened, for example when the connection to the catalog drops after the request was sent. The Iceberg Java library throws `CommitStateUnknownException` without retrying or deleting the files it wrote, because they may now belong to a committed snapshot; the `commit.status-check.*` properties control how long it checks for the outcome first (default 3 retries).<Ref name="ice-producer" /><Ref name="ice-config" /> Retrying such a write without checking can apply it twice.
+
+## How to reduce conflicts
+
+- **Separate the data that concurrent jobs touch.** Delta recommends partitioning the table on the columns used in concurrent operations' conditions, or adding those columns to a MERGE condition explicitly, so that each job reads and rewrites a disjoint set of files.<Ref name="delta-cc" />
+- **Choose the isolation level deliberately.** Iceberg lets delete, update and merge run with `snapshot` instead of the default `serializable` isolation, which skips the check for concurrently added data files.<Ref name="ice-config" /><Ref name="ice-rowdelta" />
+- **Schedule [compaction](/wiki/Compaction) and other [table maintenance](/wiki/Table_maintenance) around heavy update jobs**, or limit it to partitions no longer being written, since a rewrite of the same files conflicts with updates and deletes in every format.
+- **Detect early.** Hudi's early conflict detection (experimental, off by default, since 0.13.0) aborts a conflicting writer during the write phase rather than at commit.<Ref name="hudi-cc" />
+
+## See also
+
+- [Optimistic concurrency control](/wiki/Optimistic_concurrency_control)
+- [Atomic rename and object storage](/wiki/Atomic_rename_and_object_storage)
+- [Compaction](/wiki/Compaction)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Exactly-once semantics](/wiki/Exactly-once_semantics)
+
+## References
+
+<References />

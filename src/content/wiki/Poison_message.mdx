@@ -1,0 +1,58 @@
+---
+title: Poison message
+description: A poison message is a message or record that fails processing on every attempt, so retrying it never succeeds and an ordered consumer cannot move past it without a rule for handling it.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Apache Flink stable documentation (DataStream connectors, fault tolerance), the Apache Kafka 4.4 Kafka Connect and Kafka Streams configuration references, the Kafka Streams 4.4.0 source (StreamsConfig.java), and the Amazon SQS Developer Guide (dead-letter queues)
+infobox:
+  type: concept
+  field: "[Stream processing](/wiki/Stream_processing) and message queues"
+  key_parts: Deterministic failure, retry limit, skip with logging, or quarantine in a dead letter queue
+  implementations: Kafka Streams exception handlers, Kafka Connect error tolerance, Amazon SQS redrive policies
+  related: "[Dead letter queue](/wiki/Dead_letter_queue), [Exactly-once semantics](/wiki/Exactly-once_semantics), [Stream processing](/wiki/Stream_processing)"
+navbox: true
+---
+
+In [stream processing](/wiki/Stream_processing) and message queues, a **poison message** is a message or record that fails processing on every attempt, so retrying it never succeeds. A consumer that handles records in order cannot move past the poison message until something decides what to do with it. Left unhandled, it stops the consumer or restarts the job again and again.
+
+## Why it blocks the stream
+
+A consumer that processes a partition in order must handle each record before the next one. If the record always fails, the consumer either stops or skips it, and the pipeline has no third outcome.
+
+Flink shows the restart case. Flink recovers from failures by restarting from the last checkpoint, so a record that fails deterministically fails again after each restart, and the job keeps cycling.<Ref name="flink-conn" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/connectors/datastream/overview/" title="DataStream Connectors: Fault Tolerance Guarantees (Apache Flink 2.3 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The same logic applies to any engine that replays from the last committed position.
+
+Kafka Connect makes the default explicit. The `errors.tolerance` setting is `none` by default, which means any error results in an immediate connector task failure. The setting `all` skips the problematic records instead.<Ref name="connect-cfg" url="https://kafka.apache.org/44/configuration/kafka-connect-configs/" title="Kafka Connect Configs (Apache Kafka 4.4 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Handling options
+
+| Option | Where it is set | Effect on the poison message |
+|---|---|---|
+| Fail the task or job | Kafka Streams default `deserialization.exception.handler` (`LogAndFailExceptionHandler`) | The stream stops at the record |
+| Log and skip | Kafka Streams `LogAndContinueExceptionHandler`; Kafka Connect `errors.tolerance=all` with `errors.log.enable` | The record is dropped and logged, and processing continues |
+| Quarantine | Kafka Connect `errors.deadletterqueue.topic.name`; SQS redrive policy to a [dead letter queue](/wiki/Dead_letter_queue) | The record is kept elsewhere for inspection or replay |
+| Retry limit | SQS `maxReceiveCount` | The message is received a fixed number of times before it moves to the dead letter queue |
+
+For Kafka Streams, the handler is set with `deserialization.exception.handler` and the library default is `LogAndFailExceptionHandler`. The Kafka 4.4 configuration reference and the source at the 4.4.0 tag both give that default.<Ref name="streams-cfg" url="https://kafka.apache.org/44/configuration/kafka-streams-configs/" title="Kafka Streams Configs (Apache Kafka 4.4 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="streams-src" url="https://raw.githubusercontent.com/apache/kafka/4.4.0/streams/src/main/java/org/apache/kafka/streams/StreamsConfig.java" title="StreamsConfig.java (apache/kafka at tag 4.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Kafka Streams developer guide on the same documentation site shows `LogAndContinueExceptionHandler` in its table row for this setting, which does not match the configuration reference or the source; this page follows the source.
+
+```properties
+# Kafka Streams: skip records that cannot be deserialized, and log them
+deserialization.exception.handler=org.apache.kafka.streams.errors.LogAndContinueExceptionHandler
+```
+
+The SQS `maxReceiveCount` is the number of times a consumer can receive a message before it moves to the dead-letter queue, and the Amazon documentation recommends a value high enough to allow sufficient retries.<Ref name="sqs" url="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html" title="Using dead-letter queues in Amazon SQS" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+## Choosing a rule
+
+Skipping a poison message changes the result, because the record's effect is missing from the output. For that reason a skip is usually paired with logging or a dead letter queue, so the record can be replayed once the cause is fixed. Pipelines that must not lose data use a quarantine and an alert, and reserve the skip for records whose loss is acceptable.
+
+## See also
+
+- [Dead letter queue](/wiki/Dead_letter_queue)
+- [Exactly-once semantics](/wiki/Exactly-once_semantics)
+- [Exactly-once sink](/wiki/Exactly-once_sink)
+- [Stream processing](/wiki/Stream_processing)
+
+## References
+
+<References />

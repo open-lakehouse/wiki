@@ -1,0 +1,115 @@
+---
+title: Data compaction scheduling
+description: Data compaction scheduling is the practice of deciding when, how often and in what order to run the maintenance jobs of a lakehouse table, such as compacting small files, rewriting metadata, expiring old snapshots and deleting unreferenced files.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Iceberg 1.12.0 docs (maintenance, Spark procedures, configuration, reliability, Flink table maintenance, at the apache-iceberg-1.12.0 tag), the Delta Lake docs and protocol at v4.4.1 (optimizations, table utility commands, deletion vectors, concurrency control), and the Apache Hudi compaction, clustering and cleaning docs (current, release 1.2.1)
+infobox:
+  type: concept
+  also_known_as: Table maintenance scheduling, table services
+  field: Data storage, table maintenance
+  key_parts: Compaction, metadata rewrite, snapshot expiration, orphan file removal, retention periods, commit conflicts
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Hudi](/wiki/Apache_Hudi)"
+  related: "[Small files problem](/wiki/Small_files_problem), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read), [File listing on object storage](/wiki/File_listing_on_object_storage), [Time travel (SQL)](</wiki/Time_travel_(SQL)>)"
+navbox: true
+---
+
+**Data compaction scheduling** is the practice of deciding when, how often and in what order to run the maintenance jobs of a lakehouse table, such as compacting small files, rewriting metadata, expiring old snapshots and deleting unreferenced files. [Open table formats](/wiki/Open_table_format) never change files in place, so every write adds files and every update leaves old ones behind; maintenance jobs keep reads fast and storage bounded. Why small files hurt and what compaction does is covered in [Small files problem](/wiki/Small_files_problem); this page is about running the jobs.
+
+## Maintenance jobs by format
+
+| Job | [Apache Iceberg](/wiki/Apache_Iceberg) | [Delta Lake](/wiki/Delta_Lake) | [Apache Hudi](/wiki/Apache_Hudi) |
+|---|---|---|---|
+| Compact small data files | `rewrite_data_files` | `OPTIMIZE`, or auto compaction after writes | Clustering |
+| Apply row-level deletes and updates | `rewrite_data_files` (files with at least `delete-file-threshold` deletes); `rewrite_position_delete_files` compacts delete files | `REORG TABLE ... APPLY (PURGE)` rewrites files with [deletion vectors](/wiki/Deletion_vector) | Compaction of log files into base files (merge-on-read tables only) |
+| Rewrite metadata | `rewrite_manifests` | Log files are cleaned up automatically after checkpoints | Metadata table compaction |
+| Remove old versions | `expire_snapshots` | `VACUUM` (data files); log files are removed automatically | Cleaning |
+| Remove unreferenced files | `remove_orphan_files` | `VACUUM` | Cleaning rolls back failed writes |
+
+Sources: Iceberg maintenance and Spark procedures docs;<Ref name="imaint" url="https://iceberg.apache.org/docs/latest/maintenance/" title="Maintenance (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="iproc" url="https://iceberg.apache.org/docs/latest/spark-procedures/" title="Spark Procedures (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Delta optimizations and utility docs;<Ref name="dopt" url="https://docs.delta.io/optimizations-oss/" title="Optimizations (Delta Lake)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /><Ref name="dutil" url="https://docs.delta.io/delta-utility/" title="Table utility commands (Delta Lake)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Delta deletion vectors docs;<Ref name="ddv" url="https://docs.delta.io/delta-deletion-vectors/" title="Deletion vectors (Delta Lake)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Hudi compaction, clustering and cleaning docs.<Ref name="hcomp" url="https://hudi.apache.org/docs/compaction" title="Compaction" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="hclus" url="https://hudi.apache.org/docs/clustering" title="Clustering" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="hclean" url="https://hudi.apache.org/docs/cleaning" title="Cleaning" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Inline, asynchronous and scheduled maintenance
+
+Maintenance can run in three places, with different trade-offs between write latency and read performance.
+
+**Inline, in the writing job.** Delta Lake's auto compaction (Delta Lake 3.1.0 and later) runs synchronously after a successful write, on the cluster that wrote, and only for partitions with at least `spark.databricks.delta.autoCompact.minNumFiles` small files. It is enabled with the table property `delta.autoOptimize.autoCompact` or the session setting `spark.databricks.delta.autoCompact.enabled`, and targets 128 MB files by default. Optimized writes, also from 3.1.0 and off by default, shuffle data before writing so that fewer, larger files are written in the first place.<Ref name="dopt" /> Hudi's inline compaction (`hoodie.compact.inline=true`) and inline clustering (`hoodie.clustering.inline`) run in the writer after a commit, so the next round of ingestion waits for them.<Ref name="hcomp" /><Ref name="hclus" />
+
+**Asynchronously, beside the writer.** Hudi runs compaction asynchronously by default for streaming writers (Hudi Streamer in continuous mode, Flink and Spark Structured Streaming), so ingestion is not blocked. Its cleaner runs after each commit by default (`hoodie.clean.automatic=true`), and `hoodie.clean.async=true` moves it off the write path.<Ref name="hcomp" /><Ref name="hclean" /> Iceberg's Flink `TableMaintenance` API runs expiration, compaction and orphan removal inside a Flink streaming job or as a separate Flink job.<Ref name="iflink" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/flink-maintenance.md" title="Flink Table Maintenance (Iceberg 1.12.0)" publisher="GitHub (apache/iceberg)" accessDate="2026-12-08" />
+
+**As separate scheduled jobs.** Iceberg's Spark procedures and Delta's `OPTIMIZE` and `VACUUM` are commands that an orchestrator, such as [Apache Airflow](/wiki/Apache_Airflow), runs on a schedule. Delta's `VACUUM` is never triggered automatically.<Ref name="dutil" /> Hudi can also schedule compaction inline and leave execution to a separate compactor job; its documentation notes that this model may need a lock provider when the metadata table is enabled.<Ref name="hcomp" />
+
+## When to run each job
+
+**Trigger on what has changed, not only on time.** Hudi's compaction trigger strategies count delta commits since the last compaction, elapsed time, or both (`NUM_COMMITS`, `TIME_ELAPSED`, `NUM_AND_TIME`, `NUM_OR_TIME`), and by default it only scans partitions that changed since the last compaction.<Ref name="hcomp" /> Iceberg's Flink maintenance tasks can be triggered after a number of commits, data files, data bytes or delete files, or after a time interval, with a minimum gap between runs (`rateLimit`, default 60 seconds).<Ref name="iflink" /> For batch schedules, Iceberg's `files` metadata table shows file sizes per partition and helps decide when a partition needs compaction.<Ref name="imaint" />
+
+**Limit compaction to recent partitions.** Both Iceberg and Delta compaction take a filter (`where` in `rewrite_data_files`, `WHERE` in `OPTIMIZE`), so a daily job can compact only the partitions written since the last run.<Ref name="iproc" /><Ref name="dopt" /> Delta's bin-packing `OPTIMIZE` is idempotent: a second run on the same data does nothing. Z-ordering is not idempotent and rewrites the files it covers on every run.<Ref name="dopt" />
+
+**Expire snapshots regularly.** Iceberg recommends expiring snapshots regularly to delete data files that are no longer needed and to keep metadata small. `expire_snapshots` defaults to removing snapshots older than 5 days while keeping at least 1, unless the table's `history.expire.*` properties say otherwise; snapshots that branches or tags still reference are kept.<Ref name="imaint" /><Ref name="iproc" /><Ref name="iconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (Iceberg 1.12.0)" publisher="GitHub (apache/iceberg)" accessDate="2026-12-08" />
+
+**Remove orphans rarely.** Iceberg's orphan removal looks at every file under the table location, so it can take a long time on tables with many files; the docs suggest running it periodically but not often.<Ref name="imaint" /> See [File listing on object storage](/wiki/File_listing_on_object_storage).
+
+## Order of jobs
+
+A compaction writes new files and marks the old ones as removed, but the old files stay in storage while any retained version refers to them. In Iceberg, data files are deleted only when no snapshot that may be used for time travel or rollback references them, which is what `expire_snapshots` does.<Ref name="imaint" /> In Delta Lake, `VACUUM` deletes files that are no longer referenced and older than the retention threshold.<Ref name="dutil" /> A common sequence is therefore:
+
+1. Compact data files (and rewrite delete files).
+2. Rewrite manifests, if planning is slow (Iceberg).
+3. Expire snapshots or vacuum, once the retention period has passed for the compacted-away files.
+4. Remove orphan files, occasionally.
+
+Compaction alone does not reduce storage; it raises it until the old versions expire.
+
+## Retention periods
+
+| Setting | Default | Effect |
+|---|---|---|
+| Iceberg `expire_snapshots` `older_than` / `history.expire.max-snapshot-age-ms` | 5 days | Snapshots older than this are expired<Ref name="iproc" /><Ref name="iconf" /> |
+| Iceberg `remove_orphan_files` `older_than` | 3 days | Only files older than this are deleted<Ref name="iproc" /> |
+| Delta `VACUUM` retention | 7 days | Unreferenced files older than this are deleted<Ref name="dutil" /> |
+| Delta `delta.logRetentionDuration` | 30 days | Log files are deleted after checkpoints once older than this<Ref name="dutil" /> |
+| Hudi `hoodie.clean.commits.retained` | 10 | Commits retained before older file slices are cleaned<Ref name="hclean" /> |
+
+Short retention is the main way maintenance corrupts tables. Iceberg warns that removing orphan files with a retention shorter than the longest write can delete files of in-progress writes and corrupt the table.<Ref name="imaint" /> Delta recommends at least 7 days, longer than the longest concurrent transaction and the longest lag of any stream reading the table, and blocks shorter values unless `spark.databricks.delta.retentionDurationCheck.enabled` is set to false. After `VACUUM`, [time travel](</wiki/Time_travel_(SQL)>) to versions older than the retention period is no longer possible.<Ref name="dutil" />
+
+## Conflicts with concurrent writers
+
+Maintenance jobs commit like any other writer and can conflict with them. In Delta Lake, compaction (a rewrite with `dataChange` set to false) cannot conflict with `INSERT`, but can conflict with `UPDATE`, `DELETE`, `MERGE INTO` and other compactions when they touch the same files; two compactions of the same files fail with `ConcurrentDeleteDeleteException`. Partitioning so that jobs touch disjoint files avoids the conflict.<Ref name="dcc" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/concurrency-control.mdx" title="Concurrency control (Delta Lake docs, v4.4.1)" publisher="GitHub (delta-io/delta)" accessDate="2026-12-08" /> Readers are not affected: `OPTIMIZE` changes no data, and streams that read the table as a source are not disturbed.<Ref name="dopt" />
+
+Iceberg uses optimistic concurrency. A compaction that replaces two files with one can commit as long as both files are still in the table; if a concurrent commit deleted either, the compaction must fail.<Ref name="irel" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/reliability.md" title="Reliability (Iceberg 1.12.0)" publisher="GitHub (apache/iceberg)" accessDate="2026-12-08" /> With `partial-progress.enabled` (default false), `rewrite_data_files` commits groups of files as it goes, so a conflict loses only part of the work; `max-concurrent-file-group-rewrites` (default 5) limits how many groups are rewritten at once.<Ref name="iproc" /> Iceberg's Flink maintenance uses a lock (JDBC or ZooKeeper) so that only one maintenance task runs on a table at a time.<Ref name="iflink" />
+
+## Example
+
+A nightly batch for an Iceberg table in Spark SQL, compacting only recent data:
+
+```sql
+CALL catalog_name.system.rewrite_data_files(
+  table => 'db.events',
+  where => 'event_date >= date_sub(current_date(), 1)',
+  options => map('partial-progress.enabled', 'true'));
+
+CALL catalog_name.system.expire_snapshots(
+  table => 'db.events',
+  older_than => TIMESTAMP '2026-12-01 00:00:00',
+  retain_last => 10);
+```
+
+The Delta Lake equivalent:
+
+```sql
+-- event_date must be a partition column
+OPTIMIZE events WHERE event_date >= date_sub(current_date(), 1);
+VACUUM events;
+```
+
+## See also
+
+- [Small files problem](/wiki/Small_files_problem)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [File listing on object storage](/wiki/File_listing_on_object_storage)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Deletion vector](/wiki/Deletion_vector)
+
+## References
+
+<References />

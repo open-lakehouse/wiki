@@ -1,0 +1,99 @@
+---
+title: Ray Data
+description: Ray Data is the data processing library of Ray, an open source distributed computing framework; it loads and transforms data in a streaming pipeline that feeds CPU preprocessing into GPU training and batch inference.
+categories: [Query engines]
+verified:
+  date: "2026-12-08"
+  against: the Ray 2.61.0 documentation (Ray Data overview, key concepts, loading data, comparisons, iter_batches API, Ray Train data loading, Ray on Spark), the ray-project/ray GitHub releases for ray-1.5.0 and ray-2.61.0, the ray-project/raydp README, the Ray OSDI 2018 paper on arXiv and the PyTorch Foundation announcement of 22 October 2025
+infobox:
+  type: software
+  developer: Ray project; hosted by the PyTorch Foundation (Linux Foundation) since 2025
+  initial_release: Ray 1.5.0 (alpha, as Ray Datasets), July 2021
+  latest_release: Ray 2.61.0
+  latest_release_date: "2026-12-05"
+  written_in: Python
+  type_of: Distributed data processing library for machine learning
+  license: Apache License 2.0
+  website: "[docs.ray.io/en/latest/data](https://docs.ray.io/en/latest/data/data.html)"
+  repo: "[github.com/ray-project/ray](https://github.com/ray-project/ray)"
+  related: "[Apache Spark](/wiki/Apache_Spark), [Daft](/wiki/Daft), [Dask](/wiki/Dask), [Apache Iceberg](/wiki/Apache_Iceberg)"
+navbox: true
+---
+
+**Ray Data** is the data processing library of Ray, an open source framework for distributed computing; it loads, transforms and writes datasets for AI workloads, using a streaming execution engine that moves data between CPU preprocessing tasks and GPU training or inference tasks.<Ref name="overview" url="https://docs.ray.io/en/releases-2.61.0/data/data.html" title="Ray Data: Scalable Data Processing for AI Workloads (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-08" /> Its main uses are batch inference and data loading for model training with Ray Train.<Ref name="overview" /> The Ray Data documentation positions it against [Apache Spark](/wiki/Apache_Spark) for batch work: it covers many of the same workloads, without SQL, with a streaming model aimed at GPU inference.<Ref name="compare" url="https://docs.ray.io/en/releases-2.61.0/data/comparisons.html" title="Comparing Ray Data to other systems (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-08" />
+
+## History
+
+Ray was described in the paper "Ray: A Distributed Framework for Emerging AI Applications" by Philipp Moritz, Robert Nishihara, Stephanie Wang and others, including Michael I. Jordan and Ion Stoica, presented at the 13th USENIX Symposium on Operating Systems Design and Implementation (OSDI) in 2018.<Ref url="https://arxiv.org/abs/1712.05889" title="Ray: A Distributed Framework for Emerging AI Applications" author="Moritz, P. et al." publisher="arXiv" date="2017-12-16" accessDate="2026-12-08" /> The PyTorch Foundation states that Ray was developed at UC Berkeley and originally developed by Anyscale.<Ref name="ptf" url="https://pytorch.org/blog/pytorch-foundation-welcomes-ray-to-deliver-a-unified-open-source-ai-compute-stack/" title="PyTorch Foundation Welcomes Ray to Deliver a Unified Open Source AI Compute Stack" publisher="PyTorch Foundation" date="2025-10-22" accessDate="2026-12-08" />
+
+The library first shipped as **Ray Datasets**, in alpha, in Ray 1.5.0 (July 2021).<Ref url="https://github.com/ray-project/ray/releases/tag/ray-1.5.0" title="Release ray-1.5.0" publisher="GitHub" accessDate="2026-12-08" /> On 22 October 2025, the PyTorch Foundation, part of the Linux Foundation, announced that Anyscale had contributed Ray to it as a foundation-hosted project.<Ref name="ptf" />
+
+Ray is released under the Apache License 2.0.<Ref url="https://github.com/ray-project/ray" title="ray-project/ray" publisher="GitHub" accessDate="2026-12-08" /> As of 8 December 2026, the latest release is Ray 2.61.0, published on 5 December 2026.<Ref name="rn261" url="https://github.com/ray-project/ray/releases/tag/ray-2.61.0" title="Release ray-2.61.0" publisher="GitHub" accessDate="2026-12-08" />
+
+## Key concepts
+
+**Dataset.** A `Dataset` is a distributed collection of data together with the operations that load and process it; it is the main Ray Data API.<Ref name="concepts" url="https://docs.ray.io/en/releases-2.61.0/data/key-concepts.html" title="Key Concepts (Ray Data, Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-08" />
+
+**Blocks.** A block is a set of rows that forms one partition of a dataset. Ray Data stores blocks in columnar form, as a pandas DataFrame or a PyArrow Table.<Ref name="concepts" /> A block plays the role that a [partition](/wiki/Partition) plays in Spark.
+
+**Lazy plans.** The Dataset API is lazy: nothing runs until the dataset is consumed or materialized, for example with `show()`. Ray Data builds a logical plan (for example a `Read` operator for `read_csv`), optimizes it and turns it into a physical plan of operators.<Ref name="concepts" /> See [lazy evaluation](/wiki/Lazy_evaluation) and [logical plan and physical plan](/wiki/Logical_plan_and_physical_plan).
+
+**Streaming execution.** Operators run at the same time, each feeding its output queue into the next operator's input, and each can scale on its own resources, so CPU and GPU stages run in parallel. Operations that need all their input, such as `sort()` and `groupby()`, materialize data and pause streaming.<Ref name="concepts" />
+
+## Data loading for model training
+
+Ray Data feeds Ray Train. A dataset passed to a trainer through `datasets=` is split across the training workers; by default Ray Train uses `Dataset.streaming_split` for this. Inside each worker, `ray.train.get_dataset_shard()` returns that worker's shard, and `iter_torch_batches()` turns it into batches of PyTorch tensors.<Ref url="https://docs.ray.io/en/releases-2.61.0/train/user-guides/data-loading-preprocessing.html" title="Data Loading and Preprocessing (Ray Train, Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-08" />
+
+Outside Ray Train, `Dataset.iter_batches()` returns batches as a dictionary of NumPy arrays by default, or as pandas, PyArrow or (experimental) cuDF frames; its default `batch_size` is 256.<Ref name="iter" url="https://docs.ray.io/en/releases-2.61.0/data/api/doc/ray.data.Dataset.iter_batches.html" title="ray.data.Dataset.iter_batches (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-08" />
+
+## Relation to Apache Spark
+
+The Ray Data documentation says that Ray Data handles many of the same batch processing workloads as Apache Spark and [Daft](/wiki/Daft), but uses a streaming model better suited to GPU deep learning inference, and that, unlike them, it has no SQL interface.<Ref name="compare" />
+
+| | Ray Data | Apache Spark |
+|---|---|---|
+| **Main interface** | Python `Dataset` API; no SQL interface<Ref name="compare" /> | High-level APIs in Java, Scala, Python and R, plus Spark SQL<Ref name="spark" url="https://spark.apache.org/docs/4.3.0/" title="Spark Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Unit of data** | Block (pandas DataFrame or PyArrow Table)<Ref name="concepts" /> | [Partition](/wiki/Partition) |
+| **Execution** | Streaming pipeline of concurrent operators; all-to-all operations materialize<Ref name="concepts" /> | [Jobs, stages and tasks](/wiki/Job,_stage_and_task), with a [shuffle](/wiki/Shuffle) between stages |
+| **Resources per step** | Each operator can request its own CPU, GPU and actor pool<Ref name="concepts" /><Ref name="overview" /> | Set per application for its [executors](/wiki/Executor); ResourceProfiles attached to RDDs set resources per stage ([resource profiles](/wiki/Spark_resource_profiles))<Ref url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+
+There are two ways to run both on one cluster:
+
+- **RayDP** runs Spark on Ray: Spark executors run inside Ray actors, a session starts with `raydp.init_spark()`, and `ray.data.from_spark(df)` and `ds.to_spark(spark)` convert between Spark DataFrames and Ray Datasets. Datasets converted from Spark are no longer readable after `raydp.stop_spark()` unless `cleanup_data=False` is passed.<Ref url="https://github.com/ray-project/raydp" title="ray-project/raydp" publisher="GitHub" accessDate="2026-12-08" /><Ref name="loading" url="https://docs.ray.io/en/releases-2.61.0/data/loading-data.html" title="Loading Data (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-08" />
+- **Ray on Spark** runs Ray on a Spark cluster: `ray.util.spark.setup_ray_cluster()` starts a Ray cluster on a Spark Standalone cluster, and `shutdown_ray_cluster()` stops them.<Ref url="https://docs.ray.io/en/releases-2.61.0/cluster/vms/user-guides/community/spark.html" title="Deploying on Spark Standalone cluster (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-08" />
+
+## Use in an open lakehouse
+
+Ray Data reads [Apache Parquet](/wiki/Apache_Parquet) files with `read_parquet()`, which prunes columns at the file scan, and [Apache Iceberg](/wiki/Apache_Iceberg) tables with `read_iceberg()`, which takes a table identifier, a PyIceberg row filter and catalog settings.<Ref name="loading" /> It also reads Hive tables, Databricks SQL warehouse tables in [Unity Catalog](/wiki/Unity_Catalog) (`read_databricks_tables()`) and Kafka topics, and converts DataFrames from Spark, [Dask](/wiki/Dask) and Daft.<Ref name="loading" /> The Ray 2.61.0 release notes add a `read_hive` backed by HiveServer2, an Apache Gravitino Iceberg REST catalog provider and changes to the Iceberg upsert path.<Ref name="rn261" />
+
+## Example
+
+Read a Parquet file, add a column in pandas batches and iterate over the result. The `iris.parquet` example file in the Ray documentation has the columns `sepal.length`, `sepal.width`, `petal.length`, `petal.width` and `variety`.<Ref name="loading" /><Ref name="iter" />
+
+```python
+import ray
+
+ds = ray.data.read_parquet("s3://anonymous@ray-example-data/iris.parquet")
+
+def add_ratio(batch):
+    batch["ratio"] = batch["sepal.length"] / batch["sepal.width"]
+    return batch
+
+ds = ds.map_batches(add_ratio, batch_format="pandas")
+
+for batch in ds.iter_batches(batch_size=32):
+    print(batch["ratio"][:3])  # a dict of NumPy arrays by default
+    break
+```
+
+## See also
+
+- [Daft](/wiki/Daft)
+- [Dask](/wiki/Dask)
+- [Apache Spark](/wiki/Apache_Spark)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+- [Query engine](/wiki/Query_engine)
+
+## References
+
+<References />

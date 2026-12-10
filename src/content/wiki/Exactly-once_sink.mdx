@@ -1,0 +1,63 @@
+---
+title: Exactly-once sink
+description: An exactly-once sink is a streaming output connector that, together with the engine's checkpoints, makes each output record take effect once even when the engine retries work after a failure.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Spark 4.3.0 Structured Streaming guide (output sinks table and foreachBatch note), the Delta Lake streaming documentation, the Apache Flink stable documentation (DataStream connectors overview, Kafka connector, FileSink and JDBC connector pages), the Apache Iceberg Flink writes and Spark Structured Streaming pages, the Apache Kafka 4.4 configuration reference, design page and Kafka Connect user guide, the Kafka Streams 4.4.0 source (StreamsConfig.java), and the Apache Hudi streaming ingestion page
+infobox:
+  type: concept
+  also_known_as: End-to-end exactly-once sink
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Idempotent writes or transactional commits, tied to the engine's checkpoints
+  implementations: "Spark file sink, Flink Kafka sink and FileSink, [Delta Lake](/wiki/Delta_Lake) and [Apache Iceberg](/wiki/Apache_Iceberg) streaming sinks, Kafka Connect sink connectors, [Apache Hudi](/wiki/Apache_Hudi) Streamer"
+  related: "[Exactly-once semantics](/wiki/Exactly-once_semantics), [Idempotent write](/wiki/Idempotent_write), [Dead letter queue](/wiki/Dead_letter_queue)"
+navbox: true
+---
+
+In [stream processing](/wiki/Stream_processing), an **exactly-once sink** is an output connector that, together with the engine's checkpoints, makes each output record take effect once even when the engine retries work after a failure. The sink is one of the three conditions of [exactly-once semantics](/wiki/Exactly-once_semantics): an engine can replay its input, but only a sink with the right guarantee stops the replay from producing duplicate output. The same engine can offer exactly-once on one sink and at-least-once on another, so the guarantee belongs to the pair of engine and sink.
+
+## How a sink achieves it
+
+A sink uses one of two mechanisms. An **idempotent** sink writes so that a repeated write of the same batch has the same effect as one write. A **transactional** sink makes output visible only when the engine commits the checkpoint that produced it, so an uncommitted attempt is discarded on failure.<Ref name="flink-conn" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/connectors/datastream/overview/" title="DataStream Connectors: Fault Tolerance Guarantees (Apache Flink 2.3 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Delta Lake's streaming writes are idempotent when the writer passes the `txnAppId` and `txnVersion` options: Delta identifies a repeated write from the pair and ignores it.<Ref name="delta-stream" url="https://docs.delta.io/delta-streaming/" title="Table streaming reads and writes" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## Sinks compared by engine
+
+The guarantee below is the one each project documents for the sink. Rows with no citation in the mechanism column describe only what the documentation states.
+
+| Engine and sink | Guarantee | Mechanism and condition |
+|---|---|---|
+| Spark Structured Streaming, file sink | Exactly-once<Ref name="spark-apis" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html" title="Structured Streaming: APIs on DataFrames and Datasets (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Committed batches are recorded in a metadata log in the output directory |
+| Spark Structured Streaming, Kafka sink | At-least-once<Ref name="spark-apis" /> | The sink does not deduplicate; see the Kafka integration guide |
+| Spark Structured Streaming, foreach sink | At-least-once<Ref name="spark-apis" /> | The writer code is responsible for any deduplication |
+| Spark Structured Streaming, foreachBatch | Depends on the implementation; at-least-once by default<Ref name="spark-apis" /> | Exactly-once when the function deduplicates with the `batchId` argument |
+| Spark Structured Streaming, Delta Lake sink | Exactly-once, including with other streams or batch jobs writing to the table<Ref name="delta-stream" /> | Commits go through the Delta transaction log |
+| Flink, Kafka sink | Set by `DeliveryGuarantee`: `NONE`, `AT_LEAST_ONCE` or `EXACTLY_ONCE`<Ref name="flink-kafka" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/connectors/datastream/kafka/" title="Apache Kafka Connector (Apache Flink 2.3 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | With `EXACTLY_ONCE`, writes go in a Kafka transaction committed on each checkpoint. Consumers must read committed data only, and the Kafka transaction timeout must exceed the maximum checkpoint duration plus the maximum restart duration |
+| Flink, FileSink | Exactly-once in streaming mode<Ref name="flink-conn" /> | Part files are finalized only on successful checkpoints; checkpointing must be enabled<Ref name="flink-fs" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/connectors/datastream/filesystem/" title="FileSystem (Apache Flink 2.3 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Flink, Iceberg sink | Exactly-once<Ref name="iceberg-flink" url="https://iceberg.apache.org/docs/latest/flink-writes/" title="Flink Writes (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Commits to the Iceberg table after each successful Flink checkpoint |
+| Flink, JDBC sink (`JdbcSink.exactlyOnceSink`) | Exactly-once since Flink 1.13<Ref name="flink-jdbc" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/connectors/datastream/jdbc/" title="JDBC Connector (Apache Flink 2.3 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | XA transactions, which the JDBC driver and database must support |
+| Kafka Streams | Exactly-once only if `processing.guarantee` is `exactly_once_v2`; the default is `at_least_once`; brokers 2.5 or higher<Ref name="kstreams-cfg" url="https://kafka.apache.org/44/configuration/kafka-streams-configs/" title="Kafka Streams Configs (Apache Kafka 4.4 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Kafka transactions. The consumer offset is written in the same transaction as the output records<Ref name="kafka-design" url="https://kafka.apache.org/44/design/design/" title="Design (Apache Kafka 4.4 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Kafka Connect, sink connectors | Exactly-once if the connector supports it<Ref name="connect-ug" url="https://kafka.apache.org/44/kafka-connect/user-guide/" title="Kafka Connect User Guide (Apache Kafka 4.4 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | The worker must set `consumer.isolation.level` to `read_committed` |
+| Kafka Connect, source connectors | Exactly-once if the connector supports it; framework support since 3.3.0<Ref name="connect-ug" /> | Worker-level support must be enabled; standalone workers cannot provide it |
+| Apache Hudi Streamer, Kafka source | Documented as exactly-once ingestion of new events from Kafka<Ref name="hudi-stream" url="https://hudi.apache.org/docs/hoodie_streaming_ingestion" title="Streaming Ingestion (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Checkpoints managed by the tool |
+
+The Apache Iceberg Spark streaming page documents the append and complete output modes but does not state a delivery guarantee for the sink, so it is not in the table.<Ref name="iceberg-ss" url="https://iceberg.apache.org/docs/latest/spark-structured-streaming/" title="Structured Streaming (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Choosing a sink
+
+Check the guarantee of the exact engine version and sink, because the rows above change with each release. The Flink JDBC connector page documents the exactly-once mode but also states that there is no connector for Flink 2.3 yet, so that row applies only to a connector release for an earlier Flink version. A sink that is exactly-once inside the engine can still produce duplicates downstream: the Kafka Connect and Flink Kafka rows both depend on the reader using committed data only. Where a sink is at-least-once, the usual fix is an idempotent write keyed by a batch or checkpoint identifier, as in the Delta and `foreachBatch` examples above.
+
+## See also
+
+- [Exactly-once semantics](/wiki/Exactly-once_semantics)
+- [Idempotent write](/wiki/Idempotent_write)
+- [Stream processing](/wiki/Stream_processing)
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Streaming lakehouse](/wiki/Streaming_lakehouse)
+- [Dead letter queue](/wiki/Dead_letter_queue)
+
+## References
+
+<References />

@@ -1,0 +1,104 @@
+---
+title: Iceberg snapshot
+description: In Apache Iceberg, a snapshot is the state of a table at one point in time, the complete set of its data and delete files. Each commit adds a new snapshot, and older snapshots stay readable until they are expired.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Snapshots, Snapshot References, Snapshot Retention Policy, Table Metadata, Appendix F), and the branching, configuration, maintenance, Spark procedures, Spark queries and Flink writes docs at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: Table snapshot; table version
+  field: Table formats
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg) format version 1"
+  key_parts: Snapshot ID, parent snapshot ID, sequence number, timestamp, manifest list, summary with operation
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg)"
+  related: "[Iceberg branching and tagging](/wiki/Iceberg_branching_and_tagging), [Time travel (SQL)](</wiki/Time_travel_(SQL)>), [Iceberg manifest file](/wiki/Iceberg_manifest_file), [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)"
+navbox: true
+---
+
+In [Apache Iceberg](/wiki/Apache_Iceberg), a **snapshot** is the state of a table at one point in time: the complete set of data and delete files that make up the table's contents at that moment.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Every successful commit adds a new snapshot to the table's metadata, and a reader always works from one snapshot, so it never sees a half-finished write. Old snapshots stay readable for [time travel](</wiki/Time_travel_(SQL)>) and rollback until they are expired, which is also when the files only they reference can be deleted.<Ref name="spec" /><Ref name="maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## What a snapshot records
+
+Snapshots are stored as a list in the table metadata file. Each one has these fields (format versions 2 and 3):<Ref name="spec" />
+
+| Field | Meaning |
+|---|---|
+| `snapshot-id` | A unique long ID |
+| `parent-snapshot-id` | The snapshot this one was based on; omitted when there is no parent |
+| `sequence-number` | A number that increases with every change to the table, used to order data and delete files |
+| `timestamp-ms` | When the snapshot was created |
+| `manifest-list` | The location of the [manifest list](/wiki/Iceberg_manifest_file) that lists the snapshot's manifests |
+| `summary` | A string map that must include `operation`, and can include counts such as added and deleted files and rows |
+| `schema-id` | The table's current schema when the snapshot was created (optional) |
+| `first-row-id`, `added-rows` | [Row lineage](/wiki/Iceberg_row_lineage) fields, v3 only |
+
+<Ref name="spec" />
+
+The `operation` in the summary is one of four values:<Ref name="spec" />
+
+- `append`: only data files were added.
+- `replace`: files were added and removed without changing the table's data, as in compaction or a change of file format.
+- `overwrite`: files were added and removed in a logical overwrite.
+- `delete`: data files were removed, or delete files were added, to delete rows.
+
+Operations such as snapshot expiration use the operation to skip snapshots they do not need to process. Optional summary fields include `wap.id` for a snapshot staged by [write-audit-publish](/wiki/Write-audit-publish), `source-snapshot-id` for a cherry-picked snapshot, and `engine-name` and `engine-version`.<Ref name="spec" />
+
+The Java implementation picks a pseudo-random snapshot ID derived from a type 4 UUID; the spec advises against IDs based on timestamps alone because they collide more easily.<Ref name="spec" />
+
+## Current snapshot and history
+
+The table's current state is the snapshot referenced by the `main` branch, which the table metadata also records as `current-snapshot-id`.<Ref name="spec" /> Iceberg keeps two histories, and they can disagree. The `snapshot-log` records each time the current snapshot changed, while the parent links between snapshots record lineage. A rollback or a call that sets the current snapshot to an arbitrary snapshot can move the current snapshot to one that is not a child of the previous one.<Ref name="spec" /> For a query `AS OF` a timestamp, the spec says implementations should look up the snapshot in the `snapshot-log`, so the result is the table as it was at that time.<Ref name="spec" />
+
+```sql
+-- Spark SQL with an Iceberg catalog
+SELECT * FROM demo.db.events TIMESTAMP AS OF '2026-12-01 00:00:00';
+SELECT * FROM demo.db.events VERSION AS OF 10963874102873;
+
+-- list snapshots and see which ones were rolled back
+SELECT committed_at, snapshot_id, parent_id, operation FROM demo.db.events.snapshots;
+SELECT made_current_at, snapshot_id, is_current_ancestor FROM demo.db.events.history;
+```
+
+In the `history` [metadata table](/wiki/Iceberg_metadata_tables), a snapshot with `is_current_ancestor = false` is one that was made current and later rolled back.<Ref name="queries" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Moving between snapshots
+
+Because a snapshot is never changed after it is committed, Iceberg can move a table to another snapshot with a metadata change. The Spark procedures include `rollback_to_snapshot` and `rollback_to_timestamp`, which move back to an ancestor; `set_current_snapshot`, which can pick any snapshot, ancestor or not, or a branch or tag; and `cherrypick_snapshot`, which creates a new snapshot from the changes in an existing one. Only append and dynamic overwrite snapshots can be cherry-picked.<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Snapshot references
+
+Snapshots are named through references in the table's `refs` map. A **branch** is a movable reference that new commits advance; a **tag** is a fixed label for one snapshot. There is always a `main` branch.<Ref name="spec" /> References carry their own retention settings, which lets a table keep an important snapshot after its neighbours have expired. See [Iceberg branching and tagging](/wiki/Iceberg_branching_and_tagging).
+
+## Expiration
+
+Snapshots pile up with every commit, and so do the files they reference. Expiring a snapshot removes it from table metadata, after which data files that no remaining snapshot references can be deleted.<Ref name="spec" /> The spec says a data file must not be deleted from storage until the last snapshot that lists it is garbage collected.<Ref name="spec" />
+
+Expiration applies the table's retention policy, evaluated in this order:<Ref name="spec" />
+
+1. Remove any reference other than `main` whose snapshot is older than its `max-ref-age-ms`.
+2. Keep the snapshot of every remaining branch and tag.
+3. For each branch, also keep its ancestors until reaching one that is older than `max-snapshot-age-ms` and is not among the branch's newest `min-snapshots-to-keep` snapshots.
+4. Expire every snapshot not kept.
+
+The per-reference settings default to table properties. In Iceberg 1.12.0, `history.expire.max-snapshot-age-ms` defaults to 432,000,000 ms (5 days), `history.expire.min-snapshots-to-keep` to 1, and `history.expire.max-ref-age-ms` to `Long.MAX_VALUE`, which means references other than `main` never expire by default. The `main` branch never expires.<Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Expiration does not run by itself. It is run as a maintenance job, for example with the Spark `expire_snapshots` procedure, which by default removes snapshots older than 5 days and keeps at least one ancestor, and never removes files that a non-expired snapshot still needs.<Ref name="procs" />
+
+```sql
+CALL demo.system.expire_snapshots(table => 'db.events', older_than => TIMESTAMP '2026-11-01 00:00:00', retain_last => 10);
+```
+
+Expiring a snapshot ends time travel to it.<Ref name="maint" /> Streaming writers need care: the Iceberg Flink sink keeps its last committed checkpoint ID in the snapshot summary, so the Flink documentation warns that expiring the last snapshot written by a Flink job can corrupt the job's state.<Ref name="flink" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/flink-writes.md" title="Flink Writes (docs/docs/flink-writes.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Iceberg branching and tagging](/wiki/Iceberg_branching_and_tagging)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+- [Iceberg metadata tables](/wiki/Iceberg_metadata_tables)
+
+## References
+
+<References />

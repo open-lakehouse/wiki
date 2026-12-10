@@ -1,0 +1,74 @@
+---
+title: Multi-engine access
+description: Multi-engine access is the use of one copy of a table by several query engines, such as Apache Spark, Trino and DuckDB, which must agree on the catalog, the table format version and features, storage access, types and names.
+categories: [Concepts, Glossary terms, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: the Trino 484 Iceberg, Delta Lake and metastore docs; the DuckDB 2.0 Iceberg and Delta extension docs; the Apache Iceberg 1.12.0 docs, release notes, spec, REST OpenAPI file, TableMetadata.java and gradle.properties at apache-iceberg-1.12.0; the Delta Lake 4.4.1 release notes, protocol and storage docs; the Apache Polaris 1.9.1 docs; the v4.3.0 tag of apache/spark (Identifier.java)
+infobox:
+  type: concept
+  also_known_as: Engine interoperability, multi-engine lakehouse
+  field: Data engineering
+  key_parts: Shared catalog, table format and feature support, storage credentials, type mapping, naming
+  implementations: "[Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB)"
+  related: "[Open lakehouse](/wiki/Open_lakehouse), [Open table format](/wiki/Open_table_format), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Three-level namespace](/wiki/Three-level_namespace)"
+navbox: true
+---
+
+**Multi-engine access** is the use of one copy of a table by several query engines, such as [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino) and [DuckDB](/wiki/DuckDB), which must agree on the catalog, the table format version and features, storage access, types and names. It is the main promise of an [open lakehouse](/wiki/Open_lakehouse): data is written once in an [open table format](/wiki/Open_table_format) and read by whichever engine suits each job. The promise holds only where the engines' support overlaps, and the gaps are easy to miss because each engine's documentation describes its own connector, not the others. This page lists what has to match and, for Spark, Trino and DuckDB, where support differed on the date it was checked.
+
+## What has to agree
+
+**1. The catalog.** Every engine must find the table through the same [data catalog](/wiki/Data_catalog), so that all of them see the same current version and commit through the same mechanism. An [Apache Iceberg](/wiki/Apache_Iceberg) commit replaces the table's current metadata with an atomic swap in the catalog;<Ref name="ispec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> two engines pointed at different catalogs for the same files would each keep their own idea of the current table. The [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) protocol is the interface that Spark, Trino and DuckDB all implement for Iceberg.
+
+**2. Write coordination.** Readers only need a consistent snapshot, but writers must not overwrite each other's commits. For [Delta Lake](/wiki/Delta_Lake), the protocol relies on the storage system to let only one writer create a given log file. Delta Lake's storage documentation says that Amazon S3 does not provide this mutual exclusion, so by default concurrent writes to one table on S3 must come from a single Spark driver, and writes from several drivers can lose data unless a LogStore that uses DynamoDB is configured.<Ref name="deltastorage" url="https://docs.delta.io/delta-storage/" title="Storage configuration" publisher="Delta Lake" accessDate="2026-12-08" />
+
+**3. The format version and table features.** A reader must understand every feature the table uses. Iceberg tables declare a format version; the Iceberg Java library 1.12.0 creates version 2 tables by default.<Ref name="tablemeta" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Version 3 adds features such as binary [deletion vectors](/wiki/Deletion_vector) and new types including [variant](/wiki/Variant_type), geometry and geography,<Ref name="ispec" /> so an engine without version 3 support cannot use such a table. Delta Lake tables list reader and writer table features in their protocol, and readers and writers must implement every listed feature to read or write the table; they must not ignore one.<Ref name="dproto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" />
+
+**4. Storage credentials.** Each engine needs permission to read the data files. With credential vending, the catalog returns short-lived, table-scoped credentials, so the engines need no long-lived storage keys of their own; some servers vend credentials only when the client sends the `X-Iceberg-Access-Delegation` header.<Ref name="restproto" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/rest-protocol.md" title="REST protocol (apache-iceberg-1.12.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Each engine turns this on differently (see the table). See [credential vending](/wiki/Credential_vending).
+
+**5. Types.** Each engine maps the format's types to its own. A column type that one engine cannot map, such as Iceberg's geography type in DuckDB 2.0, makes the table unusable for that engine.<Ref name="duckicewrite" url="https://duckdb.org/docs/2.0/core_extensions/iceberg/writing_to_iceberg.html" title="Writing to Iceberg (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+
+**6. Names.** The catalog's namespaces must fit each engine's naming. Polaris allows nested namespaces of any depth,<Ref name="polarisent" url="https://polaris.apache.org/releases/1.9.1/entities/" title="Entities (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> while Trino and DuckDB read nested namespaces only when a setting is turned on. See [three-level namespace](/wiki/Three-level_namespace).
+
+## Support in Spark, Trino and DuckDB
+
+Versions checked: Apache Iceberg 1.12.0 and Delta Lake 4.4.1 for Spark (Spark's own catalog API at v4.3.0), Trino 484 and DuckDB 2.0.
+
+| | Spark | Trino | DuckDB |
+|---|---|---|---|
+| **Iceberg catalogs** | `SparkCatalog` with type `hive`, `hadoop`, `rest`, `glue`, `jdbc` or `nessie`<Ref name="icesparkcfg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (apache-iceberg-1.12.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `iceberg.catalog.type` of `hive_metastore` (default), `glue`, `jdbc`, `rest`, `nessie` or `snowflake`<Ref name="trinoice" url="https://trino.io/docs/current/connector/iceberg.html" title="Iceberg connector (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> | An Iceberg REST catalog attached with `ATTACH ... (TYPE iceberg)`; attaching is required for writes, and `iceberg_scan` on a path is read-only<Ref name="duckice" url="https://duckdb.org/docs/2.0/core_extensions/iceberg/overview.html" title="Iceberg Extension (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" /><Ref name="duckicewrite" /> |
+| **Iceberg format versions** | Default for new tables is 2<Ref name="tablemeta" />; Spark writes deletion vectors for version 3 tables since Iceberg 1.8.0<Ref name="icerel" url="https://iceberg.apache.org/releases/" title="Apache Iceberg Releases" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Versions 1 and 2; version 3 is experimental, and new tables default to 2<Ref name="trinoice" /> | Reads and writes version 2 and version 3 features including deletion vectors, `VARIANT`, `TIMESTAMP_NS` and row lineage; new tables default to 2<Ref name="duckicewrite" /><Ref name="duckiceopt" url="https://duckdb.org/docs/2.0/core_extensions/iceberg/iceberg_options.html" title="Iceberg Options (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> |
+| **Iceberg row-level writes** | Copy-on-write or merge-on-read, set per table by `write.delete.mode`, `write.update.mode` and `write.merge.mode` (default copy-on-write)<Ref name="iceconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (apache-iceberg-1.12.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Version 3 tables use deletion vectors<Ref name="trinoice" /> | Merge-on-read only; fails if `write.update.mode` or `write.delete.mode` is not `merge-on-read`<Ref name="duckicewrite" /> |
+| **Delta Lake tables** | Delta Spark 4.4.1, built for Spark 4.0.1, 4.1.0 and 4.2.0<Ref name="delta441" url="https://github.com/delta-io/delta/releases/tag/v4.4.1" title="Delta Lake 4.4.1" publisher="delta-io on GitHub" accessDate="2026-12-08" /> | Delta Lake connector, through a Hive Metastore or AWS Glue; reads and writes deletion vectors and column mapping, and supports only the table features it lists<Ref name="trinodelta" url="https://trino.io/docs/current/connector/delta-lake.html" title="Delta Lake connector (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> | `delta` extension, built on Delta Kernel: reads deletion vectors and column mapping, creates tables and appends; `UPDATE`, `DELETE` and `MERGE INTO` are not supported<Ref name="duckdelta" url="https://duckdb.org/docs/2.0/core_extensions/delta.html" title="Delta Extension (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-08" /> |
+| **Vended credentials from an Iceberg REST catalog** | Sent when the catalog property `header.X-Iceberg-Access-Delegation=vended-credentials` is set, as in the Polaris guide<Ref name="polarisuse" url="https://polaris.apache.org/releases/1.9.1/getting-started/using-polaris/" title="Using Polaris (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `iceberg.rest-catalog.vended-credentials-enabled`, default false<Ref name="trinometa" url="https://trino.io/docs/current/object-storage/metastores.html" title="Metastores (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> | `ACCESS_DELEGATION_MODE`, default `vended_credentials`<Ref name="duckiceopt" /> |
+| **Nested Iceberg namespaces** | Spark's catalog API takes a namespace as an array of names<Ref name="sparkident" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/java/org/apache/spark/sql/connector/catalog/Identifier.java" title="Identifier.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `iceberg.rest-catalog.nested-namespace-enabled`, default false<Ref name="trinometa" /> | `SUPPORT_NESTED_NAMESPACES`, default false<Ref name="duckiceopt" /> |
+
+Two consequences follow from the table. Trino 484 documents its version 3 support as experimental, so a version 3 table written by Spark or DuckDB is outside Trino's fully supported range.<Ref name="trinoice" /> DuckDB 2.0 writes row-level changes to Iceberg tables only as merge-on-read and fails on a table whose write mode properties are set to anything else.<Ref name="duckicewrite" /> A Delta table that is changed with `UPDATE`, `DELETE` or `MERGE` must be changed from Spark or Trino, not DuckDB 2.0, which only appends.<Ref name="duckdelta" />
+
+## Catalog-managed tables
+
+Some catalogs keep a table's commits themselves instead of in storage. DuckDB's documentation says that a Delta table with the `catalogManaged` feature, such as a Unity Catalog managed table, has commits that only its catalog tracks, so reading or writing it directly from storage fails; it has to be reached through the catalog, for example with DuckDB's `unity_catalog` extension.<Ref name="duckdelta" /> For multi-engine access, this makes the catalog connection a requirement, not an option.
+
+## A checklist
+
+1. Choose one catalog that every engine can reach, and register the table only there.
+2. Decide which engines write. If several do, confirm that the format's commit protocol is safe on the chosen storage.<Ref name="deltastorage" />
+3. Pin the format version and the table features to what the least capable engine supports.
+4. Give every engine a credential path, ideally vended by the catalog.
+5. Avoid column types that one of the engines cannot map.
+6. Keep namespaces to one level unless every engine has nested namespaces turned on.
+
+## See also
+
+- [Open lakehouse](/wiki/Open_lakehouse)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Three-level namespace](/wiki/Three-level_namespace)
+- [Credential vending](/wiki/Credential_vending)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)
+
+## References
+
+<References />

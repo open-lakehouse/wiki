@@ -1,0 +1,44 @@
+---
+title: Volcano model
+description: The Volcano model is a query execution model in which every operator exposes open, next and close procedures, and a parent operator pulls one record at a time from its child.
+categories: [Concepts, Glossary terms, Query engines]
+verified:
+  date: "2026-12-08"
+  against: Graefe, Volcano, An Extensible and Parallel Query Evaluation System (IEEE TKDE, vol. 6, no. 1, 1994), section on file scan procedures (open, next, close, rewind) and abstract; Boncz, Zukowski and Nes, MonetDB/X100 (CIDR 2005), introduction
+infobox:
+  type: concept
+  also_known_as: Iterator model, pull-based iterator model, open-next-close model
+  field: Query execution
+  key_parts: open, next and close procedures on each operator; pulled records; one call per record
+  implementations: Volcano research system; many row-at-a-time engines; the vectorized variant in MonetDB/X100
+  related: "[Push-based vs pull-based execution](/wiki/Push-based_vs_pull-based_execution), [Whole-stage code generation](/wiki/Whole-stage_code_generation), [Stream processing](/wiki/Stream_processing)"
+navbox: true
+---
+
+The **Volcano model** is a query execution model in which every operator exposes `open`, `next` and `close` procedures, and a parent operator pulls one record at a time from its child. The model was described by Goetz Graefe in the Volcano query evaluation system, published in *IEEE Transactions on Knowledge and Data Engineering* in 1994.<Ref name="volcano" url="https://doi.org/10.1109/69.273032" title="Volcano: An Extensible and Parallel Query Evaluation System" author="Goetz Graefe" publisher="IEEE Transactions on Knowledge and Data Engineering, vol. 6, no. 1" date="1994-02-01" accessDate="2026-12-08" /> The paper describes a standard interface between algebra operators, which lets new operators be added without changing the others. It is also called the iterator model.
+
+## How it works
+
+Each operator in a plan is an iterator. Graefe's paper lists the standard procedures for file scans as `open`, `next`, `close` and `rewind`; `next` returns the next record.<Ref name="volcano" /> A query runs by calling `next` on the root of the plan, which calls `next` on its inputs as far down as the scans. Each call returns one record or an end-of-data marker, so rows move up the plan one at a time, in the same direction as the calls.
+
+The model is pull-based: the consumer decides when data moves. Its strength is composability. A filter, a projection or a join is written once against the same interface, and any combination of them forms a plan.
+
+## Cost of one record at a time
+
+The cost of this design is per-record overhead. The MonetDB/X100 paper describes the usual way of implementing the Volcano iterator model as leading to tuple-at-a-time execution, which causes high interpretation overhead and hides opportunities for CPU parallelism from the compiler.<Ref name="x100" url="https://www.cidrdb.org/cidr2005/papers/P19.pdf" title="MonetDB/X100: Hyper-Pipelining Query Execution" author="Peter Boncz, Marcin Zukowski, Niels Nes" publisher="CIDR 2005" accessDate="2026-12-08" /> The same paper describes X100 as resembling a classical Volcano-style engine, but basing all execution on vector processing, so that each call handles a batch of values rather than one.<Ref name="x100" />
+
+Two later approaches address this cost. Vectorized engines keep the iterator interface and pass batches of rows between operators. Code-generating engines, such as Spark's [whole-stage code generation](/wiki/Whole-stage_code_generation), generate code for a pipeline so that its operators are not separate calls.
+
+## What the name does not imply
+
+The Volcano model says how operators hand records to each other. It does not say which direction data moves inside a generated pipeline; that is covered on the [push-based vs pull-based execution](/wiki/Push-based_vs_pull-based_execution) page.
+
+## See also
+
+- [Push-based vs pull-based execution](/wiki/Push-based_vs_pull-based_execution)
+- [Whole-stage code generation](/wiki/Whole-stage_code_generation)
+- [Stream processing](/wiki/Stream_processing)
+
+## References
+
+<References />

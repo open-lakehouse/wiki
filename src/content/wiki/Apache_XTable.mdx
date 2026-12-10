@@ -1,0 +1,101 @@
+---
+title: Apache XTable
+description: Apache XTable (incubating) is a cross-table converter that translates the metadata of a lakehouse table between Apache Hudi, Apache Iceberg and Delta Lake without rewriting the data files. It was formerly named OneTable.
+categories: [Table formats]
+verified:
+  date: "2026-12-08"
+  against: the 0.5.0-incubating GitHub release and tag of apache/incubator-xtable (README, RunSync.java, ConversionTarget service registry, TableFormat.java, LICENSE), the release notes of 0.4.0 and 0.5.0, the xtable.apache.org documentation (features and limitations, catalog sync, Hudi pluggable table format, setup), the XTable pages of the Apache Incubator status and project list, the XTable proposal on the Incubator wiki, the ASF download index for incubator/xtable, and the GitHub release list
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation), in incubation"
+  initial_release: "0.1.0-beta1 (2023-11-14, under the name OneTable)"
+  latest_release: "0.5.0-incubating"
+  latest_release_date: "2026-11-23"
+  written_in: Java
+  type_of: "Table metadata converter"
+  license: Apache License 2.0
+  website: "[xtable.apache.org](https://xtable.apache.org)"
+  repo: "[github.com/apache/incubator-xtable](https://github.com/apache/incubator-xtable)"
+  related: "[Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Hudi](/wiki/Apache_Hudi), [Table format interoperability](/wiki/Table_format_interoperability)"
+navbox: true
+---
+
+**Apache XTable** (incubating) is a cross-table converter that translates the metadata of a lakehouse table between [Apache Hudi](/wiki/Apache_Hudi), [Apache Iceberg](/wiki/Apache_Iceberg) and [Delta Lake](/wiki/Delta_Lake), so that clients of each format can read the same data files.<Ref name="home" url="https://xtable.apache.org/" title="Apache XTable (Incubating)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> XTable is not a table format of its own: it reads the metadata of a source table and writes the metadata of one or more target formats next to the existing data files.<Ref name="home" /> The project was formerly named OneTable.<Ref name="home" />
+
+## Supported formats
+
+XTable 0.5.0 can read tables in Apache Hudi, Apache Iceberg, Delta Lake, Apache Paimon and Apache Parquet. It can write metadata for Apache Hudi, Apache Iceberg and Delta Lake.<Ref name="blog050" url="https://xtable.apache.org/blog/apache-xtable-0.5.0-release" title="Apache XTable (Incubating) 0.5.0 Release" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The release registers four target implementations, which include a Delta Kernel target for Delta Lake.<Ref name="targets" url="https://github.com/apache/incubator-xtable/blob/0.5.0-incubating/xtable-core/src/main/resources/META-INF/services/org.apache.xtable.spi.sync.ConversionTarget" title="ConversionTarget service registry (0.5.0-incubating)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="rel040" url="https://github.com/apache/incubator-xtable/releases/tag/0.4.0-incubating" title="Release Notes for release-0.4.0-incubating" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Role | Formats in release 0.5.0 |
+|---|---|
+| Source | Apache Hudi, Apache Iceberg, Delta Lake, Apache Paimon, Apache Parquet |
+| Target | Apache Hudi, Apache Iceberg, Delta Lake |
+
+## How a sync works
+
+A sync reads the current state of a source table and applies it to each target. XTable syncs the data files with their column statistics and partition metadata, reflects schema updates from the source in the target metadata, and maintains the metadata of each target.<Ref name="features" url="https://xtable.apache.org/docs/features-and-limitations/" title="Features and Limitations" publisher="Apache XTable (Incubating)" accessDate="2026-12-08" /> For a Hudi target, unreferenced files are marked as cleaned; for an Iceberg target, snapshots expire after a configured time; for a Delta target, the transaction log is retained for a configured time.<Ref name="features" />
+
+XTable has two sync modes. The incremental mode processes only the changes since the last sync and is the lighter of the two. If incremental mode cannot work correctly, XTable falls back to a full sync.<Ref name="features" /> The `RunSync` utility always requests incremental mode, and the conversion controller falls back to a snapshot sync for any target where incremental sync is not safe.<Ref name="runsync" url="https://github.com/apache/incubator-xtable/blob/0.5.0-incubating/xtable-utilities/src/main/java/org/apache/xtable/utilities/RunSync.java" title="RunSync.java (0.5.0-incubating)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="controller" url="https://github.com/apache/incubator-xtable/blob/0.5.0-incubating/xtable-core/src/main/java/org/apache/xtable/conversion/ConversionController.java" title="ConversionController.java (0.5.0-incubating)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Running a sync
+
+The command-line utility takes a dataset configuration file in YAML. The file names the source format, the target formats and the tables to convert. Each table needs a `tableBasePath`; `tableName` and `namespace` are optional, and `partitionSpec` is required only for a partitioned Hudi source.<Ref name="readme" url="https://github.com/apache/incubator-xtable/blob/0.5.0-incubating/README.md" title="Apache XTable README (0.5.0-incubating)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```yaml
+sourceFormat: HUDI
+targetFormats:
+  - DELTA
+  - ICEBERG
+datasets:
+  -
+    tableBasePath: s3://example-bucket/warehouse/trips
+    tableName: trips
+    partitionSpec: partitionpath:VALUE
+```
+
+The README builds the utility from source with `./mvnw install -DskipTests` and runs it with `java -jar` and the `--datasetConfig` option. The README describes this bundled jar as a local convenience build, not a release artifact.<Ref name="readme" /> The source release is published on the ASF download index, and the binary artifacts are published to Maven Central under the `org.apache.xtable` group.<Ref name="blog050" /><Ref name="dist" url="https://downloads.apache.org/incubator/xtable/" title="Index of /incubator/xtable" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+With `--continuousMode`, the utility repeats the sync on a loop. The interval is set by `--continuousModeInterval` and defaults to 5 seconds.<Ref name="runsync" />
+
+## Catalog sync
+
+Catalog sync registers the synced tables in external catalogs, so that they do not have to be created by hand in each one. A separate utility, `RunCatalogSync`, reads a YAML file that names a source catalog and one or more target catalogs.<Ref name="catalogsync" url="https://xtable.apache.org/docs/how-to-catalog-sync/" title="Registering your interoperable tables across multiple catalogs" publisher="Apache XTable (Incubating)" accessDate="2026-12-08" /> The documentation lists Hive Metastore and AWS Glue as the supported catalogs. It states that support for Unity Catalog, Apache Polaris, Apache Gravitino and DataHub is planned.<Ref name="features" />
+
+## Hudi and Spark integrations
+
+XTable 0.5.0 adds a module, `xtable-iceberg-pluggable-tf`, which plugs an Iceberg implementation into the pluggable table format support of Apache Hudi 1.2. A Hudi writer that has this module on its classpath commits an Iceberg snapshot with each Hudi commit, so the table can be read as Iceberg without a separate sync job.<Ref name="pluggable" url="https://xtable.apache.org/docs/how-to-iceberg-table-format/" title="Write Hudi tables as Iceberg tables" publisher="Apache XTable (Incubating)" accessDate="2026-12-08" /> The `xtable-spark-runtime` artifact includes Spark SQL extensions that use a secondary index built by XTable for point lookups on Iceberg tables.<Ref name="blog050" />
+
+## Limitations
+
+The documentation lists these limits:<Ref name="features" />
+
+- For Hudi sources, only Copy-on-Write tables and Read-Optimized views are supported. Log files are not synced, and delete vectors from Delta and Iceberg tables are not captured.
+- For Hudi targets, XTable writes table version 6 by default. Table version 9 is available through a target property.
+- For Parquet sources, the table schema is taken from the footer of the file with the most recent modification time, and schemas are not merged across files.
+- Partition columns that exist only in directory names, such as `region=eu`, are not supported for Parquet sources.
+- For Delta sources, generated columns are not synced into the target schema.
+
+## History
+
+XTable was developed at Onehouse under the name OneTable and published under the Apache License 2.0 in the onetable-io organization on GitHub. In the proposal to the Apache Incubator, the project planned to move the codebase to Apache-hosted infrastructure and rename it.<Ref name="proposal" url="https://cwiki.apache.org/confluence/display/INCUBATOR/XTable+Proposal" title="XTable Proposal" publisher="Apache Incubator" accessDate="2026-12-08" /> The proposal records that the name was changed from OneTable to XTable after discussion on the Incubator mailing list, to avoid associations with particular companies and products.<Ref name="proposal" />
+
+The Incubator's status page records that the project entered incubation on 2024-02-11. Its champion is Jesús Camacho Rodríguez.<Ref name="podling" url="https://incubator.apache.org/projects/xtable.html" title="XTable Project Incubation Status" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The first pre-release, v0.1.0-beta1, was published on 2023-11-14 as the first beta of the OneTable code base.<Ref name="beta1" url="https://github.com/apache/incubator-xtable/releases/tag/v0.1.0-beta1" title="v0.1.0-beta1" publisher="GitHub" date="2023-11-14" accessDate="2026-12-08" />
+
+## Releases and status
+
+XTable is still an incubating project. The Incubator's list of projects by status shows it among the current podlings, and the status page records no graduation.<Ref name="podling" /><Ref name="projects" url="https://incubator.apache.org/projects/" title="All Incubator Projects By Status" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Incubation is a stage of the project's governance and does not by itself mean that a feature is deprecated.
+
+The GitHub releases of the project are 0.2.0-incubating (2024-11-08), 0.3.0-incubating (2025-06-04), 0.4.0-incubating (2026-08-24) and 0.5.0-incubating (2026-11-23).<Ref name="releases" url="https://github.com/apache/incubator-xtable/releases" title="Releases (apache/incubator-xtable)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The latest release, 0.5.0-incubating, upgrades the Hudi dependency from 0.14.0 to 1.2.1.<Ref name="rel050" url="https://github.com/apache/incubator-xtable/releases/tag/0.5.0-incubating" title="Release Notes for release-0.5.0-incubating" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Table format interoperability](/wiki/Table_format_interoperability)
+- [Open table format](/wiki/Open_table_format)
+- [Delta Lake](/wiki/Delta_Lake), including its UniForm feature
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Hudi](/wiki/Apache_Hudi)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+
+## References
+
+<References />

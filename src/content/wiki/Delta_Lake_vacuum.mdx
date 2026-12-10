@@ -1,0 +1,109 @@
+---
+title: Delta Lake vacuum
+description: In Delta Lake, VACUUM is the table command that physically deletes data files that were removed from a table more than a retention period ago.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the v4.4.1 tag of delta-io/delta (PROTOCOL.md; DeltaConfig.scala, DeltaSQLConf.scala, VacuumCommand.scala, VacuumTableCommand.scala, DeltaVacuumSuite.scala and delta-error-classes.json under spark/); the Delta Lake documentation pages Table utility commands, Table batch reads and writes, Table streaming reads and writes, Concurrency control, Table deletes, updates, and merges, and What are deletion vectors; Apache Iceberg documentation (Spark procedures, Maintenance) and Apache Hudi 1.2.1 cleaning documentation
+infobox:
+  type: concept
+  also_known_as: VACUUM command
+  field: Table formats
+  key_parts: Retention period (delta.deletedFileRetentionDuration), FULL and LITE modes, DRY RUN
+  implementations: "[Delta Lake](/wiki/Delta_Lake)"
+  related: "[Delta Lake MERGE](/wiki/Delta_Lake_MERGE), [Time travel (SQL)](</wiki/Time_travel_(SQL)>), [Deletion vector](/wiki/Deletion_vector), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)"
+navbox: true
+---
+
+In [Delta Lake](/wiki/Delta_Lake), **VACUUM** is the table command that physically deletes data files that were removed from a table more than a retention period ago.<Ref name="utils" url="https://docs.delta.io/latest/delta-utility.html" title="Table utility commands" publisher="Delta Lake project" accessDate="2026-12-08" /> A write that removes rows or files does not free the storage at once, because older table versions still refer to those files. Vacuum is not run automatically; a user or a scheduled job has to start it.<Ref name="utils" /><Ref name="delete" url="https://docs.delta.io/latest/delta-update.html" title="Table deletes, updates, and merges" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+## What vacuum deletes
+
+Delta Lake records each removed data file in the transaction log as a `remove` action. The action stays in the table state as a tombstone, and the file can be deleted physically once the expiration threshold has passed.<Ref name="protocol" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> In the default FULL mode, vacuum also deletes files in the table directory that no table state references, if they are older than the retention period.<Ref name="vacuumcmd" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/commands/VacuumCommand.scala" title="VacuumCommand.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> Directories whose names begin with an underscore are skipped, so checkpoints can be kept in a directory such as `_checkpoints`.<Ref name="utils" />
+
+Vacuum does not delete log files. Log files are removed automatically and asynchronously after checkpoints are written.<Ref name="utils" />
+
+## Retention periods
+
+Two table properties control how long old files and log entries are kept. Both can be set with `ALTER TABLE ... SET TBLPROPERTIES`.
+
+| Property | Default | What it governs |
+|---|---|---|
+| `delta.deletedFileRetentionDuration` | `interval 1 week` (7 days) | How long a removed data file must have been removed before vacuum may delete it |
+| `delta.logRetentionDuration` | `interval 30 days` | How long log entries are kept before cleanup after a checkpoint |
+
+Both defaults are defined in the Delta source.<Ref name="config" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/DeltaConfig.scala" title="DeltaConfig.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> Delta also checks, when the properties are set, that the log retention is not shorter than the deleted file retention.<Ref name="config" /> The default for either property can be changed for new tables with the Spark session setting `spark.databricks.delta.properties.defaults.` followed by the property name.<Ref name="config" />
+
+```sql
+-- List the files that VACUUM would delete, without deleting them
+VACUUM events DRY RUN;
+
+-- Keep removed data files for 30 days instead of the default 7
+ALTER TABLE events SET TBLPROPERTIES ('delta.deletedFileRetentionDuration' = 'interval 30 days');
+```
+
+## Modes and syntax
+
+The SQL form is `VACUUM table_name [RETAIN n HOURS] [DRY RUN]`.<Ref name="utils" />
+
+Vacuum has two modes:
+
+- **FULL** lists the table directory. It deletes the data files removed more than the retention period ago, and the files in the directory that the table does not reference and that are older than the retention period. It is the default.
+- **LITE** uses the transaction log to find the files to delete, so it does not list the directory. It is available from Delta 3.3. If the log no longer covers the files that need removal, the command fails with `DELTA_CANNOT_VACUUM_LITE` and the message suggests running FULL.<Ref name="utils" /><Ref name="errors" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/resources/error/delta-error-classes.json" title="delta-error-classes.json (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+The default mode is FULL. The session setting `spark.databricks.delta.vacuum.lite.enabled` makes LITE the default when it is true.<Ref name="vacuumcmd" /><Ref name="sqlconf" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/sources/DeltaSQLConf.scala" title="DeltaSQLConf.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+`DRY RUN` lists the files that would be deleted and deletes nothing.<Ref name="utils" />
+
+## The RETAIN argument and the retention check
+
+The documentation describes `RETAIN n HOURS` as a way to set the retention for one run.<Ref name="utils" /> In the v4.4.1 source, a non-zero value is ignored unless the internal setting `spark.databricks.delta.vacuum.retentionWindowIgnore.enabled` is set to false. That setting defaults to true. In that case the command logs a warning and uses the table property instead.<Ref name="vacuumcmd" /><Ref name="sqlconf" /> A test in the Delta test suite checks this behaviour with the default settings.<Ref name="vacuumtest" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/test/scala/org/apache/spark/sql/delta/DeltaVacuumSuite.scala" title="DeltaVacuumSuite.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> To change the period for a table, set `delta.deletedFileRetentionDuration`.
+
+Delta also refuses a retention that is shorter than the table's `delta.deletedFileRetentionDuration`. The command then fails with `DELTA_VACUUM_RETENTION_PERIOD_TOO_SHORT`, unless the check is turned off with `spark.databricks.delta.retentionDurationCheck.enabled`.<Ref name="vacuumcmd" /><Ref name="errors" /><Ref name="utils" /> In v4.4.1 this check applies to a `RETAIN 0 HOURS` request, because a non-zero retention is ignored as described above.<Ref name="vacuumcmd" />
+
+<Warning>
+Vacuum deletes the files that old versions refer to, so a reader that is still using an old version can fail. The documentation says that the retention interval must be longer than the longest concurrent transaction and the longest lag of any stream. The check can be turned off only when no operation on the table runs longer than the retention interval.<Ref name="utils" />
+</Warning>
+
+## Time travel
+
+By default a table can be read as of any version up to 30 days old. Vacuum changes this, because it deletes the data files that an old version needs once they have been removed for longer than the deleted file retention period.<Ref name="batch" url="https://docs.delta.io/latest/delta-batch.html" title="Table batch reads and writes" publisher="Delta Lake project" accessDate="2026-12-08" /> The documentation adds that after log cleanup, a version can be unreadable even when it is newer than the retention interval, because Delta Lake requires all consecutive log entries since the previous checkpoint to time travel to a version.<Ref name="batch" />
+
+For the time travel syntax, see [Time travel (SQL)](</wiki/Time_travel_(SQL)>).
+
+## Concurrent readers, writers and streams
+
+Old snapshots and uncommitted files can still be in use while vacuum runs. The documentation recommends a retention interval of at least 7 days, because vacuum can make concurrent readers fail, or corrupt a table, when it deletes files that a writer has not yet committed.<Ref name="utils" /> The source comment for the retention setting says the same: it should be longer than the longest job that runs while vacuum runs.<Ref name="config" />
+
+Streaming queries have a similar limit. A streaming query may still need files that were removed from the table when it restarts, so a query that stops for longer than the deleted file retention may be unable to restart.<Ref name="config" /> The streaming documentation also notes that if log entries are cleaned up while a stream lags behind, the stream does not fail, but the data from the missing transactions is dropped.<Ref name="streaming" url="https://docs.delta.io/latest/delta-streaming.html" title="Table streaming reads and writes" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+The `vacuumProtocolCheck` table feature requires vacuum to run the writer protocol check as well as the reader check. Older vacuum implementations that perform only the reader check fail on a table that has the feature enabled.<Ref name="protocol" />
+
+## Deletion vectors and rewrites
+
+Operations that rewrite files leave the old files in storage. A table with deletion vectors is an example: `OPTIMIZE` and `REORG TABLE ... APPLY (PURGE)` write new data files, and the modified data remains in the old files until vacuum removes them. The documentation states that the commit time of `REORG TABLE ... APPLY (PURGE)` is the timestamp that counts for the retention threshold of the later vacuum.<Ref name="dv" url="https://docs.delta.io/delta-deletion-vectors/" title="What are deletion vectors?" publisher="Delta Lake project" accessDate="2026-12-08" /> For more on the mechanism, see [Deletion vector](/wiki/Deletion_vector).
+
+## Compared with other formats
+
+Other open table formats split this work into several operations or settings. Apache Iceberg removes old snapshots and orphaned files with separate procedures. Apache Hudi runs a cleaner that keeps a set number of commits by default.
+
+| | Delta Lake | Apache Iceberg | Apache Hudi |
+|---|---|---|---|
+| Operation | `VACUUM` (FULL or LITE mode) | `expire_snapshots` and `remove_orphan_files` procedures<Ref name="icespark" url="https://iceberg.apache.org/docs/latest/spark-procedures/" title="Spark Procedures" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Cleaner, configured by `hoodie.clean.policy`<Ref name="hudiclean" url="https://hudi.apache.org/docs/cleaning" title="Cleaning (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Default retention | Removed data files kept 7 days | Snapshots older than 5 days expired, keeping at least 1; orphan files older than 3 days removed<Ref name="icemaint" url="https://iceberg.apache.org/docs/latest/maintenance/" title="Maintenance" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | KEEP_LATEST_COMMITS keeps 10 commits<Ref name="hudiclean" /> |
+| Runs automatically | No | No; regular runs are recommended<Ref name="icemaint" /> | Yes; by default, after each commit<Ref name="hudiclean" /> |
+| Effect on time travel | Old versions lose removed files | Expired snapshots cannot be used for time travel<Ref name="icemaint" /> | Retention sets how far back incremental queries work<Ref name="hudiclean" /> |
+
+## See also
+
+- [Delta Lake](/wiki/Delta_Lake)
+- [Delta Lake MERGE](/wiki/Delta_Lake_MERGE)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />

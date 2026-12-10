@@ -1,0 +1,87 @@
+---
+title: Z-ordering
+description: Z-ordering is a way of laying out table data so that rows with similar values in several columns end up in the same files, by sorting rows along a Z-order (Morton) curve, which lets min/max statistics skip more files for filters on any of those columns.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: Delta Lake 4.4.1 (optimizations, liquid clustering and table properties documentation at tag v4.4.1), Apache Iceberg 1.12.0 (docs/docs/spark-procedures.md, docs/docs/spark-ddl.md and format/spec.md at tag apache-iceberg-1.12.0), Apache Hudi 1.2.1 (HoodieClusteringConfig.java at tag release-1.2.1), the Apache Iceberg releases page (0.14.0 and 1.12.0 notes), and the Wikipedia article on the Z-order curve
+infobox:
+  type: concept
+  also_known_as: Z-order clustering, Morton ordering, multi-dimensional clustering
+  field: Table formats, data layout
+  key_parts: Space-filling curve, bit interleaving, file rewrite, per-file min/max statistics (data skipping)
+  implementations: "[Delta Lake](/wiki/Delta_Lake) OPTIMIZE ZORDER BY, [Apache Iceberg](/wiki/Apache_Iceberg) rewrite_data_files zorder(), [Apache Hudi](/wiki/Apache_Hudi) clustering with z-order layout"
+  related: "[Liquid clustering](/wiki/Liquid_clustering), [Predicate pushdown](/wiki/Predicate_pushdown), [Partition pruning](/wiki/Partition_pruning), [Small files problem](/wiki/Small_files_problem)"
+navbox: true
+---
+
+**Z-ordering** is a way of laying out table data so that rows with similar values in several columns end up in the same files, by sorting rows along a Z-order (Morton) curve, which lets min/max statistics skip more files for filters on any of those columns. The [Delta Lake](/wiki/Delta_Lake) documentation calls it multi-dimensional clustering and describes it as a technique to colocate related information in the same set of files, which data skipping then uses to read less data.<Ref name="delta-opt" url="https://docs.delta.io/optimizations-oss/" title="Optimizations" publisher="Delta Lake" accessDate="2026-12-08" /> Delta Lake, [Apache Iceberg](/wiki/Apache_Iceberg) and [Apache Hudi](/wiki/Apache_Hudi) all offer it as a rewrite of existing files, and Iceberg and Hudi also offer the related Hilbert curve.
+
+## How it works
+
+Query engines skip files using per-file statistics: if a file's minimum and maximum for a column cannot match the filter, the file is not read (see [predicate pushdown](/wiki/Predicate_pushdown)). This works best when each file covers a narrow range of the filtered column. A plain sort by one column gives narrow ranges for that column but wide ranges for every later column in the sort.
+
+A Z-order curve is a space-filling curve: it maps a point in several dimensions to one value by interleaving the bits of its coordinates, in a way that keeps points that are close in many dimensions close in the one-dimensional order.<Ref name="wiki-z" url="https://en.wikipedia.org/wiki/Z-order_curve" title="Z-order curve" publisher="Wikipedia" accessDate="2026-12-08" /> Sorting rows by that value and cutting the result into files gives each file a moderately narrow range on every Z-ordered column, rather than a very narrow range on one and a wide range on the others. The curve is also known as Morton order, after Guy Macdonald Morton, who applied it to file sequencing in 1966.<Ref name="wiki-z" /> The Hilbert curve is an alternative with better order-preserving behaviour.<Ref name="wiki-z" />
+
+Because the interleaving works on bytes, variable-length values are truncated. Hudi's direct curve builder orders strings by their first 8 bytes, so different strings with the same 8-byte prefix get the same position; its sampling-based builder avoids this at a higher compute cost.<Ref name="hudi-cluster" url="https://github.com/apache/hudi/blob/release-1.2.1/hudi-client/hudi-client-common/src/main/java/org/apache/hudi/config/HoodieClusteringConfig.java" title="HoodieClusteringConfig.java (release-1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Iceberg's Z-order rewrite takes 8 bytes from each variable-length column by default (`var-length-contribution`).<Ref name="ice-proc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Comparison across formats
+
+| | Delta Lake | Apache Iceberg | Apache Hudi |
+|---|---|---|---|
+| How to request it | `OPTIMIZE table ZORDER BY (cols)`<Ref name="delta-opt" /> | `rewrite_data_files` with `strategy => 'sort'` and `sort_order => 'zorder(c1,c2)'`<Ref name="ice-proc" /> | Clustering with `hoodie.layout.optimize.strategy` set to `z-order`, on the columns in `hoodie.clustering.plan.strategy.sort.columns`<Ref name="hudi-cluster" /> |
+| Available since | Delta Lake 2.0.0<Ref name="delta-opt" /> | Iceberg 0.14.0 (Z-order rewrite strategy)<Ref name="ice-rel" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Iceberg" accessDate="2026-12-08" /> | Hudi 0.10.0 (layout optimization setting)<Ref name="hudi-cluster" /> |
+| Hilbert curve | Not offered by `OPTIMIZE` | `sort_order => 'hilbert(c1,c2)'`, added for Spark 4.1 in Iceberg 1.12.0<Ref name="ice-proc" /><Ref name="ice-rel" /> | `hoodie.layout.optimize.strategy` = `hilbert`<Ref name="hudi-cluster" /> |
+| Default layout of the same operation | Bin-packing compaction (`OPTIMIZE` without `ZORDER BY`)<Ref name="delta-opt" /> | Bin-packing (`strategy` defaults to `binpack`)<Ref name="ice-proc" /> | Linear (lexicographic) sort (`LINEAR`)<Ref name="hudi-cluster" /> |
+| Scope of one run | All files, or a subset chosen with `WHERE` on partition columns<Ref name="delta-opt" /> | Files selected by the rewrite's size and delete thresholds, optionally filtered with `where`<Ref name="ice-proc" /> | File groups chosen by the clustering plan<Ref name="hudi-cluster" /> |
+
+## Delta Lake
+
+In Delta Lake, Z-ordering is part of the `OPTIMIZE` command, available from Delta Lake 2.0.0.<Ref name="delta-opt" />
+
+```sql
+OPTIMIZE events ZORDER BY (eventType);
+OPTIMIZE events WHERE date = '2021-11-18' ZORDER BY (eventType);
+```
+
+The documentation recommends `ZORDER BY` for columns that are often used in query predicates and have high cardinality. Several columns can be listed, but the effectiveness of the locality drops with each extra column.<Ref name="delta-opt" /> Z-ordering on a column without collected statistics is ineffective, because data skipping needs per-column minimum, maximum and count. By default Delta Lake collects statistics for the first 32 columns of the schema (`delta.dataSkippingNumIndexedCols`).<Ref name="delta-opt" /><Ref name="delta-props" url="https://docs.delta.io/table-properties/" title="Delta table properties reference" publisher="Delta Lake" accessDate="2026-12-08" />
+
+Two properties of the operation matter in practice. Z-ordering is not idempotent: each run builds a new clustering of all files in a partition, including files Z-ordered before. And it balances files by number of rows, not bytes, so tables whose recent rows are much wider than older ones can see skewed task times during `OPTIMIZE`.<Ref name="delta-opt" />
+
+### Liquid clustering
+
+Delta Lake 3.1.0 added [liquid clustering](/wiki/Liquid_clustering), which the documentation describes as an improvement on partitioning and `ZORDER`: clustering columns are declared on the table with `CLUSTER BY`, can be changed without rewriting existing data, and are applied incrementally by `OPTIMIZE`. Liquid clustering is not compatible with partitioning or `ZORDER`. For migrations, the documentation suggests using the former `ZORDER BY` columns as clustering columns.<Ref name="delta-cluster" url="https://docs.delta.io/delta-clustering/" title="Use liquid clustering for Delta tables" publisher="Delta Lake" accessDate="2026-12-08" />
+
+## Apache Iceberg
+
+An Iceberg table can declare a sort order, a list of fields each made of a source column, a transform, a direction and a null order; writers should use the default sort order on write.<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In Spark it is set with `ALTER TABLE ... WRITE ORDERED BY`.<Ref name="ice-ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> This is a linear sort. Z-order and Hilbert orders, which the spec's sort fields do not express, are instead requested when compacting, as the `sort_order` of the `rewrite_data_files` procedure. The Z-order rewrite strategy was added in Iceberg 0.14.0 and the Hilbert strategy, for Spark 4.1, in 1.12.0.<Ref name="ice-proc" /><Ref name="ice-rel" />
+
+```sql
+-- Iceberg (Spark): rewrite files along a Z-order curve on c1 and c2
+CALL catalog_name.system.rewrite_data_files(
+  table => 'db.sample', strategy => 'sort', sort_order => 'zorder(c1,c2)');
+```
+
+The Z-order rewrite has two options of its own: `var-length-contribution` (default 8 bytes per variable-length column) and `max-output-size` (default 2147483647 bytes interleaved). `hilbert()` gives each column its full primitive width of 8 bytes and has no options of its own. `zorder()` and `hilbert()` cannot be combined with each other or with plain columns in one `sort_order`.<Ref name="ice-proc" />
+
+## Apache Hudi
+
+In Hudi, Z-order and Hilbert layouts are applied by the clustering table service. `hoodie.layout.optimize.strategy` chooses between `LINEAR` (the default), `ZORDER` and `HILBERT`, and `hoodie.layout.optimize.curve.build.method` chooses how the curve is built: `DIRECT` (default), which needs less compute, or `SAMPLE`, a boundary-based method that produces a better layout but is slower.<Ref name="hudi-cluster" />
+
+## Z-ordering and partitioning
+
+Z-ordering works inside partitions, not instead of them: Delta Lake's documentation says each Z-order run reclusters the files in a partition, and its `WHERE` clause selects partitions.<Ref name="delta-opt" /> Partitioning removes whole directories for filters on the partition column; Z-ordering narrows file ranges for filters on columns with too many values to partition by. Liquid clustering in Delta Lake replaces both with one table-level declaration.<Ref name="delta-cluster" />
+
+## See also
+
+- [Liquid clustering](/wiki/Liquid_clustering)
+- [Iceberg sort order](/wiki/Iceberg_sort_order)
+- [Compaction](/wiki/Compaction)
+- [Small files problem](/wiki/Small_files_problem)
+- [Predicate pushdown](/wiki/Predicate_pushdown)
+- [Partition pruning](/wiki/Partition_pruning)
+- [Bucketing](/wiki/Bucketing)
+
+## References
+
+<References />

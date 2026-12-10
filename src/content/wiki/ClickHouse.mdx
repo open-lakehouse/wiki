@@ -1,0 +1,91 @@
+---
+title: ClickHouse
+description: ClickHouse is an open source, column-oriented SQL database management system for online analytical processing, with table functions and engines that read Apache Iceberg, Delta Lake and Hudi tables.
+categories: [Query engines]
+verified:
+  date: "2026-12-08"
+  against: the ClickHouse documentation (What is ClickHouse, MergeTree family, the iceberg, deltaLake, hudi and s3 table functions, the Iceberg, DeltaLake and Hudi table engines, the DataLakeCatalog database engine, and the 26.11 and 26.8 LTS changelog), the ClickHouse company story page, and the ClickHouse/ClickHouse repository (LICENSE, README and releases)
+infobox:
+  type: software
+  developer: ClickHouse, Inc.
+  initial_release: "2016 (open source release)"
+  latest_release: "26.11 (stable line, patch 26.11.14.9); 26.8 (LTS line)"
+  latest_release_date: "2026-12-08"
+  written_in: C++
+  type_of: Column-oriented OLAP database management system
+  license: Apache License 2.0
+  website: "[clickhouse.com](https://clickhouse.com)"
+  repo: "[github.com/ClickHouse/ClickHouse](https://github.com/ClickHouse/ClickHouse)"
+  related: "[Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Hudi](/wiki/Apache_Hudi), [Unity Catalog](/wiki/Unity_Catalog), [StarRocks](/wiki/StarRocks), [Apache Doris](/wiki/Apache_Doris)"
+navbox: true
+---
+
+**ClickHouse** is an open source, column-oriented SQL database management system for online analytical processing (OLAP). It is available as open source software and as a cloud service, and it is licensed under the Apache License 2.0.<Ref name="about" url="https://clickhouse.com/docs/get-started/about/intro" title="What is ClickHouse?" publisher="ClickHouse" accessDate="2026-12-08" /><Ref name="license" url="https://github.com/ClickHouse/ClickHouse/blob/master/LICENSE" title="LICENSE" publisher="GitHub" accessDate="2026-12-08" /> In an [open lakehouse](/wiki/Open_lakehouse), it can query [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) and [Apache Hudi](/wiki/Apache_Hudi) tables that stay in object storage, and it can attach lakehouse catalogs as databases.
+
+## History
+
+ClickHouse's company timeline states that work began in 2009, when Alexey Milovidov and a team started an experimental project to generate analytical reports in real time from data that is not aggregated. ClickHouse was released as an open source project under the Apache 2 license in 2016. ClickHouse, Inc. was incorporated in Delaware in 2021.<Ref name="story" url="https://clickhouse.com/company/our-story" title="Our story" publisher="ClickHouse, Inc." accessDate="2026-12-08" />
+
+The repository's LICENSE file carries the notice "Copyright 2016-2026 ClickHouse, Inc.".<Ref name="license" />
+
+## Architecture
+
+In a column-oriented layout, the values of each column are stored one after another. The ClickHouse documentation explains that this makes column operations such as filters and aggregations faster than in a row-oriented database, while restoring single rows takes more work.<Ref name="about" />
+
+The MergeTree family is the most commonly used group of table engines. The documentation names ReplacingMergeTree and AggregatingMergeTree as examples of the family, which also includes SummingMergeTree, CollapsingMergeTree and VersionedCollapsingMergeTree. These engines are designed for high ingest rates and large volumes. Each insert creates a part, and a background process merges the parts.<Ref name="mergetree" url="https://clickhouse.com/docs/engines/table-engines/mergetree-family/mergetree" title="MergeTree table engine" publisher="ClickHouse, Inc." accessDate="2026-12-08" />
+
+## Lake formats in the table functions
+
+A table function reads external data as a table in a query, without creating a table first. ClickHouse has table functions for the common lake formats:<Ref name="iceberg-fn" url="https://clickhouse.com/docs/sql-reference/table-functions/iceberg" title="iceberg table function" publisher="ClickHouse, Inc." accessDate="2026-12-08" />
+
+- `iceberg`, with variants such as `icebergS3`, `icebergAzure` and `icebergHDFS`, for Apache Iceberg tables.
+- `deltaLake`, with variants such as `deltaLakeS3`, for Delta Lake tables.<Ref name="delta-fn" url="https://clickhouse.com/docs/sql-reference/table-functions/deltalake" title="deltaLake table function" publisher="ClickHouse, Inc." accessDate="2026-12-08" />
+- `hudi`, for Apache Hudi tables.<Ref name="hudi-fn" url="https://clickhouse.com/docs/sql-reference/table-functions/hudi" title="hudi table function" publisher="ClickHouse, Inc." accessDate="2026-12-08" />
+- `s3`, for files in S3 and S3-compatible storage.<Ref name="s3-fn" url="https://clickhouse.com/docs/sql-reference/table-functions/s3" title="s3 table function" publisher="ClickHouse, Inc." accessDate="2026-12-08" />
+
+ClickHouse also has table engines for the lake formats. The arguments of the Iceberg table engine match those of the corresponding table functions. The documentation also states that ClickHouse can create and evolve Iceberg schemas and write data to Iceberg tables, with limitations on some types and partition fields.<Ref name="iceberg-engine" url="https://clickhouse.com/docs/engines/table-engines/integrations/iceberg" title="Iceberg table engine" publisher="ClickHouse, Inc." accessDate="2026-12-08" />
+
+A query against an Iceberg table in S3 uses the `icebergS3` table function. The documentation gives this example:
+
+```sql
+SELECT *
+FROM icebergS3('http://test.s3.amazonaws.com/clickhouse-bucket/test_table', 'test', 'test');
+```
+
+## Catalogs with the DataLakeCatalog engine
+
+The DataLakeCatalog database engine maps a remote catalog to a ClickHouse database, so that its tables appear under `SHOW TABLES`. The catalog types are `glue`, `unity`, `rest` (Iceberg REST), `hive`, `onelake`, `delta_sharing` and `horizon`. The Iceberg, Unity and Glue catalogs are enabled by default. The documentation describes the Hive Metastore and Paimon REST catalogs as experimental and gives settings to enable them.<Ref name="dlc" url="https://clickhouse.com/docs/engines/database-engines/datalakecatalog" title="DataLakeCatalog" publisher="ClickHouse, Inc." accessDate="2026-12-08" />
+
+The documentation's Unity Catalog example creates a database over a Databricks Unity Catalog endpoint, with placeholders for the workspace and credentials:
+
+```sql
+CREATE DATABASE database_name
+ENGINE = DataLakeCatalog('https://<workspace>.cloud.databricks.com/api/2.1/unity-catalog')
+SETTINGS catalog_type = 'unity', use_unity_catalog_v2 = 1, warehouse = 'my_catalog', catalog_credential = '<client_id>:<client_secret>';
+
+SHOW TABLES FROM database_name;
+```
+
+With `use_unity_catalog_v2 = 1`, the unity catalog type serves both Delta Lake and Iceberg tables.<Ref name="dlc" />
+
+## Releases
+
+GitHub release tags carry a `-stable` or `-lts` suffix. The changelog designates the 26.8 line as LTS, with its first release on 27 August 2026. The 26.11 line first shipped on 24 November 2026.<Ref name="changelog" url="https://clickhouse.com/docs/whats-new/changelog" title="Changelog" publisher="ClickHouse, Inc." accessDate="2026-12-08" />
+
+On 8 December 2026, the newest stable build tagged on GitHub is v26.11.14.9-stable, and the newest LTS build is v26.8.59.11-lts.<Ref name="releases" url="https://github.com/ClickHouse/ClickHouse/releases" title="Releases" publisher="GitHub" accessDate="2026-12-08" />
+
+## Use in an open lakehouse
+
+ClickHouse reads lake tables through its table functions, table engines and DataLakeCatalog databases, and the documentation describes writes to Iceberg tables through the Iceberg table engine.<Ref name="iceberg-engine" /> Other analytical databases that also query lake tables through catalogs include [StarRocks](/wiki/StarRocks) and [Apache Doris](/wiki/Apache_Doris).
+
+## See also
+
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Hudi](/wiki/Apache_Hudi)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />

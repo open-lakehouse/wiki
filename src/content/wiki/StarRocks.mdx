@@ -1,0 +1,83 @@
+---
+title: StarRocks
+description: StarRocks is an open source MPP analytical database that uses a shared-nothing or shared-data architecture and queries data lakes through external catalogs.
+categories: [Query engines]
+verified:
+  date: "2026-12-08"
+  against: the StarRocks 4.1 documentation (architecture, catalog overview, Hive, Iceberg, Hudi, Delta Lake, Paimon and unified catalog pages, and version naming), the StarRocks GitHub repository at main (README, LICENSE, NOTICE, community/Technical_Charter.md), and its releases and commits
+infobox:
+  type: software
+  developer: StarRocks Project, a series of LF Projects, LLC
+  initial_release: "2021 (public repository created)"
+  latest_release: 4.1.8
+  latest_release_date: "2026-11-24"
+  written_in: C++ (backend) and Java (frontend)
+  type_of: MPP analytical database
+  license: Apache License 2.0
+  website: "[starrocks.io](https://www.starrocks.io)"
+  repo: "[github.com/StarRocks/starrocks](https://github.com/StarRocks/starrocks)"
+  related: "[Apache Doris](/wiki/Apache_Doris), [ClickHouse](/wiki/ClickHouse), [Trino](/wiki/Trino), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [Apache Hudi](/wiki/Apache_Hudi)"
+navbox: true
+---
+
+**StarRocks** is an open source MPP analytical database that accepts MySQL-protocol clients and standard SQL. It stores its own tables on local disks or on object storage, and it can also query data that stays in a data lake, through external catalogs for [Apache Iceberg](/wiki/Apache_Iceberg), Apache Hive, [Apache Hudi](/wiki/Apache_Hudi), [Delta Lake](/wiki/Delta_Lake) and Apache Paimon.<Ref name="arch" url="https://docs.starrocks.io/docs/introduction/Architecture" title="Architecture" publisher="StarRocks" accessDate="2026-12-08" /><Ref name="catalogs" url="https://docs.starrocks.io/docs/data_source/catalog/catalog_overview" title="Overview (catalogs)" publisher="StarRocks" accessDate="2026-12-08" /> The source is licensed under the Apache License 2.0, and the project is a series of LF Projects, LLC.<Ref name="readme" url="https://github.com/StarRocks/starrocks/blob/main/README.md" title="StarRocks README" publisher="GitHub" accessDate="2026-12-08" />
+
+## History
+
+The copyright notice in the repository's LICENSE file reads "Copyright 2021-present StarRocks, Inc.".<Ref name="license" url="https://github.com/StarRocks/starrocks/blob/main/LICENSE.txt" title="LICENSE.txt" publisher="GitHub" accessDate="2026-12-08" /> The public repository begins with a commit titled "Init commit", dated 4 September 2021.<Ref name="init" url="https://github.com/StarRocks/starrocks/commit/5fa55b8199f3b50fbb06ad686f979ec9d87da37d" title="Init commit" publisher="GitHub" date="2021-09-04" accessDate="2026-12-08" />
+
+The NOTICE file of the repository includes the notice of Apache Doris (incubating), whose notice states that it is based on source code originally developed by Baidu.<Ref name="notice" url="https://github.com/StarRocks/starrocks/blob/main/NOTICE.txt" title="NOTICE.txt" publisher="GitHub" accessDate="2026-12-08" /> The sources checked for this page do not date the work that preceded the public repository. The [Apache Doris](/wiki/Apache_Doris) article covers that project's own history.
+
+The project is governed under a Technical Charter, adopted on 14 February 2023, that establishes the StarRocks Project as a series of LF Projects, LLC.<Ref name="charter" url="https://github.com/StarRocks/starrocks/blob/main/community/Technical_Charter.md" title="Technical Charter" publisher="StarRocks Project" date="2023-02-14" accessDate="2026-12-08" /> The README describes the project as "A Linux Foundation project".<Ref name="readme" />
+
+## Architecture
+
+A StarRocks cluster has two kinds of node: frontends (FEs) and backends. There are two types of backend, BEs and CNs (compute nodes). BEs are deployed when data is kept on local storage, and CNs when data is kept on object storage or HDFS.<Ref name="arch" />
+
+StarRocks supports two architectures. In the shared-nothing architecture, each BE stores part of the data on its local disks and performs both storage and computation. In the shared-data architecture, all data is on object storage or HDFS, and each CN keeps only a cache on local storage.<Ref name="arch" />
+
+FEs keep a complete copy of the metadata, which is replicated with BerkeleyDB Java Edition. One FE acts as the leader, which reads and writes metadata; followers and observers read metadata and send writes to the leader.<Ref name="arch" />
+
+## External catalogs
+
+A catalog is a namespace that maps to either internal data or an external system. The internal catalog, named `default_catalog`, holds tables that StarRocks stores. External catalogs link StarRocks to a metastore, so that tables can be queried without loading them. The external catalog types are Hive, Iceberg, Hudi, Delta Lake, JDBC, Elasticsearch, Paimon and unified.<Ref name="catalogs" />
+
+The Hive catalog queries Hive tables without a manual table definition. It can also write Parquet files from 3.2 onward, and ORC and text files from 3.3 onward, into Hive tables with `INSERT INTO`.<Ref name="hive" url="https://docs.starrocks.io/docs/data_source/catalog/hive_catalog" title="Hive catalog" publisher="StarRocks" accessDate="2026-12-08" />
+
+The Iceberg catalog supports the Hive metastore, AWS Glue, REST and JDBC metastore types. With it, StarRocks can create and drop Iceberg databases and tables, and it can write Parquet-formatted Iceberg tables with `INSERT INTO` from version 3.1 onward. A REST catalog is configured with the catalog type and endpoint:<Ref name="iceberg" url="https://docs.starrocks.io/docs/data_source/catalog/iceberg" title="Iceberg catalog" publisher="StarRocks" accessDate="2026-12-08" />
+
+```sql
+CREATE EXTERNAL CATALOG iceberg_rest
+PROPERTIES
+(
+    "type" = "iceberg",
+    "iceberg.catalog.type" = "rest",
+    "iceberg.catalog.uri" = "<rest_server_api_endpoint>",
+    "iceberg.catalog.warehouse" = "<warehouse>"
+);
+```
+
+The Hudi catalog supports Copy On Write and Merge On Read tables, and its file format is Parquet.<Ref name="hudi" url="https://docs.starrocks.io/docs/data_source/catalog/hudi_catalog" title="Hudi catalog" publisher="StarRocks" accessDate="2026-12-08" /> The Delta Lake catalog reads Parquet-format Delta tables, and it supports Delta Lake catalogs from version 2.5 onward.<Ref name="delta" url="https://docs.starrocks.io/docs/data_source/catalog/deltalake_catalog" title="Delta Lake catalog" publisher="StarRocks" accessDate="2026-12-08" />
+
+The Paimon catalog is query-only. The documentation states that Paimon catalogs cannot be used to drop, delete or insert data.<Ref name="paimon" url="https://docs.starrocks.io/docs/data_source/catalog/paimon_catalog" title="Paimon catalog" publisher="StarRocks" accessDate="2026-12-08" /> The unified catalog, which presents Hive, Iceberg, Hudi, Delta Lake, Paimon and Kudu tables as one data source, is marked as a beta feature.<Ref name="unified" url="https://docs.starrocks.io/docs/data_source/catalog/unified_catalog" title="Unified catalog" publisher="StarRocks" accessDate="2026-12-08" />
+
+## Releases
+
+StarRocks version numbers follow MAJOR.MINOR.PATCH, with optional release candidate suffixes such as `rc01`.<Ref name="numbering" url="https://docs.starrocks.io/docs/maturity/release_numbering" title="Version naming" publisher="StarRocks" accessDate="2026-12-08" /> As of 8 December 2026, the release that GitHub marks as latest is 4.1.8, published on 24 November 2026. The 4.0 line received a later patch, 4.0.18, on 1 December 2026.<Ref name="releases" url="https://github.com/StarRocks/starrocks/releases" title="Releases" publisher="GitHub" accessDate="2026-12-08" />
+
+## Use in an open lakehouse
+
+In an [open lakehouse](/wiki/Open_lakehouse), StarRocks can query tables that other engines write, through a shared metastore, and it can also keep its own tables on local storage. The architecture documentation notes that local storage gives lower query latency for real-time queries, while shared-data mode keeps the data on object storage.<Ref name="arch" /> Other engines that read the same [open table formats](/wiki/Open_table_format) include [Trino](/wiki/Trino).
+
+## See also
+
+- [Apache Doris](/wiki/Apache_Doris)
+- [ClickHouse](/wiki/ClickHouse)
+- [Trino](/wiki/Trino)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Open table format](/wiki/Open_table_format)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />

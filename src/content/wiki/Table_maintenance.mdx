@@ -1,0 +1,50 @@
+---
+title: Table maintenance
+description: Table maintenance is the set of recurring jobs that keep a table in an open table format fast and its storage bounded, such as compaction, snapshot expiration, orphan file cleanup and metadata rewrites.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the maintenance, Spark procedures and configuration pages of the Apache Iceberg docs at tag apache-iceberg-1.12.0, the Delta Lake optimizations and utility command docs, DeltaConfig.scala at tag v4.4.1 of delta-io/delta, and the Apache Hudi 1.2.1 compaction, clustering and cleaning docs
+infobox:
+  type: concept
+  also_known_as: Table services (Hudi), table housekeeping
+  field: "[Open table formats](/wiki/Open_table_format)"
+  key_parts: "[Compaction](/wiki/Compaction), [snapshot expiration](/wiki/Snapshot_expiration), [orphan file](/wiki/Orphan_files) removal, metadata and manifest rewrites"
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) actions and procedures, [Delta Lake](/wiki/Delta_Lake) `OPTIMIZE` and `VACUUM`, [Apache Hudi](/wiki/Apache_Hudi) table services"
+  related: "[Small files problem](/wiki/Small_files_problem), [Data skipping](/wiki/Data_skipping), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)"
+navbox: true
+---
+
+**Table maintenance** is the set of recurring jobs that keep a table in an [open table format](/wiki/Open_table_format) fast and its storage bounded, such as [compaction](/wiki/Compaction), [snapshot expiration](/wiki/Snapshot_expiration), [orphan file](/wiki/Orphan_files) cleanup and metadata rewrites. Table formats never change a data file in place: every write adds files and a new version of the metadata, and old files stay for time travel and for readers still using an earlier version. Without maintenance, a table collects small files, old snapshots and unreferenced files. The [Apache Iceberg](/wiki/Apache_Iceberg) documentation lists snapshot expiration, removal of old metadata files and deletion of orphan files as recommended maintenance, and compaction and manifest rewrites as optional maintenance that some tables need.<Ref name="ice-maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (Apache Iceberg 1.12.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Apache Hudi](/wiki/Apache_Hudi) calls these jobs table services.<Ref name="hudi-compact" url="https://hudi.apache.org/docs/compaction" title="Compaction (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-08" />
+
+## Maintenance tasks by format
+
+| Task | What it does | Apache Iceberg | Delta Lake | Apache Hudi |
+|---|---|---|---|---|
+| [Compaction](/wiki/Compaction) | Rewrites small files into larger ones, optionally sorted | `rewrite_data_files` (bin-pack, sort, z-order)<Ref name="ice-proc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (Apache Iceberg 1.12.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | `OPTIMIZE`, `OPTIMIZE ZORDER BY`, auto compaction<Ref name="delta-opt" url="https://docs.delta.io/optimizations-oss/" title="Optimizations" publisher="Delta Lake" accessDate="2026-12-08" /> | Clustering service<Ref name="hudi-cluster" url="https://hudi.apache.org/docs/clustering" title="Clustering (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-08" /> |
+| Merging row-level changes | Folds delete or log files into data files | `rewrite_data_files` (delete thresholds), `rewrite_position_delete_files`<Ref name="ice-proc" /> | `REORG TABLE ... APPLY (PURGE)` rewrites files with [deletion vectors](/wiki/Deletion_vector); `OPTIMIZE` applies some of them<Ref name="delta-dv" url="https://docs.delta.io/delta-deletion-vectors/" title="What are deletion vectors?" publisher="Delta Lake" accessDate="2026-12-08" /> | Compaction service on merge-on-read tables<Ref name="hudi-compact" /> |
+| [Snapshot expiration](/wiki/Snapshot_expiration) | Drops old table versions and the files only they use | `expire_snapshots`<Ref name="ice-proc" /> | Log cleanup after checkpoints, then [`VACUUM`](/wiki/Delta_Lake_vacuum)<Ref name="delta-util" url="https://docs.delta.io/delta-utility/" title="Table utility commands" publisher="Delta Lake" accessDate="2026-12-08" /> | Cleaning service<Ref name="hudi-clean" url="https://hudi.apache.org/docs/cleaning" title="Cleaning (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-08" /> |
+| [Orphan file](/wiki/Orphan_files) removal | Deletes files no metadata refers to, such as those of failed writes | `remove_orphan_files`<Ref name="ice-proc" /> | `VACUUM`<Ref name="delta-util" /> | Not covered by the pages checked |
+| Metadata rewrites | Regroups or compacts metadata files | `rewrite_manifests`, metadata file cleanup<Ref name="ice-maint" /> | Checkpoints and log compaction<Ref name="delta-opt" /> | Metadata table compaction<Ref name="hudi-compact" /> |
+
+The defaults differ. Iceberg's `expire_snapshots` removes snapshots older than 5 days by default and keeps at least one, and `remove_orphan_files` considers only files older than 3 days.<Ref name="ice-proc" /> Delta Lake's `VACUUM` keeps files for 7 days by default, and log files are kept for 30 days (`delta.logRetentionDuration`) and deleted automatically after checkpoints.<Ref name="delta-util" /><Ref name="deltaconf" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/DeltaConfig.scala" title="DeltaConfig.scala (Delta Lake v4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" /> Hudi runs cleaning automatically after each commit, with the default policy `KEEP_LATEST_COMMITS` retaining 10 commits.<Ref name="hudi-clean" /><Ref name="hudi-conf" url="https://hudi.apache.org/docs/configurations" title="All Configurations (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-08" />
+
+## Order and safety
+
+Expiring snapshots is what makes old data files unreferenced, so it usually runs before file deletion: Iceberg deletes data files only once no remaining snapshot needs them, and Delta's `VACUUM` deletes files older than the retention threshold that the table no longer references.<Ref name="ice-maint" /><Ref name="delta-util" /> Both make time travel to the removed versions impossible.
+
+Removing files too early can corrupt a table. The Iceberg documentation warns that an orphan-file retention interval shorter than the longest running write can delete files of a write still in progress.<Ref name="ice-maint" /> Maintenance jobs also commit like any writer, so they can collide with concurrent writes; see [Commit conflict](/wiki/Commit_conflict).
+
+## See also
+
+- [Compaction](/wiki/Compaction)
+- [Snapshot expiration](/wiki/Snapshot_expiration)
+- [Orphan files](/wiki/Orphan_files)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+- [Delta Lake vacuum](/wiki/Delta_Lake_vacuum)
+- [Hudi clustering and compaction](/wiki/Hudi_clustering_and_compaction)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />

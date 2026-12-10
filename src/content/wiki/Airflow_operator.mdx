@@ -1,0 +1,90 @@
+---
+title: Airflow operator
+description: In Apache Airflow, an operator is a class that defines one kind of unit of work, and a task is an instance of an operator placed in a Dag; sensors and hooks are related kinds of building blocks.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Airflow 3.4.0 tag of apache/airflow (airflow-core/docs/core-concepts/operators.rst, sensors.rst, authoring-and-scheduling/connections.rst and deferring.rst, task-sdk/src/airflow/sdk/__init__.py and bases/operator.py, providers/standard operators and sensors, RELEASE_NOTES.rst) and the Airflow 3.4.0 documentation
+infobox:
+  type: concept
+  field: Workflow orchestration
+  key_parts: execute() method, task_id, template_fields, hooks, sensors (operators that wait), @task decorator
+  implementations: "[Apache Airflow](/wiki/Apache_Airflow)"
+  related: "[DAG (orchestration)](</wiki/DAG_(orchestration)>), [Deferrable operator](/wiki/Deferrable_operator), [Airflow Task SDK](/wiki/Airflow_Task_SDK), [Apache Airflow](/wiki/Apache_Airflow)"
+navbox: true
+---
+
+In [Apache Airflow](/wiki/Apache_Airflow), an **operator** is a class that defines one kind of unit of work, such as running a shell command; a **task** is an instance of an operator placed in a [Dag](</wiki/DAG_(orchestration)>).<Ref name="operators" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/operators.html" title="Operators (Airflow 3.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> An operator is conceptually a template for a predefined task, so a Dag declares its tasks by creating operator objects and setting their order.<Ref name="operators" />
+
+## Operators, tasks and Dags
+
+The documentation distinguishes the two terms. A *task* is the generic unit of execution of a Dag, while an *operator* is a reusable task template whose logic is already written and which needs only arguments.<Ref name="operators" /> The order of execution is set with dependency operators such as `>>`, as in `ping >> email`, which is the notation used in the Airflow documentation.<Ref name="operators" /> The Dag itself does not care what happens inside a task; it decides when tasks run and in what order.<Ref name="dag-concept" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/dags.html" title="Dags (Airflow 3.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Where operators live in Airflow 3
+
+In Airflow 3, the Task SDK package, imported as `airflow.sdk`, exports the base classes and the decorators that Dag authors use, including `DAG`, `BaseOperator`, `BaseSensorOperator`, `BaseHook`, `task`, `dag` and `Context`.<Ref name="sdk-init" url="https://raw.githubusercontent.com/apache/airflow/3.4.0/task-sdk/src/airflow/sdk/__init__.py" title="task-sdk/src/airflow/sdk/__init__.py (Airflow 3.4.0 tag)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> `BaseOperator` is defined in `airflow.sdk.bases.operator`, and custom operators subclass it.<Ref name="operator-src" url="https://raw.githubusercontent.com/apache/airflow/3.4.0/task-sdk/src/airflow/sdk/bases/operator.py" title="task-sdk/src/airflow/sdk/bases/operator.py (Airflow 3.4.0 tag)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The built-in operators and sensors are in the `apache-airflow-providers-standard` package, which Airflow 3.0 introduced for components that were previously bundled in `airflow-core`. Examples include `PythonOperator`, `BashOperator`, `ExternalTaskSensor` and `FileSensor`.<Ref name="release-notes" url="https://raw.githubusercontent.com/apache/airflow/3.4.0/RELEASE_NOTES.rst" title="RELEASE_NOTES.rst (Airflow 3.4.0 tag)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The standard package is at `airflow.providers.standard.operators`, for example `airflow.providers.standard.operators.bash.BashOperator`.<Ref name="operators" /> Operators for external systems, such as Spark, HTTP or SQL databases, are shipped in separate provider packages, each with its own version.<Ref name="operators" />
+
+## Sensors
+
+A **sensor** is an operator that does one thing: it waits for something to happen, then succeeds so that downstream tasks can run, or fails when a timeout is reached.<Ref name="sensors" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/sensors.html" title="Sensors (Airflow 3.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> All sensors inherit from `BaseSensorOperator`, which is implemented in the Task SDK. A sensor runs in `poke` mode by default, which holds a worker slot for its whole run; `reschedule` mode releases the slot between checks. A third option, a deferrable sensor, suspends the task entirely; see [Deferrable operator](/wiki/Deferrable_operator).<Ref name="sensors" />
+
+## Hooks
+
+A **hook** is a high-level interface to an external platform, which lets code talk to that platform without writing low-level API calls. Hooks read their credentials from a Connection, and they are often the building blocks that operators are built from.<Ref name="hooks" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/authoring-and-scheduling/connections.html" title="Connections & Hooks (Airflow 3.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Hooks are called from code, most often from the `execute` method of an operator.
+
+## The TaskFlow decorator
+
+The `@task` decorator, imported from `airflow.sdk`, turns a Python function into a task without writing an operator class. The Airflow documentation describes it as the TaskFlow equivalent of `PythonOperator`. It does not render Jinja templates in its arguments.<Ref name="operators" /> A decorated function cannot defer: the documentation states that deferral is available only to class-based operators.<Ref name="deferring" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/authoring-and-scheduling/deferring.html" title="Deferrable Operators & Triggers (Airflow 3.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Example
+
+The example below defines a small custom operator, a sensor from the standard provider in deferrable mode, and a TaskFlow task in one Dag. It uses only imports that exist in the Airflow 3.4.0 source.<Ref name="sdk-init" /><Ref name="timesensor" url="https://raw.githubusercontent.com/apache/airflow/3.4.0/providers/standard/src/airflow/providers/standard/sensors/time.py" title="providers/standard/src/airflow/providers/standard/sensors/time.py (Airflow 3.4.0 tag)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```python
+from collections.abc import Sequence
+from datetime import datetime, time
+
+from airflow.providers.standard.sensors.time import TimeSensor
+from airflow.sdk import DAG, BaseOperator, Context, task
+
+
+class GreetOperator(BaseOperator):
+    """Logs a greeting for a name that can be set with a Jinja template."""
+
+    template_fields: Sequence[str] = ("name",)
+
+    def __init__(self, *, name: str, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.name = name
+
+    def execute(self, context: Context) -> str:
+        self.log.info("Hello, %s", self.name)
+        return self.name
+
+
+@task
+def answer() -> int:
+    return 42
+
+
+with DAG(dag_id="operator_example", start_date=datetime(2026, 1, 1), schedule=None):
+    wait = TimeSensor(task_id="wait_for_morning", target_time=time(6, 0), deferrable=True)
+    greet = GreetOperator(task_id="greet", name="run on {{ ds }}")
+    wait >> greet
+    answer()
+```
+
+Defining `answer` at module level and calling it inside the `with DAG` block registers it as a task of that Dag. The `TimeSensor` defers to a `DateTimeTrigger` because `deferrable=True`, so it does not hold a worker slot while it waits.<Ref name="timesensor" />
+
+## See also
+
+- [DAG (orchestration)](</wiki/DAG_(orchestration)>)
+- [Deferrable operator](/wiki/Deferrable_operator)
+- [Airflow Task SDK](/wiki/Airflow_Task_SDK)
+- [Apache Airflow](/wiki/Apache_Airflow)
+
+## References
+
+<References />

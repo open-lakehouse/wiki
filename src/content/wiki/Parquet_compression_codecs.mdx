@@ -1,0 +1,84 @@
+---
+title: Parquet compression codecs
+description: Parquet compression codecs are the general-purpose compression algorithms, such as Snappy, gzip, LZ4 and Zstandard, that Apache Parquet applies to each encoded page, chosen per column chunk.
+categories: [Concepts, Glossary terms, Apache Parquet]
+verified:
+  date: "2026-12-08"
+  against: Compression.md, parquet.thrift and README.md at apache-parquet-format-2.14.0; ParquetWriter.java and the parquet-hadoop README at apache-parquet-1.18.2; docs/sql-data-sources-parquet.md at Apache Spark v4.3.0; properties.h, docs/source/cpp/parquet.rst and python/pyarrow/parquet/core.py at apache-arrow-26.0.1; the Apache Iceberg 1.12.0 configuration docs; the DuckDB 2.0 Parquet documentation; parquet.thrift at parquet-format-1.0.0, and the Snappy, LZ4 and Zstandard project READMEs; the example was run with PyArrow 26.0.0
+infobox:
+  type: concept
+  also_known_as: CompressionCodec (Parquet Thrift enum)
+  field: Data storage formats
+  key_parts: UNCOMPRESSED, SNAPPY, GZIP, LZO, BROTLI, LZ4 (deprecated), ZSTD, LZ4_RAW
+  implementations: "[Apache Parquet](/wiki/Apache_Parquet)"
+  related: "[Parquet encodings](/wiki/Parquet_encodings), [Parquet page and page index](/wiki/Parquet_page_and_page_index)"
+navbox: true
+---
+
+**Parquet compression codecs** are the general-purpose compression algorithms, such as Snappy, gzip, LZ4 and Zstandard, that [Apache Parquet](/wiki/Apache_Parquet) applies to each encoded page, chosen per column chunk. A codec runs after the [encoding](/wiki/Parquet_encodings) step: the encoded bytes of a data or dictionary page are passed to the compression library as they are, and the page header records the compressed and uncompressed sizes.<Ref name="comp" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/Compression.md" title="Parquet compression definitions (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The specification describes the codecs as covering different points on the spectrum between compression ratio and processing cost.<Ref name="comp" />
+
+## Codecs in the format
+
+| Codec (enum) | Added | Status | Defined by |
+|---|---|---|---|
+| `UNCOMPRESSED` (0) | 1.0 | Active | No-op |
+| `SNAPPY` (1) | 1.0 | Active | The Snappy format; the Snappy library is authoritative<Ref name="comp" /> |
+| `GZIP` (2) | 1.0 | Active | RFC 1952 (gzip, not zlib or raw deflate). Readers should accept pages with several gzip members, but writers should not produce them by default<Ref name="comp" /> |
+| `LZO` (3) | 1.0 | Active in the format; not supported by Arrow C++<Ref name="arrowdoc" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/docs/source/cpp/parquet.rst" title="Reading and writing Parquet files (Arrow C++, apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | The LZO library<Ref name="comp" /> |
+| `BROTLI` (4) | 2.4<Ref name="thrift" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/src/main/thrift/parquet.thrift" title="parquet.thrift (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Active | RFC 7932<Ref name="comp" /> |
+| `LZ4` (5) | 2.4<Ref name="thrift" /> | **Deprecated** | LZ4 with an undocumented framing inherited from the Hadoop compression library; implementations did not agree on it<Ref name="comp" /> |
+| `ZSTD` (6) | 2.4<Ref name="thrift" /> | Active | RFC 8878<Ref name="comp" /> |
+| `LZ4_RAW` (7) | 2.9<Ref name="thrift" /> | Active; replaces `LZ4` | The LZ4 block format<Ref name="comp" /> |
+
+The first four codecs are already in `parquet.thrift` at parquet-format 1.0.0.<Ref url="https://github.com/apache/parquet-format/blob/parquet-format-1.0.0/src/thrift/parquet.thrift" title="parquet.thrift (parquet-format 1.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> `LZ4_RAW` was added in parquet-format 2.9.0 by PARQUET-1996, which also deprecated `LZ4`.<Ref name="thrift" /><Ref name="changes" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/CHANGES.md" title="CHANGES.md (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The specification asks writers to deprecate `LZ4` in their user-facing APIs and point users to `LZ4_RAW`.<Ref name="comp" />
+
+## Trade-offs
+
+The codec projects describe their own aims:
+
+- **Snappy** does not aim for maximum compression; it aims for very high speed with reasonable compression.<Ref url="https://github.com/google/snappy/blob/main/README.md" title="Snappy README" publisher="Google" accessDate="2026-12-08" />
+- **LZ4** describes itself as a lossless algorithm with compression speed above 500 MB/s per core and a decoder that typically reaches RAM speed limits on multi-core systems.<Ref url="https://github.com/lz4/lz4/blob/dev/README.md" title="LZ4 README" publisher="LZ4 project" accessDate="2026-12-08" />
+- **Zstandard** targets real-time compression at zlib-level and better ratios, with a speed and ratio trade-off configurable in small steps through compression levels.<Ref name="zstd" url="https://github.com/facebook/zstd/blob/dev/README.md" title="Zstandard README" publisher="Meta Platforms" accessDate="2026-12-08" />
+- **gzip** and **Brotli** are standardized formats (RFC 1952 and RFC 7932) that the specification ties to the zlib and Brotli reference libraries.<Ref name="comp" />
+
+In practice the choice weighs storage and network cost against CPU time on write and read. Because Parquet [encodings](/wiki/Parquet_encodings) already remove much of the redundancy in a column, the gain from a heavier codec depends on the data, and is best measured on a sample of the real table. Some writers expose a level for the heavier codecs: parquet-java's `parquet.compression.codec.zstd.level` (default 3, range 1 to 22), and Iceberg's `write.parquet.compression-level`.<Ref name="pjreadme" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-hadoop/README.md" title="parquet-hadoop README (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="ice" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Defaults by writer
+
+| Writer | Default codec | Setting |
+|---|---|---|
+| parquet-java 1.18.2 (`ParquetWriter`) | `UNCOMPRESSED` | `parquet.compression`<Ref name="pjwriter" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ParquetWriter.java" title="ParquetWriter.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="pjreadme" /> |
+| Apache Spark 4.3.0 | `snappy` | `spark.sql.parquet.compression.codec`, or the `compression` write option<Ref name="spark" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-data-sources-parquet.md" title="Parquet Files (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Arrow C++ 26.0.1 | `UNCOMPRESSED` | `WriterProperties::compression`<Ref name="arrowprops" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/cpp/src/parquet/properties.h" title="parquet/properties.h (apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="arrowdoc" /> |
+| PyArrow 26.0.1 | `snappy` | `compression=` in `write_table` and `ParquetWriter`<Ref url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/python/pyarrow/parquet/core.py" title="pyarrow/parquet/core.py (apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Apache Iceberg 1.12.0 | `zstd` | `write.parquet.compression-codec`<Ref name="ice" /> |
+| DuckDB 2.0 | `snappy` | `COMPRESSION` option of `COPY`<Ref url="https://duckdb.org/docs/2.0/data/parquet/overview.html" title="Reading and Writing Parquet Files (DuckDB 2.0)" publisher="DuckDB" accessDate="2026-12-08" /> |
+
+Spark accepts `none`, `uncompressed`, `snappy`, `gzip`, `lzo`, `brotli`, `lz4`, `lz4_raw` and `zstd`; Brotli needs a Brotli codec to be installed.<Ref name="spark" />
+
+## Per-column codecs
+
+The codec is recorded in each column chunk's metadata (`ColumnMetaData.codec`), so one file can mix codecs.<Ref name="thrift" /> The format's motivation lists per-column compression as a design goal.<Ref name="readme" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/README.md" title="parquet-format README (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Arrow C++ lets a writer set a default codec and override it for named columns.<Ref name="arrowdoc" />
+
+```python
+import pyarrow.parquet as pq
+
+pq.write_table(
+    table,
+    "events.parquet",
+    compression={"payload": "zstd", "event_type": "snappy"},
+    compression_level={"payload": 9},
+)
+```
+
+## See also
+
+- [Parquet encodings](/wiki/Parquet_encodings)
+- [Parquet dictionary encoding](/wiki/Parquet_dictionary_encoding)
+- [Parquet page and page index](/wiki/Parquet_page_and_page_index)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Apache ORC](/wiki/Apache_ORC)
+
+## References
+
+<References />

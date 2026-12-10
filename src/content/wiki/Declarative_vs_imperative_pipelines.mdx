@@ -1,0 +1,71 @@
+---
+title: Declarative vs imperative pipelines
+description: A declarative data pipeline describes the datasets it should produce and the query that defines each one, and leaves the tool to work out order and execution; an imperative pipeline is a program or task graph that states the steps to run and the order to run them in.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; the dbt docs for ref, parse and compile; the SQLMesh docs at tag v0.236.4 (models overview, plans, glossary); the Airflow 3.4.0 docs (Dags, assets, best practices)
+infobox:
+  type: concept
+  field: Data engineering
+  key_parts: Dataset definitions, dependency graph inferred from queries, engine-managed execution
+  implementations: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [dbt](/wiki/dbt), [SQLMesh](/wiki/SQLMesh)"
+  related: "[Dry run (pipelines)](</wiki/Dry_run_(pipelines)>), [Apache Airflow](/wiki/Apache_Airflow), [Data lineage](/wiki/Data_lineage)"
+navbox: true
+---
+
+A **declarative data pipeline** describes the datasets it should produce and the query that defines each one, and leaves the tool to work out order and execution; an **imperative pipeline** is a program or task graph that states the steps to run and the order to run them in. [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [dbt](/wiki/dbt) and [SQLMesh](/wiki/SQLMesh) are declarative in this sense; a hand-written [Apache Spark](/wiki/Apache_Spark) job and an [Apache Airflow](/wiki/Apache_Airflow) Dag of tasks are imperative. The difference matters because a tool that knows what each dataset is built from can check, order and trace the pipeline before it runs.
+
+## What "declarative" means here
+
+In a declarative pipeline the unit is a dataset, not a step. The Spark Declarative Pipelines (SDP) guide puts it as defining "what tables should exist and what their contents should be", while SDP handles orchestration, compute management and error handling.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Dependencies are not written down separately: they follow from the queries. In SDP, a dataset that reads another dataset of the same pipeline depends on it, and SDP analyzes those dependencies to choose the order of execution and what runs in parallel.<Ref name="sdp" /> In dbt, each `ref()` call both compiles to a table name and adds an edge to the dependency graph that dbt uses to run models in order.<Ref name="ref" url="https://docs.getdbt.com/reference/dbt-jinja-functions/ref" title="About ref function" publisher="dbt Labs" accessDate="2026-12-08" /> SQLMesh parses each model's SQL to find its dependencies, so they need not be configured.<Ref name="sqlmesh" url="https://sqlmesh.readthedocs.io/en/stable/concepts/models/overview/" title="Models overview" publisher="SQLMesh documentation" accessDate="2026-12-08" />
+
+The word describes the pipeline definition, not the engine. A declarative tool still runs imperative steps underneath, such as `CREATE TABLE`, `INSERT` or `MERGE`; the point is that the tool, not the author, decides which ones to run.
+
+## What "imperative" means here
+
+In an imperative pipeline the author writes the steps and their order. A PySpark script reads, transforms and writes in the order of its code, and the engine knows the plan of each query but not the purpose of the script as a whole. An Airflow Dag is a graph of tasks whose dependencies are declared with `>>` and `<<` or with `set_upstream` and `set_downstream`. The Airflow docs say that the Dag "doesn't care about what is happening inside the tasks", only how to run them: their order, retries and schedule.<Ref name="dags" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/dags.html" title="Dags (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Airflow's data assets are a step toward the declarative side: a task can list the assets it updates in its `outlets`, and another Dag can be scheduled to run when an asset is updated. Airflow still makes no assumptions about the content or location of the data an asset's URI names.<Ref name="assets" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/authoring-and-scheduling/assets.html" title="Asset definitions (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Comparison
+
+|  | Declarative pipeline | Imperative pipeline |
+|---|---|---|
+| **Unit of definition** | A dataset and the query that fills it | A step or task and the code it runs |
+| **Dependencies** | Inferred from the queries (SDP references, dbt `ref()`, SQLMesh SQL parsing)<Ref name="sdp" /><Ref name="ref" /><Ref name="sqlmesh" /> | Written by the author (`>>` in Airflow, code order in a script)<Ref name="dags" /> |
+| **Execution order and parallelism** | Chosen by the tool from the dependency graph<Ref name="sdp" /> | Follows the declared order |
+| **Dry run** | Can resolve tables and columns before running, for example `spark-pipelines dry-run`<Ref name="sdp" /> | Can check that the code loads and the graph is acyclic; what a task does to data is only known when it runs<Ref name="bp" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/best-practices.html" title="Best Practices (Airflow 3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Lineage** | Table-level lineage is the dependency graph; SQL parsing can add column-level lineage<Ref name="sqlmeshui" url="https://sqlmesh.readthedocs.io/en/stable/guides/ui/" title="Browser UI guide" publisher="SQLMesh documentation" accessDate="2026-12-08" /> | Must be declared (for example Airflow asset outlets) or captured at run time<Ref name="assets" /> |
+| **Impact of a change** | The tool can list downstream datasets affected by a change, as in a SQLMesh plan<Ref name="plans" url="https://sqlmesh.readthedocs.io/en/stable/concepts/plans/" title="Plans" publisher="SQLMesh documentation" accessDate="2026-12-08" /> | Found by reading the code |
+| **Arbitrary side effects** | Limited; SDP evaluates definition code several times, so it should contain only what defines the dataset<Ref name="sdp" /> | Any code: API calls, file moves, notifications, calls to other systems |
+| **Typical tools** | SDP, dbt, SQLMesh | Spark jobs, Python scripts, Airflow tasks |
+
+## What a declarative pipeline buys
+
+**Dry runs that check the data model.** Because every query is known in advance, a declarative tool can resolve all of them without running them. SDP's dry run catches syntax errors, references to tables or columns that do not exist, and cyclic dependencies, without reading or writing data.<Ref name="sdp" /> See [dry run (pipelines)](</wiki/Dry_run_(pipelines)>).
+
+**Lineage for free.** The graph the tool builds to order the work is also a lineage graph. SQLMesh documents that its DAG lets it determine a model's lineage and its upstream and downstream dependencies.<Ref name="glossary" url="https://sqlmesh.readthedocs.io/en/stable/concepts/glossary/" title="Glossary" publisher="SQLMesh documentation" accessDate="2026-12-08" /> See [data lineage](/wiki/Data_lineage).
+
+**Ordering and incremental work.** The tool decides order and parallelism, and can decide how much to recompute. A SQLMesh plan classifies a change as breaking or non-breaking and backfills only the affected models.<Ref name="plans" /> SDP streaming tables process only new data as it arrives.<Ref name="sdp" />
+
+## What it costs
+
+A declarative tool can only do what its dataset model covers. Work that is not "build this table from that query", such as calling an external API, moving files or waiting for an event, belongs to an orchestrator or to code inside a task. Definition code must also be free of side effects, since the tool may evaluate it more than once.<Ref name="sdp" />
+
+## Use together
+
+The two styles are often combined. An imperative orchestrator schedules a declarative pipeline as one step and connects it to work outside it; the Airflow Spark provider's `SparkPipelinesOperator`, for example, runs or dry-runs an SDP pipeline as an Airflow task. See [Apache Airflow](/wiki/Apache_Airflow) for an example Dag. Because an orchestrator may retry or rerun any step, both styles depend on [idempotent](</wiki/Idempotency_(data_pipelines)>) writes.
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [dbt](/wiki/dbt)
+- [SQLMesh](/wiki/SQLMesh)
+- [Dry run (pipelines)](</wiki/Dry_run_(pipelines)>)
+- [Apache Airflow](/wiki/Apache_Airflow)
+- [Dagster](/wiki/Dagster)
+
+## References
+
+<References />

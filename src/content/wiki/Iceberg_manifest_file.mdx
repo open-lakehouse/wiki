@@ -1,0 +1,92 @@
+---
+title: Iceberg manifest file
+description: In Apache Iceberg, a manifest file is an immutable metadata file that lists a set of data files or delete files, with each file's partition values, column statistics and the snapshot that added or removed it.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Overview, Manifests, Manifest Lists, Snapshots, Scan Planning, Table Metadata, Metastore Tables) and at main commit 7c62568c67c8 (v4 manifests), and the maintenance, configuration, Spark procedures and Spark queries docs at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: Manifest; manifest list; metadata tree
+  field: Table formats
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg) format version 1"
+  key_parts: Table metadata file, manifest list, data and delete manifests, manifest entries with column statistics
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg)"
+  related: "[Iceberg snapshot](/wiki/Iceberg_snapshot), [Iceberg metadata tables](/wiki/Iceberg_metadata_tables), [Partition pruning](/wiki/Partition_pruning), [Predicate pushdown](/wiki/Predicate_pushdown)"
+navbox: true
+---
+
+In [Apache Iceberg](/wiki/Apache_Iceberg), a **manifest file** is an immutable metadata file that lists a set of data files or delete files, with each file's partition values, column statistics and the [snapshot](/wiki/Iceberg_snapshot) that added or removed it.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Manifests are the lowest level of a tree of metadata files: a table metadata file points to one **manifest list** per snapshot, and each manifest list points to the manifests that make up that snapshot. Query engines read this tree to plan a scan, using the statistics at each level to skip files that cannot match the query, without listing directories in storage.<Ref name="spec" />
+
+## The metadata tree
+
+An Iceberg table in format versions 1 to 3 has three kinds of metadata file above its data files.<Ref name="spec" />
+
+| Level | File | Format | What it holds |
+|---|---|---|---|
+| 1 | Table metadata file | JSON | Schemas, partition specs, sort orders, properties, the list of valid snapshots, branch and tag references |
+| 2 | Manifest list | Avro | One entry per manifest in a snapshot, with counts of added, existing and deleted files and rows, and a summary of each partition field's values |
+| 3 | Manifest | Avro | One entry per data file or delete file, with its partition tuple, record count, size and per-column statistics |
+
+<Ref name="spec" />
+
+The catalog keeps a pointer to the current table metadata file. A commit writes a new metadata file and asks the catalog to swap the pointer from the version it started from to the new one; with a metastore or database catalog, files are named `<V>-<random-uuid>.metadata.json`.<Ref name="spec" /> Each snapshot in the metadata file names its manifest list. Version 1 also allowed a snapshot to list its manifests directly; from version 2 the manifest list is required.<Ref name="spec" />
+
+## What a manifest contains
+
+Each manifest stores either data files or delete files, never both. Delete manifests are kept apart because they are read first during planning.<Ref name="spec" /> In format versions 1 to 3, all entries in a manifest use the same partition spec, and the manifest records that spec, its ID, the table schema, the format version and its content type (`data` or `deletes`) in the Avro file's key-value metadata.<Ref name="spec" />
+
+Each row of a manifest is a `manifest_entry`. Its `status` is 0 (existing), 1 (added) or 2 (deleted); deleted entries are informational and are not used in scans. The entry also holds the snapshot ID, the data sequence number and the file sequence number, and a `data_file` struct.<Ref name="spec" /> The `data_file` struct describes the file:
+
+- what it contains (data, position deletes or equality deletes), its path, file format and partition tuple;
+- its record count and size in bytes;
+- per-column statistics, stored in maps keyed by [field ID](/wiki/Field_ID): `column_sizes`, `value_counts`, `null_value_counts`, `nan_value_counts`, `lower_bounds` and `upper_bounds`;
+- optional `split_offsets` (for example the row group offsets of a Parquet file), `sort_order_id` and, for equality deletes, `equality_ids`.<Ref name="spec" />
+
+Writers decide how much of each column to record. In the Java library the `write.metadata.metrics.default` property sets the metrics mode for every column (`none`, `counts`, `truncate(length)` or `full`), and its default is `truncate(16)`, which keeps counts plus lower and upper bounds, with string and binary bounds truncated to a length of 16.<Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Sequence numbers and inheritance
+
+A new manifest is written before its commit has a sequence number, so entries for added files store `null`, and readers fill in the sequence number of the manifest from the manifest list.<Ref name="spec" /> If the commit has to be retried, only the manifest list needs to be rewritten with the new sequence number; the manifests themselves are reused. When an existing file is copied into a new manifest, its sequence numbers are written out explicitly so they never change.<Ref name="spec" /> The same mechanism assigns row IDs for [row lineage](/wiki/Iceberg_row_lineage) in format version 3.
+
+## How scan planning reads the tree
+
+Planning a scan starts from the table metadata, picks a snapshot (the current one, or another for [time travel](</wiki/Time_travel_(SQL)>)), and reads that snapshot's manifest list.<Ref name="spec" />
+
+1. **Skip manifests.** A manifest with no matching files can be skipped, judged by its file counts or by the partition summaries in the manifest list, which give each partition field's lower and upper bounds and whether it contains nulls or NaNs.<Ref name="spec" />
+2. **Filter by partition.** For each remaining manifest, the scan's row filter is turned into a filter on partition values, using the partition spec that wrote that manifest, not the table's current spec. This conversion is an *inclusive projection*: it may keep files without matching rows, but never drops a file that has them.<Ref name="spec" /> This is how [hidden partitioning](/wiki/Iceberg_hidden_partitioning) and [partition evolution](/wiki/Iceberg_partition_evolution) work without partition columns in queries.
+3. **Filter by column statistics.** Data and delete files are then filtered by the column bounds and counts in their entries.<Ref name="spec" />
+4. **Attach deletes.** Matching delete files and deletion vectors are assigned to the data files they apply to, by partition and sequence number.<Ref name="spec" />
+
+Because manifests are not tied to partitions, a manifest can cover any subset of the table. The spec gives three reasons for splitting a snapshot across several manifests: an append can add a new manifest instead of rewriting one (a "fast append"), a table can hold files from several partition specs, and a large table's planning can be run in parallel.<Ref name="spec" />
+
+## Maintaining manifests
+
+Manifests can drift out of line with how a table is queried. The Iceberg maintenance guide notes that manifests are compacted in the order they are added, which suits queries when the write pattern matches the filters, for example hourly data written as it arrives and queried by time range. When it does not, the `rewrite_manifests` procedure regroups data file entries; by default it sorts them by the fields of the partition spec.<Ref name="maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures).
+
+The `manifests` and `entries` [metadata tables](/wiki/Iceberg_metadata_tables) show a table's current manifests and manifest entries:<Ref name="queries" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```sql
+-- Spark SQL with an Iceberg catalog
+SELECT path, partition_spec_id, added_data_files_count, existing_data_files_count
+FROM demo.db.events.manifests;
+
+SELECT status, sequence_number, data_file.file_path, data_file.record_count
+FROM demo.db.events.entries;
+```
+
+## Changes in format version 4
+
+The spec on the `main` branch, for format version 4 (still in development), changes the tree. The snapshot's root file becomes a manifest itself, called the root manifest, which can list data files directly as well as leaf manifests. Both are stored as Parquet instead of Avro, and one v4 manifest may hold files written with different partition specs.<Ref name="specmain" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In v4, column statistics move from the maps keyed by field ID into a typed `content_stats` struct.<Ref name="spec" /> See [Iceberg table spec versions](/wiki/Iceberg_table_spec_versions).
+
+## See also
+
+- [Iceberg snapshot](/wiki/Iceberg_snapshot)
+- [Iceberg metadata tables](/wiki/Iceberg_metadata_tables)
+- [Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning)
+- [Partition pruning](/wiki/Partition_pruning)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />

@@ -1,0 +1,67 @@
+---
+title: TPC-DS
+description: TPC-DS is a decision support benchmark from the Transaction Processing Performance Council (TPC) that models a retailer selling through stores, catalogs and the web, and measures how a system loads data, runs 99 query templates and applies data maintenance.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the TPC-DS Standard Specification 4.0.0 (November 2024), the TPC-DS home page, the TPC current specifications page, the TPC Fair Use quick reference (2019-06-05), and the TPC-DS test resources and TPCDSQuerySuite.scala at the v4.3.0 tag of apache/spark
+infobox:
+  type: concept
+  also_known_as: TPC Benchmark DS
+  field: Database benchmarking, decision support
+  introduced: Transaction Processing Performance Council
+  key_parts: Snowflake schema (7 fact tables, 17 dimension tables), 99 query templates, data maintenance functions, QphDS@SF metric
+  related: "[TPC-H](/wiki/TPC-H), [ClickBench](/wiki/ClickBench), [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>)"
+navbox: true
+---
+
+**TPC-DS** is a decision support benchmark from the Transaction Processing Performance Council (TPC) that models a retailer selling through stores, catalogs and the web, and measures how a system loads data, runs 99 query templates and applies data maintenance.<Ref name="spec" url="https://www.tpc.org/TPC_Documents_Current_Versions/pdf/TPC-DS_v4.0.0.pdf" title="TPC Benchmark DS Standard Specification, Version 4.0.0" publisher="Transaction Processing Performance Council" date="2024-11" accessDate="2026-12-08" /> TPC-DS queries are used to compare SQL engines on analytical work, including lakehouse engines such as [Apache Spark](/wiki/Apache_Spark) and [Trino](/wiki/Trino). Only results audited and published by the TPC are official TPC-DS results; other runs are "derived" from it, so reading them well means knowing what the specification requires.
+
+## What TPC-DS measures
+
+The TPC-DS schema is a snowflake schema with seven fact tables and 17 dimension tables. The fact tables are a sales table and a returns table for each of the three channels (store, catalog, web), plus one inventory table; each dimension has a single-column surrogate key that the fact tables join on.<Ref name="spec" /> Some dimensions keep history as several rows per business key with validity dates (the item dimension is an example), so queries see the dimension values that were current when each sale happened.<Ref name="spec" />
+
+The workload mixes four classes of query: reporting, ad hoc, iterative OLAP and data mining. To combine reporting and ad hoc queries in one benchmark, the specification splits the schema. The catalog channel, about 40% of the data, is the "reporting" part, where the system may be tuned with auxiliary structures; the store and web channels are the "ad hoc" part, where it may not.<Ref name="spec" /> Query text comes from 99 templates that the `dsqgen` tool fills with random substitution parameters, so the exact queries are not known before the run.<Ref name="spec" /> Some templates, such as query 14, run several iterations; test suites often split these into separate queries (14a and 14b).<Ref name="spec" /><Ref name="spark-res" url="https://github.com/apache/spark/tree/v4.3.0/sql/core/src/test/resources/tpcds" title="sql/core/src/test/resources/tpcds (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## How a run is structured
+
+A compliant run executes, in order, a database load test, a power test (one query stream), throughput test 1 (several concurrent streams), data maintenance test 1, throughput test 2 and data maintenance test 2.<Ref name="spec" /> Data maintenance applies inserts and deletes to the fact tables, so the system has to answer queries while also changing the data, as a real warehouse does.
+
+The scale factor sets the data size. The valid scale factors for a published result are 1 TB, 3 TB, 10 TB, 30 TB and 100 TB, and SF is roughly the number of gigabytes of raw data.<Ref name="spec" />
+
+## Metrics
+
+TPC-DS defines three primary metrics: performance, QphDS@SF (queries per hour at scale factor); price-performance, $/kQphDS@SF; and the system availability date.<Ref name="spec" /> QphDS@SF combines the elapsed times of the power test, both throughput tests, both data maintenance tests and part of the load, so a system cannot score well on query speed alone.<Ref name="spec" /> Load time and the power and throughput elapsed times are reported as secondary metrics.<Ref name="spec" />
+
+## Version 4
+
+Version 4.0.0 of the specification, dated November 2024, is the current version.<Ref name="specs" url="https://www.tpc.org/tpc_documents_current_versions/current_specifications5.asp" title="TPC Current Specifications" publisher="Transaction Processing Performance Council" accessDate="2026-12-08" /> It adds a Dynamic Pricing Model for consumption-priced cloud systems: the price is the cost of everything used during a pricing period, defined as the load time plus the duration of the power, throughput and data maintenance tests. The TPC states that version 4 results are not comparable with results from any earlier version.<Ref name="home" url="https://www.tpc.org/tpcds/" title="TPC-DS Homepage" publisher="Transaction Processing Performance Council" accessDate="2026-12-08" />
+
+## Official and derived results
+
+An official TPC-DS result is audited and published by the TPC. Under the TPC's fair use policy, any other use, including an unaudited run, a run on software that is not commercially available, or a run of a modified kit, is a non-TPC benchmark. Such a result must be described as "derived from TPC-DS", must carry the TPC's disclaimer that it is not comparable to published TPC-DS results, may not use the TPC's metric names, and should disclose the test environment and every deviation from the specification. Comparing a derived result with an official TPC result is prohibited.<Ref name="fair" url="https://www.tpc.org/TPC_Documents_Current_Versions/pdf/Fair_Use_Quick_Reference_v1.0.0.pdf" title="Fair Use of TPC Benchmarks (quick reference)" publisher="Transaction Processing Performance Council" date="2019-06-05" accessDate="2026-12-08" />
+
+## Common pitfalls
+
+- **Treating a derived run as a TPC-DS result.** Vendor and community runs of TPC-DS queries are almost always derived, and the fair use rules exist so that readers can tell them apart.<Ref name="fair" />
+- **Reporting only query times.** A run that times only the 99 queries in one stream leaves out the throughput tests, data maintenance and load that the primary metric includes.<Ref name="spec" />
+- **Undisclosed deviations.** Changes to the schema, query text, data maintenance or run rules change what is measured. The fair use rules ask that they be listed, along with the hardware and configuration of each system compared.<Ref name="fair" />
+- **Small or non-standard scale factors.** A run at 1 GB or 100 GB is useful for development but is not a valid scale factor for publication, and can be dominated by fixed overheads rather than by scan and join performance.<Ref name="spec" />
+- **Tuning the ad hoc part.** The specification allows auxiliary structures only on the reporting part of the schema; precomputing results for the store and web channels changes what the benchmark tests.<Ref name="spec" />
+- **Comparing across versions.** Version 4 results are not comparable with earlier ones.<Ref name="home" />
+
+## Use in open source engines
+
+Open source engines use the TPC-DS queries as regression tests as well as for performance work. For example, Apache Spark's test suite includes the TPC-DS query set and checks that every query can be analyzed, optimized and compiled.<Ref name="spark-suite" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/test/scala/org/apache/spark/sql/TPCDSQuerySuite.scala" title="TPCDSQuerySuite.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Such tests check correctness and plan quality; they are not benchmark results.
+
+## See also
+
+- [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>)
+- [TPC-H](/wiki/TPC-H)
+- [ClickBench](/wiki/ClickBench)
+- [Query performance tuning](/wiki/Query_performance_tuning)
+- [Cost-based optimizer (Spark)](</wiki/Cost-based_optimizer_(Spark)>)
+
+## References
+
+<References />

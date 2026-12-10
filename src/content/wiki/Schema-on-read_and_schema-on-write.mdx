@@ -1,0 +1,76 @@
+---
+title: Schema-on-read and schema-on-write
+description: Schema-on-write checks each record against a declared schema when it is written; schema-on-read stores records as they are and applies a schema only when they are read.
+categories: [Concepts, Glossary terms, Table formats, Apache Spark]
+verified:
+  date: "2026-12-08"
+  against: the Delta Lake batch reads and writes documentation (schema validation and schema evolution sections), the Apache Iceberg evolution page, Spark writes page and table spec (schemas and data types), and the Apache Spark 4.3.0 JSON and CSV data source documentation
+infobox:
+  type: concept
+  also_known_as: Schema on write, schema on read
+  field: Data storage and processing
+  key_parts: A declared table schema or a schema supplied or inferred by the reader; a check at write time or at read time
+  implementations: "[Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg), [Apache Spark](/wiki/Apache_Spark)"
+  related: "[Open table format](/wiki/Open_table_format), [Apache Parquet](/wiki/Apache_Parquet), [Medallion architecture](/wiki/Medallion_architecture)"
+navbox: true
+---
+
+**Schema-on-write** checks each record against a declared schema when the record is written, and **schema-on-read** stores records without that check and applies a schema only when the records are read.<Ref name="delta-batch" url="https://docs.delta.io/latest/delta-batch.html" title="Table batch reads and writes" publisher="Delta Lake" accessDate="2026-12-08" /><Ref name="spark-json" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-json.html" title="JSON Files (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The two terms describe when the schema is checked. Both approaches still have a schema.
+
+## Schema-on-write in table formats
+
+[Delta Lake](/wiki/Delta_Lake) validates every DataFrame write against the table's schema. A DataFrame write is compatible only if all its columns exist in the table and their data types match. If the DataFrame has a column that the table does not have, Delta Lake raises an exception.<Ref name="delta-batch" /> Column names that differ only in case are also rejected.
+
+[Apache Iceberg](/wiki/Apache_Iceberg) validates Spark writes against the table's current schema. Automatic merging of new columns is opt-in: Iceberg performs it only when the table property `write.spark.accept-any-schema` is set to `true` and the writer sets the `mergeSchema` option.<Ref name="iceberg-writes" url="https://iceberg.apache.org/docs/latest/spark-writes/" title="Spark Writes" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```python
+# Delta Lake: raises an exception if df has a column that the table does not have,
+# unless schema evolution is enabled for this write
+df.write.format("delta").mode("append").save("/tables/events")
+```
+
+## Schema evolution is a separate step
+
+Under schema-on-write, a schema change is a separate DDL statement or an opt-in write option. Delta Lake supports `ALTER TABLE ... ADD COLUMNS` and, for individual writes, schema evolution through the `mergeSchema` option or, in Delta Lake 4.3 and later, `WITH SCHEMA EVOLUTION`.<Ref name="delta-batch" /> Iceberg supports add, drop, rename, type widening and reordering of columns, including nested fields. Iceberg tracks each column by a unique ID, and a schema update is a metadata change, so no data files are rewritten.<Ref name="iceberg-evolution" url="https://iceberg.apache.org/docs/latest/evolution/" title="Evolution" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Schema-on-read in data files
+
+A file format that stores records as text, such as JSON or CSV, does not carry a type for each column in the way a table does. Spark reads such files by applying a schema at read time. For JSON, Spark SQL infers the schema of the dataset when no schema is given; the `samplingRatio` option sets the fraction of input objects used for inference.<Ref name="spark-json" /> For CSV, inference is controlled by the `inferSchema` option, which is `false` by default; when it is enabled, Spark makes an extra pass over the data.<Ref name="spark-csv" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-csv.html" title="CSV Files (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```python
+# Schema-on-read: Spark infers the schema from the JSON files when they are read
+inferred = spark.read.json("/data/events/")
+
+# The reader can supply the schema instead, so the types come from the schema
+# and not from a sample of the data
+from pyspark.sql.types import StructType, StructField, LongType, StringType
+schema = StructType([StructField("id", LongType()), StructField("action", StringType())])
+events = spark.read.schema(schema).json("/data/events/")
+```
+
+## Trade-offs
+
+| | Schema-on-write (table format) | Schema-on-read (files read by Spark) |
+|---|---|---|
+| When the schema is checked | When rows are written | When files are read |
+| Where the schema comes from | The table's schema | Supplied by the reader, or inferred from a sample (JSON) or a pass over the data (CSV with `inferSchema`) |
+| Unexpected columns | Delta Lake raises an exception; Iceberg merges new columns only when configured | Read as they appear in the inferred or supplied schema |
+| Schema change | An explicit DDL or an opt-in write option | No change to the files; the schema applies to the next read |
+
+Schema-on-write moves errors to the producer, which sees a failed write before bad data is committed. Schema-on-read accepts data without a prior agreement, but inference depends on the records that were sampled, so the same files can produce different types if the sample changes.<Ref name="spark-json" />
+
+## What the terms do not mean
+
+Schema-on-read does not mean that the data has no types. The schema is still applied; only the moment changes. Schema-on-write also does not stop a table from changing: a table with schema-on-write can evolve, but each change is made by a DDL statement or an opt-in write option.
+
+## See also
+
+- [Open table format](/wiki/Open_table_format)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Apache Spark](/wiki/Apache_Spark)
+- [Medallion architecture](/wiki/Medallion_architecture)
+
+## References
+
+<References />

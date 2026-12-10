@@ -1,0 +1,104 @@
+---
+title: Iceberg sort order
+description: In Apache Iceberg, a sort order is table metadata that says how rows should be ordered within data files when they are written. Writers use the table's default sort order, and each data file records the order it was written with.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Sorting, Manifests, Appendix C), the evolution, Spark DDL, Spark writes and Spark procedures docs at apache-iceberg-1.12.0, the Iceberg 0.14.0 and 1.12.0 release notes, the Trino 484 Iceberg connector docs, and the Delta Lake optimization and liquid clustering docs
+infobox:
+  type: concept
+  also_known_as: Write order; table sort order
+  field: Table formats; data layout
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg) format version 1"
+  key_parts: Sort order ID, sort fields (source column, transform, direction, null order), default-sort-order-id, per-file sort_order_id
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg); [Trino](/wiki/Trino) (sorted_by)"
+  related: "[Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning), [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures), [Z-ordering](/wiki/Z-ordering), [Liquid clustering](/wiki/Liquid_clustering), [Predicate pushdown](/wiki/Predicate_pushdown)"
+navbox: true
+---
+
+In [Apache Iceberg](/wiki/Apache_Iceberg), a **sort order** is part of a table's metadata that says how rows should be ordered within data files when they are written. A table can declare several sort orders and names one as its default, and each data file records in its [manifest](/wiki/Iceberg_manifest_file) entry the ID of the sort order it was written with.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Sorting places rows with similar values together, which tightens the column bounds stored for each file and lets engines skip more files when a query filters on the sorted columns; the Trino documentation notes that sorting helps most when the sorted columns have high cardinality and are used in selective filters.<Ref name="trino" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> The sort order is a write-side setting: it does not guarantee the order of query results.<Ref name="ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## What a sort order contains
+
+A sort order has an ID and an ordered list of sort fields. Each sort field has:<Ref name="spec" />
+
+- a source column ID, or several in format version 3 for multi-argument transforms;
+- a transform, the same set used for [partitioning](/wiki/Iceberg_hidden_partitioning), so a table can sort by `day(ts)` or `bucket(16, id)` as well as by a plain column;
+- a direction, `asc` or `desc`;
+- a null order, `nulls-first` or `nulls-last`.
+
+Order ID 0 is reserved for "unsorted". The table metadata lists all sort orders and a `default-sort-order-id`; data and equality delete files store a `sort_order_id`, and a missing or unknown ID means the file is treated as unsorted.<Ref name="spec" /> Position delete files are always sorted by file path and position instead of by a table order.<Ref name="spec" /> For floating-point values the spec fixes the order as `-NaN` &lt; `-Infinity` &lt; negative values &lt; `-0` &lt; `0` &lt; positive values &lt; `Infinity` &lt; `NaN`.<Ref name="spec" />
+
+Writers should sort new data by the default order, but are not required to when that would be too expensive; the spec gives streaming writes as an example.<Ref name="spec" /> Like the partition spec, the sort order can be changed later without rewriting data: old files keep the order they were written with.<Ref name="evolution" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/evolution.md" title="Evolution (docs/docs/evolution.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Setting the write order in Spark
+
+With the Iceberg Spark SQL extensions, `ALTER TABLE ... WRITE ORDERED BY` sets the table's sort order. Some Spark operations, such as `MERGE INTO`, then sort data by it on write.<Ref name="ddl" />
+
+```sql
+-- global ordering across tasks, like ORDER BY in an INSERT
+ALTER TABLE prod.db.sample WRITE ORDERED BY category ASC NULLS LAST, id DESC;
+
+-- order within each task only, distributed by partition
+ALTER TABLE prod.db.sample WRITE DISTRIBUTED BY PARTITION LOCALLY ORDERED BY category, id;
+
+-- remove the sort order
+ALTER TABLE prod.db.sample WRITE UNORDERED;
+```
+
+<Ref name="ddl" />
+
+`WRITE ORDERED BY` asks for a global ordering, in which rows are ordered across tasks. `LOCALLY ORDERED BY` only orders rows within each task, which is cheaper. `WRITE DISTRIBUTED BY PARTITION` asks for each partition to be handled by one writer.<Ref name="ddl" /> The Java API changes the order with `Table.replaceSortOrder()`.<Ref name="evolution" />
+
+## Sort order and write distribution
+
+In Spark, the sort order works together with the table property `write.distribution-mode`, which decides how rows are shuffled to write tasks before they are written:<Ref name="writes" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-writes.md" title="Spark Writes (docs/docs/spark-writes.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Mode | What Spark does | Result |
+|---|---|---|
+| `none` | No shuffle | Data must already be sorted by partition, or written with the fanout writer |
+| `hash` | Hash-shuffles rows by partition value | Each partition's rows go to few tasks; the default from Iceberg 1.2.0 |
+| `range` | Samples the data, then range-shuffles by partition and sort columns | Data is clustered by partition and globally sorted; used by default when the table has a sort order |
+
+<Ref name="writes" />
+
+The `range` mode costs an extra sampling stage, but the global order can help reads that filter on the sorted columns.<Ref name="writes" />
+
+## Sorting during compaction: sort, Z-order and Hilbert
+
+Writes that cannot sort, such as streaming appends, leave unsorted files behind. Iceberg's `rewrite_data_files` procedure can sort them later. Its `sort` strategy rewrites files ordered by the table's sort order or by a `sort_order` argument.<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A plain multi-column sort clusters well on the first column but less on later ones. For filters on several columns at once, the `sort_order` can instead be a space-filling curve:
+
+- `zorder(c1, c2, ...)` interleaves the bits of the columns into a Z-order value. It was added in Iceberg 0.14.0, released 16 July 2022.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-08" /> For strings and binary values, only the first `var-length-contribution` bytes (default 8) take part.<Ref name="procs" />
+- `hilbert(c1, c2, ...)` clusters on a Hilbert curve, in which every column contributes its full 8-byte width. It was added for Spark 4.1 in Iceberg 1.12.0.<Ref name="procs" /><Ref name="releases" />
+
+`zorder()` and `hilbert()` cannot be combined with each other or with ordinary sort columns in one `sort_order`.<Ref name="procs" />
+
+```sql
+CALL prod.system.rewrite_data_files(table => 'db.sample', strategy => 'sort', sort_order => 'id DESC NULLS LAST, name ASC NULLS FIRST');
+CALL prod.system.rewrite_data_files(table => 'db.sample', strategy => 'sort', sort_order => 'zorder(c1, c2)');
+CALL prod.system.rewrite_data_files(table => 'db.sample', strategy => 'sort', sort_order => 'hilbert(c1, c2)');
+```
+
+<Ref name="procs" />
+
+A Z-order or Hilbert rewrite is a compaction choice. It does not change the table's declared sort order, so later writes still use the default order.
+
+## In other engines
+
+The Trino 484 Iceberg connector sets a table's sort order with the `sorted_by` table property, for example `sorted_by = ARRAY['order_date']`. Trino sorts the contents of each file it writes, not the dataset as a whole, and its `optimize` command rewrites files using the table's sort order by default.<Ref name="trino" />
+
+## Compared with clustering in other formats
+
+Iceberg's approach separates two ideas that [Delta Lake](/wiki/Delta_Lake) handles with different features. In Iceberg, the sort order is declared table metadata used at write time, and multi-dimensional clustering (Z-order, Hilbert) is an option of a compaction job. Delta Lake has `OPTIMIZE ... ZORDER BY` for compaction-time Z-ordering, and, from Delta Lake 3.1.0, [liquid clustering](/wiki/Liquid_clustering) for clustering columns that are declared on the table and can be changed without rewriting existing data.<Ref url="https://docs.delta.io/optimizations-oss/" title="Optimizations (Z-Ordering)" publisher="Delta Lake" accessDate="2026-12-08" /><Ref url="https://docs.delta.io/delta-clustering/" title="Use liquid clustering for Delta tables" publisher="Delta Lake" accessDate="2026-12-08" /> See [Z-ordering](/wiki/Z-ordering).
+
+## See also
+
+- [Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+- [Small files problem](/wiki/Small_files_problem)
+- [Predicate pushdown](/wiki/Predicate_pushdown)
+- [Apache Parquet](/wiki/Apache_Parquet)
+
+## References
+
+<References />

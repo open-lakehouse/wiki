@@ -1,0 +1,119 @@
+---
+title: Iceberg view spec
+description: The Iceberg view spec is the Apache Iceberg specification for storing SQL view definitions as versioned metadata files, so that a view created in one query engine can be read and changed by another.
+categories: [Concepts, Glossary terms, Table formats, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: format/view-spec.md, open-api/rest-catalog-open-api.yaml and docs/docs/spark-ddl.md at tag apache-iceberg-1.12.0, apache/iceberg pull request #3188, the Apache Iceberg release notes (1.5.0 to 1.12.0), and the Trino 484 Iceberg connector and metastore documentation
+infobox:
+  type: concept
+  also_known_as: Iceberg views, view format
+  field: Table formats
+  introduced: Specification merged April 2022; catalog and Spark SQL support in Apache Iceberg 1.5.0
+  key_parts: View metadata file, versions, SQL representations with a dialect, default catalog and namespace, version log
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) (Java library, Spark and Flink integrations), [Trino](/wiki/Trino)"
+  related: "[Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Data catalog](/wiki/Data_catalog), [Open table format](/wiki/Open_table_format)"
+navbox: true
+---
+
+The **Iceberg view spec** is the [Apache Iceberg](/wiki/Apache_Iceberg) specification for storing SQL view definitions as versioned metadata files, so that a view created in one query engine can be read and changed by another.<Ref name="viewspec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/view-spec.md" title="Iceberg View Spec (format/view-spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Engines such as [Trino](/wiki/Trino) and [Apache Spark](/wiki/Apache_Spark) each have their own way of storing views in a metastore, so a view created in one engine usually cannot be read by the other, even when both share the same metastore and storage. The view spec defines a common metadata format for views, in the same way that the table spec does for tables.<Ref name="viewspec" />
+
+## What a view is here
+
+A view stores a query, not data. The query runs each time another query refers to the view.<Ref name="viewspec" /> An Iceberg view therefore has no data files, manifests or snapshots; it has a schema, a list of versions of its definition and a history of which version was current when.
+
+## How it works
+
+View metadata follows the pattern of Iceberg table metadata. Each change writes a new JSON metadata file that completely replaces the previous one, and the change is committed by atomically swapping the view's metadata pointer in the catalog from the old file to the new one. Readers keep using the version they loaded until they refresh. Writers work optimistically: they assume the pointer will not change before they commit.<Ref name="viewspec" />
+
+The metadata file contains:<Ref name="viewspec" />
+
+| Field | Meaning |
+|---|---|
+| `view-uuid` | Identifies the view; an implementation must fail if the UUID changes after a refresh |
+| `format-version` | The view format version; must be 1 |
+| `location` | Base location, used to place metadata files |
+| `schemas` | Known schemas of the view |
+| `current-version-id` | The version in use |
+| `versions` | Known versions of the view definition; how many are kept is set by the view property `version.history.num-entries` |
+| `version-log` | A timestamp and `version-id` for each change of the current version |
+| `properties` | Optional string properties, such as `comment` |
+
+Each **version** has a `version-id`, a `schema-id`, a creation timestamp, a `summary` map (commonly `engine-name` and `engine-version`), a list of `representations`, an optional `default-catalog` and a required `default-namespace`.<Ref name="viewspec" /> Versions are immutable: changing the definition, or adding a representation, creates a new version.<Ref name="viewspec" />
+
+Because the version log records each change of the current version, the view's history can be reconstructed, and a version can appear more than once in the log when the view is rolled back to it.<Ref name="viewspec" />
+
+## Representations and dialects
+
+The view definition is stored as one or more **representations**. The only type the spec defines is `sql`: a SQL `SELECT` statement with a `dialect` field naming the SQL dialect it is written in, for example `spark` or `trino`.<Ref name="viewspec" />
+
+A version may have several SQL representations, but only one per dialect, and all representations of a version must express the same definition. Engines are free to choose which representation to use.<Ref name="viewspec" /> This is how a view can serve several engines: one version can carry a Spark SQL text and a Trino SQL text of the same query. The spec defines no translation between dialects.<Ref name="viewspec" />
+
+Names in the SQL are resolved against the version's defaults. A single-part name such as `events` is looked up in `default-namespace`, and a name without a catalog uses `default-catalog`; when `default-catalog` is null or unset, the catalog that stores the view is used.<Ref name="viewspec" /> The column names and comments given in `CREATE VIEW` belong to the view's schema, not to the SQL text.<Ref name="viewspec" />
+
+The spec's own example is a view created in Spark:<Ref name="viewspec" />
+
+```sql
+USE prod.default;
+CREATE OR REPLACE VIEW event_agg (
+    event_count COMMENT 'Count of events',
+    event_date)
+COMMENT 'Daily event counts'
+AS
+SELECT COUNT(1), CAST(event_ts AS DATE)
+FROM events
+GROUP BY 2;
+```
+
+```json
+"representations" : [ {
+  "type" : "sql",
+  "sql" : "SELECT\n    COUNT(1), CAST(event_ts AS DATE)\nFROM events\nGROUP BY 2",
+  "dialect" : "spark"
+} ]
+```
+
+## Views in the REST catalog
+
+The [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) specification has view routes alongside its table routes:<Ref name="rest" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="Apache Iceberg REST Catalog API (rest-catalog-open-api.yaml at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Route | Operations |
+|---|---|
+| `/v1/{prefix}/namespaces/{namespace}/views` | List views (`listViews`), create a view (`createView`) |
+| `/v1/{prefix}/namespaces/{namespace}/views/{view}` | Load (`loadView`), replace (`replaceView`), drop (`dropView`), check existence (`viewExists`) |
+| `/v1/{prefix}/views/rename` | Rename a view (`renameView`) |
+| `/v1/{prefix}/namespaces/{namespace}/register-view` | Register an existing view metadata file (`registerView`) |
+
+A view commit, like a table commit, sends requirements and updates. The view-specific update actions are `add-view-version` and `set-current-view-version`, and the view-specific requirement is `assert-view-uuid`, which the server checks against the view's UUID.<Ref name="rest" /> Because the catalog holds the pointer to the current metadata file, it is the catalog that makes view changes atomic.<Ref name="viewspec" />
+
+## Engine support
+
+| Engine or library | Support |
+|---|---|
+| Iceberg Java library | View support for the REST and JDBC catalogs, and an API to resolve a representation for a given dialect, in 1.5.0; view support for the Hive catalog in 1.7.0; `registerView` for the REST catalog in 1.11.0<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Iceberg" accessDate="2026-12-08" /> |
+| [Apache Spark](/wiki/Apache_Spark) with Iceberg | `CREATE`, `CREATE OR REPLACE`, `ALTER`, `DROP`, `SHOW VIEWS` and `DESCRIBE` on Iceberg views, from Spark 3.4; earlier Spark versions are not supported<Ref name="sparkddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />; views via SQL first released in Iceberg 1.5.0<Ref name="releases" /> |
+| [Apache Flink](/wiki/Apache_Flink) with Iceberg | Reading Iceberg views in SQL, and `CREATE VIEW`, `DROP VIEW` and `ALTER VIEW RENAME` in the Flink catalog, in Iceberg 1.12.0<Ref name="releases" /> |
+| [Trino](/wiki/Trino) | The Iceberg connector supports view management, with a `location` view property for the metadata location<Ref name="trino" url="https://trino.io/docs/current/connector/iceberg.html" title="Iceberg connector (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" />; with a REST catalog, `iceberg.rest-catalog.view-endpoints-enabled` (default `true`) turns the view endpoints on or off<Ref name="trinometa" url="https://trino.io/docs/current/object-storage/metastores.html" title="Metastores (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> |
+
+In Spark, a view's metadata location can be set with `TBLPROPERTIES ('location' = ...)`, and the metadata is written under that path with `/metadata` appended.<Ref name="sparkddl" />
+
+## Not to be confused with
+
+- **Materialized views.** An Iceberg view stores no data. In Trino's Iceberg connector, a materialized view is a view definition plus an Iceberg storage table that `REFRESH MATERIALIZED VIEW` fills.<Ref name="trino" />
+- **Engine-native views.** A view created through an engine's own catalog, such as a Spark view in the [Hive Metastore](/wiki/Hive_Metastore), is stored in that engine's format, which is the incompatibility the view spec was written to remove.<Ref name="viewspec" />
+
+## History
+
+The view spec was added to the Iceberg repository by pull request #3188, merged in April 2022.<Ref name="pr" url="https://github.com/apache/iceberg/pull/3188" title="Add common view format spec (#3188)" publisher="GitHub" accessDate="2026-12-08" /> The Iceberg 1.5.0 release added view support to the REST, JDBC and Nessie catalogs and views via SQL for Spark 3.4 and 3.5.<Ref name="releases" />
+
+## See also
+
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Data catalog](/wiki/Data_catalog)
+- [Project Nessie](/wiki/Project_Nessie)
+- [Trino](/wiki/Trino)
+
+## References
+
+<References />

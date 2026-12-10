@@ -1,0 +1,103 @@
+---
+title: delta-rs
+description: delta-rs is a native Rust library for Delta Lake, with Python bindings published as the deltalake package, for reading and writing Delta tables from Rust and Python.
+categories: [Table formats]
+verified:
+  date: "2026-12-08"
+  against: the delta-rs rust-v1.1.5 and python-v1.7.0 tags (README.md, Cargo.toml, python/pyproject.toml, python/Cargo.toml, python/deltalake/writer/writer.py, docs/feature-table.md, docs/integrations/object-storage/s3.md), the GitHub release notes for rust-v1.1.5 and python-v1.7.0, and the delta-rs Cargo dependency on Delta Kernel; the PyPI listing was not checked
+infobox:
+  type: software
+  name: delta-rs
+  developer: delta-rs project
+  latest_release: "Rust core 1.1.5; Python 1.7.0"
+  latest_release_date: "2026-11-27 (Rust); 2026-11-22 (Python)"
+  written_in: Rust, with Python bindings
+  type_of: Library (Rust crates and the deltalake Python package)
+  license: Apache License 2.0
+  website: "[delta-io.github.io/delta-rs](https://delta-io.github.io/delta-rs/)"
+  repo: "[github.com/delta-io/delta-rs](https://github.com/delta-io/delta-rs)"
+  related: "[Delta Lake](/wiki/Delta_Lake), [Delta Kernel](/wiki/Delta_Kernel), [DuckDB](/wiki/DuckDB)"
+navbox: true
+---
+
+**delta-rs** is a native Rust library for [Delta Lake](/wiki/Delta_Lake), with bindings to Python. The Python package is published as `deltalake`, and the Rust code is published as the crates `deltalake` and `deltalake-core`. The project is licensed under the Apache License 2.0 and is hosted in the delta-io GitHub organization.<Ref name="readme" url="https://github.com/delta-io/delta-rs/blob/rust-v1.1.5/README.md" title="delta-rs README (README.md at rust-v1.1.5)" publisher="delta-rs project" accessDate="2026-12-08" /><Ref name="pyproject" url="https://github.com/delta-io/delta-rs/blob/python-v1.7.0/python/pyproject.toml" title="python/pyproject.toml at python-v1.7.0" publisher="delta-rs project" accessDate="2026-12-08" />
+
+## Packages and releases
+
+delta-rs ships two release lines with separate version numbers and tags.
+
+| Package | Tag | Version | Published |
+|---|---|---|---|
+| Rust core (`deltalake-core`) | `rust-v1.1.5` | 1.1.5 | 2026-11-27 |
+| Python (`deltalake`) | `python-v1.7.0` | 1.7.0 | 2026-11-22 |
+
+The Rust tag is the one GitHub marks as the latest release. The Rust release notes describe rust-v1.1.5 as a patch release on the `release/1.x` line.<Ref name="rust-notes" url="https://github.com/delta-io/delta-rs/releases/tag/rust-v1.1.5" title="rust-v1.1.5" publisher="delta-rs project" accessDate="2026-12-08" /> The crate named `deltalake` is at version 1.1.2 in that tag, so the crate names and versions differ.<Ref name="rust-cargo" url="https://github.com/delta-io/delta-rs/blob/rust-v1.1.5/crates/deltalake/Cargo.toml" title="crates/deltalake/Cargo.toml at rust-v1.1.5" publisher="delta-rs project" accessDate="2026-12-08" />
+
+The Python package requires Python 3.11 or later and is built with maturin.<Ref name="pyproject" /> The Python release notes for 1.7.0 are titled "Faster merges, parallel writes, catalog-managed commits".<Ref name="py-notes" url="https://github.com/delta-io/delta-rs/releases/tag/python-v1.7.0" title="python-v1.7.0" publisher="delta-rs project" accessDate="2026-12-08" />
+
+## Relationship to Delta Kernel
+
+The Rust 1.x line depends on [Delta Kernel](/wiki/Delta_Kernel) 0.28, which the release notes say is published under the package name `buoyant_kernel`.<Ref name="rust-notes" /><Ref name="rust-root-cargo" url="https://github.com/delta-io/delta-rs/blob/rust-v1.1.5/Cargo.toml" title="Cargo.toml at rust-v1.1.5" publisher="delta-rs project" accessDate="2026-12-08" /> The newest Kernel tag checked for this page is 0.31.0, so the 1.x line is on an earlier Kernel series.
+
+## Feature support
+
+The project's feature table records support separately for Rust and Python. Both columns mark the same operations as supported.<Ref name="feature-table" url="https://github.com/delta-io/delta-rs/blob/rust-v1.1.5/docs/feature-table.md" title="Delta late feature table (docs/feature-table.md at rust-v1.1.5)" publisher="delta-rs project" accessDate="2026-12-08" />
+
+### Operations
+
+Among the operations the table marks as supported are:
+
+- Merge, update and delete with a predicate.
+- Optimize, with compaction and Z-order.
+- Vacuum, restore and filesystem check.
+- Add columns, add table features, set table properties, add and drop constraints.
+- Convert a Parquet table to Delta.
+
+### Protocol versions
+
+The table lists writer versions 2 to 5 and 7 as supported, and it marks identity columns (writer version 6) as not supported. For readers, versions 2 and 3 are listed as supported, where version 3 requires table features.<Ref name="feature-table" />
+
+### Storage backends
+
+The feature table lists local file systems, Amazon S3 (AWS, MinIO and Cloudflare R2), Azure Blob Storage, Azure Data Lake Storage Gen2, Microsoft OneLake, Google Cloud Storage, HDFS and LakeFS as supported in both Rust and Python.<Ref name="feature-table" />
+
+## Concurrent writes on Amazon S3
+
+Amazon S3 does not guarantee mutual exclusion, so a locking provider is needed to ensure safe concurrent writes. The delta-rs documentation uses a DynamoDB table as that provider, configured with `AWS_S3_LOCKING_PROVIDER`.<Ref name="s3" url="https://github.com/delta-io/delta-rs/blob/rust-v1.1.5/docs/integrations/object-storage/s3.md" title="Amazon S3 (docs/integrations/object-storage/s3.md at rust-v1.1.5)" publisher="delta-rs project" accessDate="2026-12-08" /> Setting `AWS_S3_ALLOW_UNSAFE_RENAME` to `true` turns off locking, and the documentation says this is not recommended for production.<Ref name="s3" />
+
+## Example
+
+The Python example below comes from the project README. It writes a pandas DataFrame to a local Delta table and reads it back.<Ref name="readme" />
+
+```python
+from deltalake import DeltaTable, write_deltalake
+import pandas as pd
+
+df = pd.DataFrame({"id": [1, 2], "value": ["foo", "boo"]})
+write_deltalake("./data/delta", df)
+
+dt = DeltaTable("./data/delta")
+df2 = dt.to_pandas()
+```
+
+The `mode` argument of `write_deltalake` accepts `error`, `append`, `overwrite` and `ignore`. The default is `error`.<Ref name="writer" url="https://github.com/delta-io/delta-rs/blob/python-v1.7.0/python/deltalake/writer/writer.py" title="python/deltalake/writer/writer.py at python-v1.7.0" publisher="delta-rs project" accessDate="2026-12-08" />
+
+## Breaking changes in Python 1.7.0
+
+The 1.7.0 release changed several behaviors that existing code may depend on. `DeltaTable.history()` now returns an iterator, not a list, so `dt.history(1)[0]` has to become `next(dt.history(1))`. `update` and `merge` now raise an error when an assignment names an unknown column, where earlier versions dropped the assignment silently. Writes also reject lossy float-to-integer casts.<Ref name="py-notes" />
+
+## Ecosystem
+
+The README lists integrations with other libraries, including AWS SDK for pandas, DataFusion, Dask, Daft and [DuckDB](/wiki/DuckDB).<Ref name="readme" /> The name is easy to confuse: "delta-rs" is the project, `deltalake` is the Python package, and `deltalake-core` and `deltalake` are the Rust crates.
+
+## See also
+
+- [Delta Lake](/wiki/Delta_Lake)
+- [Delta Kernel](/wiki/Delta_Kernel)
+- [Delta Sharing](/wiki/Delta_Sharing)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Open table format](/wiki/Open_table_format)
+
+## References
+
+<References />

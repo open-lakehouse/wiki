@@ -1,0 +1,98 @@
+---
+title: Default column values
+description: A default column value is the value a table gives a column when a row does not supply one. Apache Iceberg v3 tracks two defaults per field, initial-default for rows written before the column existed and write-default for new rows; Delta Lake stores a write-time SQL expression.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Default values, Schema Evolution, Appendix C and Appendix E) and the Iceberg release notes (1.9.0, 1.10.0), PROTOCOL.md at Delta Lake tag v4.4.1 (Default Columns) and the Delta Lake "Delta default column values" page, the Apache Avro 1.12.0 specification (schema resolution), SQLConf.scala at Apache Spark tag v4.3.0, and the Trino 484 ALTER TABLE page
+infobox:
+  type: concept
+  also_known_as: Column defaults, DEFAULT constraint
+  field: Table schemas
+  introduced: Iceberg format version 3 (`initial-default`, `write-default`); Delta Lake `allowColumnDefaults` table feature
+  key_parts: Default for existing rows (read time), default for new rows (write time)
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), Apache Avro, [Apache Spark](/wiki/Apache_Spark) SQL"
+  related: "[Schema evolution](/wiki/Schema_evolution), [Schema enforcement](/wiki/Schema_enforcement), [Type promotion](/wiki/Type_promotion)"
+navbox: true
+---
+
+A **default column value** is the value a table gives a column when a row does not supply one. Table formats face two separate cases: rows that were written before the column existed, which have no value for it in their data files, and new rows whose writer leaves the column out. [Apache Iceberg](/wiki/Apache_Iceberg) format version 3 tracks a separate default for each case, `initial-default` and `write-default`, while [Delta Lake](/wiki/Delta_Lake) stores one SQL expression that applies only when rows are written.<Ref name="ice" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md#default-values" title="Iceberg Table Spec: Default values (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="delta" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md#default-columns" title="Delta Transaction Log Protocol: Default Columns (Delta Lake v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> The difference decides whether a column can be added with a non-null default without rewriting existing data.
+
+## Two kinds of default
+
+Adding a column to a table does not change the data files already written. A reader that finds no value for the new column in an old file must decide what to return; this is a **read-time** default. A writer that receives a row without the column must decide what to store; this is a **write-time** default. SQL's `DEFAULT` clause describes both at once, and formats implement them differently.
+
+## Defaults in Apache Iceberg
+
+Iceberg v3 adds two optional attributes to every struct field:<Ref name="ice" />
+
+- **`initial-default`** fills the field for all records written before the field was added to the schema. It is set only when the field is added, and it cannot change afterwards.
+- **`write-default`** fills the field for records written after the field was added, when the writer does not supply a value. It starts equal to `initial-default` and may be changed through [schema evolution](/wiki/Schema_evolution).
+
+Together the two give SQL default behavior without rewriting data files: existing rows read as if they had been written with the new column's default. Writers must still write every known field into new data files; omitting a field is never allowed, so a writer fills the `write-default` itself, and a write that omits a required field with no `write-default` must fail.<Ref name="ice" />
+
+The spec adds these rules:<Ref name="ice" />
+
+- A new required field must have both defaults set to non-null values. A new optional field may have null defaults and should set them explicitly.
+- If a default is not set on an optional field, the default is null, which matches older spec versions.
+- Columns of type `unknown`, `variant`, `geometry` and `geography` must default to null.
+- A default for a nested struct is either null or an empty struct `{}`, which takes each sub-field's value from that sub-field's own default.
+
+Defaults are literal values, serialized as JSON in the schema, as in this field from the spec's Appendix C:<Ref name="ice" />
+
+```json
+{
+  "id": 1,
+  "name": "id",
+  "required": true,
+  "type": "uuid",
+  "initial-default": "0db3e2a8-9d1d-42b9-aa7b-74ebe558dceb",
+  "write-default": "ec5911be-b0a7-458c-8438-c9a3e53cffae"
+}
+```
+
+**Compatibility.** `write-default` is forward compatible because only writers use it, but older writers fail because the field is missing. Older readers read a table with `initial-default` correctly only if the defaults are null for optional fields; otherwise they return null, and they fail on required fields filled by `initial-default`.<Ref name="ice" />
+
+**Implementation status.** The Iceberg Java library's `UpdateSchema` API supports default values from release 1.9.0. In 1.10.0, the Spark integration was changed to throw an unsupported-operation exception for `ADD COLUMN` with a default value.<Ref name="icerel" url="https://iceberg.apache.org/releases/" title="Apache Iceberg releases" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Defaults in Delta Lake
+
+Delta Lake's default columns are a writer table feature named `allowColumnDefaults`, which requires writer version 7. A column's schema metadata may hold the key `CURRENT_DEFAULT`, whose value is parsed as a SQL expression. Writers must evaluate it for every row that has no explicit value for the column, and when a statement uses the `DEFAULT` keyword.<Ref name="delta" />
+
+The protocol states that this metadata applies only to write operations, not reads. For the same reason, a command that adds a column may not give it a default in the same statement: `ALTER TABLE t ADD COLUMN c INT DEFAULT 42` is not supported, but setting a default on an existing column with `ALTER TABLE t ALTER COLUMN c SET DEFAULT 42` is.<Ref name="delta" /> The Delta Lake documentation adds that enabling the feature upgrades the table protocol irreversibly, and that such tables can be written only by Delta Lake 3.1 and above.<Ref name="deltadoc" url="https://docs.delta.io/delta-default-columns/" title="Delta default column values" publisher="Delta Lake project" accessDate="2026-12-08" />
+
+```sql
+ALTER TABLE t SET TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'enabled');
+ALTER TABLE t ALTER COLUMN c SET DEFAULT 16;
+INSERT INTO t VALUES (42, DEFAULT);
+```
+
+## Comparison
+
+| | Iceberg v3 | Delta Lake | Apache Avro schema |
+|---|---|---|---|
+| **Read-time default** (rows written before the column existed) | `initial-default`; fixed once set<Ref name="ice" /> | None; the protocol's defaults apply to writes only<Ref name="delta" /> | Field `default`, used when the writer's schema lacks the field<Ref name="avro" url="https://avro.apache.org/docs/1.12.0/specification/" title="Apache Avro 1.12.0 Specification (Schema Resolution)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Write-time default** (new rows that omit the column) | `write-default`; may change<Ref name="ice" /> | `CURRENT_DEFAULT`; may be set or changed with `ALTER COLUMN ... SET DEFAULT`<Ref name="delta" /> | None; the default is used only when reading, and does not make the field optional when encoding<Ref name="avro" /> |
+| **Form of the default** | Literal value, JSON-encoded<Ref name="ice" /> | SQL expression<Ref name="delta" /> | JSON value<Ref name="avro" /> |
+| **Add a column with a non-null default** | Yes, without rewriting files<Ref name="ice" /> | Not in the same command<Ref name="delta" /> | Yes, by changing the reader's schema<Ref name="avro" /> |
+| **How it is enabled** | Format version 3<Ref name="ice" /> | `allowColumnDefaults` writer feature<Ref name="delta" /> | Part of the schema language<Ref name="avro" /> |
+
+Iceberg's `initial-default` resembles Avro schema resolution, in which a reader whose record schema has a field with a default, reading data whose writer schema lacks that field, uses the default.<Ref name="avro" />
+
+## Defaults in query engines
+
+[Apache Spark](/wiki/Apache_Spark) SQL has supported `DEFAULT` in `CREATE TABLE`, `REPLACE TABLE` and `ALTER COLUMN` since 3.4.0, controlled by the internal setting `spark.sql.defaultColumn.enabled` (default `true`). For `ALTER TABLE ... ADD COLUMN` with a default to work, the data source must substitute the value when a field is missing from storage; the setting `spark.sql.defaultColumn.allowedProviders` lists such sources and defaults to `csv,json,orc,parquet`.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+[Trino](/wiki/Trino)'s SQL accepts `DEFAULT` in `ALTER TABLE ... ADD COLUMN`, as well as `ALTER COLUMN ... SET DEFAULT` and `DROP DEFAULT`.<Ref name="trino" url="https://trino.io/docs/484/sql/alter-table.html" title="ALTER TABLE (Trino 484 documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> Whether a statement succeeds depends on the table format and the engine's connector, as the Iceberg and Delta Lake rules above show.
+
+## See also
+
+- [Schema evolution](/wiki/Schema_evolution)
+- [Schema enforcement](/wiki/Schema_enforcement)
+- [Type promotion](/wiki/Type_promotion)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Delta Lake](/wiki/Delta_Lake)
+
+## References
+
+<References />

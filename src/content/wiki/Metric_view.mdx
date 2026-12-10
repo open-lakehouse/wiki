@@ -1,0 +1,87 @@
+---
+title: Metric view
+description: A metric view is a catalog object that stores named measures and the dimensions used to group them, so that a metric is defined once in the catalog and queried by name.
+categories: [Concepts, Glossary terms, Catalogs]
+verified:
+  date: "2026-12-08"
+  against: the Databricks Unity Catalog metric view documentation (overview, YAML syntax reference, create, query and feature availability pages), the Unity Catalog OSS README and documentation index, the Apache Spark 4.2.0 release notes, the Apache Spark JIRA issues SPARK-54403, SPARK-54404, SPARK-54405 and SPARK-60399, and the Snowflake semantic view documentation
+infobox:
+  type: concept
+  field: Data catalogs, semantic modeling
+  key_parts: Source table or query, dimensions (fields), measures, filter, joins, YAML definition
+  implementations: "[Databricks Unity Catalog](/wiki/Unity_Catalog), [Apache Spark](/wiki/Apache_Spark) (4.2.0 onward)"
+  related: "[Semantic layer](/wiki/Semantic_layer), [Unity Catalog](/wiki/Unity_Catalog), [Text-to-SQL](/wiki/Text-to-SQL), [Data catalog](/wiki/Data_catalog)"
+navbox: true
+---
+
+A **metric view** is a catalog object that stores a set of named measures, and the dimensions used to group them, so that a business metric is defined once and queried by name. A metric view is one form of [semantic layer](/wiki/Semantic_layer) stored inside a catalog, next to the tables it describes. Databricks [Unity Catalog](/wiki/Unity_Catalog) defines metric views in YAML, and Apache Spark added support for them in version 4.2.0.
+
+## Definition
+
+Databricks describes metric views as "the core implementation of Unity Catalog semantics", and says that they separate measure definitions from the fields used to group, filter and aggregate them.<Ref name="uc-mv-overview" url="https://docs.databricks.com/aws/en/uc-semantics/metric-views/" title="Metric views" publisher="Databricks" accessDate="2026-12-08" /> A definition has a source, which is a table, a SQL query or another metric view, and two lists of named entries:
+
+- **Fields**, the dimensions, are SQL expressions that return one scalar value for each row, such as a truncated date or a status label.
+- **Measures** are SQL expressions that use aggregate functions, such as `SUM` or `COUNT`.
+
+The YAML top level has a required `version` (the examples use `1.1`) and a required `source`. It also accepts `comment`, `filter`, `joins`, `parameters` and `materialization`. The reference lists `name` as optional for fields and measures on Databricks Runtime 19 and above, in which case the name is derived from the expression.<Ref name="uc-mv-syntax" url="https://docs.databricks.com/aws/en/metric-views/data-modeling/syntax" title="Metric view YAML syntax reference" publisher="Databricks" accessDate="2026-12-08" />
+
+## Creating and querying
+
+A metric view is created with SQL. The YAML sits between `$$` markers. This example is a trimmed form of the one in the Databricks create guide, without its joins and extra fields.
+
+```sql
+CREATE OR REPLACE VIEW orders_metric_view WITH METRICS LANGUAGE YAML AS
+$$
+version: 1.1
+comment: "Orders KPIs for sales analysis"
+source: samples.tpch.orders
+fields:
+  - name: Order Month
+    expr: DATE_TRUNC('MONTH', source.o_orderdate)
+measures:
+  - name: Total Revenue
+    expr: SUM(source.o_totalprice)
+$$;
+```
+
+Measures are read with the `MEASURE()` function. Fields are listed as plain column names, and the query groups by them. The Databricks query page states that every measure in a metric view query must use `MEASURE`, and that `SELECT *` is not supported.<Ref name="uc-mv-query" url="https://docs.databricks.com/aws/en/uc-semantics/metric-views/query" title="Query metric views" publisher="Databricks" accessDate="2026-12-08" />
+
+```sql
+SELECT
+  `Order Month`,
+  MEASURE(`Total Revenue`)
+FROM orders_metric_view
+GROUP BY ALL;
+```
+
+Creating a metric view is supported on Databricks Runtime 16.4 and above. The create guide's example uses features that need Databricks Runtime 17.3 or above.<Ref name="uc-mv-create" url="https://docs.databricks.com/aws/en/uc-semantics/metric-views/create" title="Create a metric view" publisher="Databricks" accessDate="2026-12-08" /> Materialization needs a workspace with serverless compute enabled.<Ref name="uc-mv-create" /> The feature availability page lists the minimum runtime for each option, such as wildcard field expressions (18.2) and query-time joins, which are labeled Beta (19).<Ref name="uc-mv-features" url="https://docs.databricks.com/aws/en/uc-semantics/metric-views/feature-availability" title="Metric view feature availability" publisher="Databricks" accessDate="2026-12-08" />
+
+## Release status
+
+Some metric view features on Databricks are marked Beta, including joins between metric views and other views or tables in SQL, and relationships between metric views.<Ref name="uc-mv-overview" /> The feature availability page gives the minimum runtime for each option.<Ref name="uc-mv-features" />
+
+## Unity Catalog OSS
+
+The Unity Catalog OSS README states an Apache 2.0 license and describes the project as an open, multimodal catalog for data and AI. Its README does not list metric views or a semantic layer among the project's features, and metric views are documented as a feature of Unity Catalog on Databricks.<Ref name="uc-oss" url="https://github.com/unitycatalog/unitycatalog" title="Unity Catalog (repository README)" publisher="Unity Catalog" accessDate="2026-12-08" /><Ref name="uc-mv-overview" />
+
+## Apache Spark
+
+The Apache Spark 4.2.0 release notes list "Metric views" as a highlight, described as "declarative semantic modeling with a `CREATE VIEW ... WITH METRICS` surface".<Ref name="spark-420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The JIRA issues that deliver the feature show the same parts: a YAML parser for the definition (SPARK-54403), the create command (SPARK-54404) and query resolution with dimensions and measures (SPARK-54405). All three are marked resolved with fix version 4.2.0.<Ref name="spark-54404" url="https://issues.apache.org/jira/browse/SPARK-54404" title="SPARK-54404: Create metric view command" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Work continued after 4.2.0. As of December 2026, issues for a metric view programming guide and `CREATE METRIC VIEW` reference (SPARK-60399) and for composing metric views (SPARK-54408) were open.<Ref name="spark-60399" url="https://issues.apache.org/jira/browse/SPARK-60399" title="SPARK-60399: Add a Metric Views programming guide and a CREATE METRIC VIEW reference page" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="spark-54408" url="https://issues.apache.org/jira/browse/SPARK-54408" title="SPARK-54408: Metric view Composability" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Comparison with Snowflake semantic views
+
+Snowflake semantic views are a comparable schema-level object. A semantic view is created with `CREATE SEMANTIC VIEW` and names logical tables, relationships, facts, dimensions and metrics. Its SQL differs from the YAML form of a metric view, but both store business definitions in the database, so that a query names a metric instead of repeating its aggregation.<Ref name="snowflake-create" url="https://docs.snowflake.com/en/sql-reference/sql/create-semantic-view" title="CREATE SEMANTIC VIEW" publisher="Snowflake" accessDate="2026-12-08" /> The Snowflake documentation labels some options, such as range joins and direct many-to-many relationships, as preview features, and does not state the release status of semantic views as a whole.<Ref name="snowflake-sv" url="https://docs.snowflake.com/en/user-guide/views-semantic/overview" title="Semantic views overview" publisher="Snowflake" accessDate="2026-12-08" />
+
+## See also
+
+- [Semantic layer](/wiki/Semantic_layer)
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Text-to-SQL](/wiki/Text-to-SQL)
+- [Data catalog](/wiki/Data_catalog)
+- [Apache Spark](/wiki/Apache_Spark)
+
+## References
+
+<References />

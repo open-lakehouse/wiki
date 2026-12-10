@@ -1,0 +1,96 @@
+---
+title: Late data
+description: In stream processing, late data is a record whose event time falls in a window or time range that the engine has already treated as complete, usually because the watermark has passed it.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the Spark 4.3.0 Structured Streaming guide and progress.scala at tag v4.3.0, the Apache Flink 2.3 DataStream windows page, the Apache Kafka 4.4 Streams core concepts page and TimeWindows Javadoc, and the Apache Beam programming guide
+infobox:
+  type: concept
+  also_known_as: Late events, late-arriving data, out-of-order data
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Event time, watermark, allowed lateness or grace period, late firings, side outputs
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming), [Apache Flink](/wiki/Apache_Flink), Kafka Streams, Apache Beam"
+  related: "[Watermark](/wiki/Watermark), [Event time and processing time](/wiki/Event_time_and_processing_time), [Windowing (stream processing)](</wiki/Windowing_(stream_processing)>)"
+navbox: true
+---
+
+In [stream processing](/wiki/Stream_processing), **late data** is a record whose event time falls in a window or time range that the engine has already treated as complete, usually because the [watermark](/wiki/Watermark) has passed it. Late data exists because records arrive out of order: the time an event happened and the time the engine sees it can differ by seconds or days. Every engine that groups by [event time](/wiki/Event_time_and_processing_time) must decide what to do with such records, and the options differ: drop them, update a result that was already emitted, or send them somewhere else.
+
+## Late and out of order are not the same
+
+A record is **out of order** when it arrives after a record with a later event time. It is **late** only when it arrives after the engine has closed the window or time range it belongs to. The Apache Beam guide defines it this way: once the watermark passes the end of a window, any further element with a timestamp in that window is late data.<Ref name="beam" url="https://beam.apache.org/documentation/programming-guide/" title="Apache Beam Programming Guide" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Out-of-order records that arrive within the watermark delay are handled normally; only those beyond it need a lateness policy.
+
+## The trade-off
+
+Waiting longer for stragglers makes results more complete, but it delays final results and keeps more state. The [Structured Streaming](/wiki/Structured_Streaming) guide states the problem: to run a windowed aggregation for days, the engine must know when an old aggregate can be dropped from memory because it will receive no more late data.<Ref name="ssapis" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html" title="Structured Streaming: APIs on DataFrames and Datasets (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Kafka Streams documentation describes the same choice as a trade-off between latency, cost and correctness.<Ref name="kscore" url="https://kafka.apache.org/44/streams/core-concepts/" title="Kafka Streams Core Concepts (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## How engines handle late data
+
+### Structured Streaming
+
+In [Apache Spark](/wiki/Apache_Spark), `withWatermark(column, delayThreshold)` sets how late data may be. For a window ending at time T, Spark keeps state and lets late rows update it until the maximum event time seen minus the threshold passes T. Rows later than that start being dropped. The guarantee runs one way: rows within the threshold are never dropped, but rows beyond it are not guaranteed to be dropped.<Ref name="ssapis" />
+
+What a late row can still change depends on the [output mode](/wiki/Output_mode). In update mode, Spark writes a window's new count each time late rows change it, until the window falls behind the watermark. In append mode, Spark writes each window once, after the watermark passes its end, so rows within the threshold are included in that single result.<Ref name="ssapis" />
+
+Spark reports how many rows a stateful operator discarded as late in the `numRowsDroppedByWatermark` field of each operator's progress.<Ref name="progress" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/streaming/progress.scala" title="progress.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### Apache Flink
+
+In the [Apache Flink](/wiki/Apache_Flink) DataStream API, late elements are dropped by default once the watermark passes the end of the window. A window operator can set `allowedLateness`, whose default is 0. Flink then keeps the window's state for that extra time, and a late element that arrives within it is added to the window and, with the default event-time trigger, makes the window fire again.<Ref name="flinkwin" url="https://nightlies.apache.org/flink/flink-docs-stable/docs/dev/datastream/operators/windows/" title="Windows (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+These extra results are called **late firings**. The Flink documentation says to treat them as updated results of an earlier computation, so downstream consumers may see several results for one window and must handle the duplicates.<Ref name="flinkwin" />
+
+Elements later than the allowed lateness can be routed to a **side output** with `sideOutputLateData(OutputTag)`, which gives a separate stream of the discarded records instead of losing them silently.<Ref name="flinkwin" />
+
+### Kafka Streams
+
+Kafka Streams windows have a **grace period**: how long the window waits for out-of-order records. A record is discarded if the current stream time is greater than the end of its window plus the grace period.<Ref name="kscore" /> Time windows are created with `TimeWindows.ofSizeAndGrace` or `TimeWindows.ofSizeWithNoGrace`, so the grace period is chosen explicitly.<Ref name="kstw" url="https://kafka.apache.org/44/javadoc/org/apache/kafka/streams/kstream/TimeWindows.html" title="TimeWindows (Apache Kafka 4.4 API)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> For joins, Kafka Streams does not handle out-of-order data by default; versioned state stores are one way to address it.<Ref name="kscore" />
+
+### Apache Beam
+
+Beam's default windowing configuration does not allow late data. A pipeline can accept it with `withAllowedLateness`, and triggers decide whether and when late elements cause a window to emit again.<Ref name="beam" />
+
+## Comparison
+
+|  | Structured Streaming | Flink DataStream | Kafka Streams | Apache Beam |
+|---|---|---|---|---|
+| **How lateness is set** | Watermark delay (`withWatermark`)<Ref name="ssapis" /> | Watermark strategy plus `allowedLateness`<Ref name="flinkwin" /> | Grace period per window<Ref name="kscore" /> | Watermark plus `withAllowedLateness`<Ref name="beam" /> |
+| **Default for data past the limit** | Dropped (not guaranteed)<Ref name="ssapis" /> | Dropped; allowed lateness 0<Ref name="flinkwin" /> | Discarded<Ref name="kscore" /> | Late data not allowed<Ref name="beam" /> |
+| **Can an emitted result change?** | Yes in update mode; no in append mode<Ref name="ssapis" /> | Yes, through late firings<Ref name="flinkwin" /> | Yes by default: the aggregate is a table that emits a new value when an out-of-order record arrives; `suppress(Suppressed.untilWindowCloses(...))` emits only the final result<Ref name="kscore" /><Ref name="ksdsl" url="https://kafka.apache.org/44/streams/developer-guide/dsl-api/" title="Streams DSL (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Yes, if a trigger fires on late data<Ref name="beam" /> |
+| **Keep data that is too late** | Not built in; the dropped count is reported<Ref name="progress" /> | Side output (`sideOutputLateData`)<Ref name="flinkwin" /> | Not built in | Not built in |
+
+## Handling late data in a lakehouse
+
+When results land in a table in an [open table format](/wiki/Open_table_format), late data can also be handled after the stream. A pipeline can write raw events with their event time and recompute affected windows in a later batch job, or use an update-capable sink (for example a `MERGE` from [foreachBatch](/wiki/ForeachBatch)) so that late rows correct earlier results. Both approaches move the cost of lateness from streaming state to storage and recomputation.
+
+## Example
+
+A Spark query that counts events per 10-minute window and accepts rows up to 15 minutes late. In update mode, a late row within the threshold changes its window's count again.
+
+```python
+from pyspark.sql.functions import window
+
+counts = (
+    events.withWatermark("event_time", "15 minutes")
+    .groupBy(window("event_time", "10 minutes"))
+    .count()
+)
+
+query = (counts.writeStream.outputMode("update")
+    .format("console")
+    .option("checkpointLocation", "/tmp/late-data-demo")
+    .start())
+```
+
+## See also
+
+- [Watermark](/wiki/Watermark)
+- [Event time and processing time](/wiki/Event_time_and_processing_time)
+- [Windowing (stream processing)](</wiki/Windowing_(stream_processing)>)
+- [Output mode](/wiki/Output_mode)
+- [Stateful stream processing](/wiki/Stateful_stream_processing)
+
+## References
+
+<References />

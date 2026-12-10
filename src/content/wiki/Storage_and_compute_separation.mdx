@@ -1,0 +1,67 @@
+---
+title: Storage and compute separation
+description: Storage and compute separation is an architecture in which data lives in a shared storage service, usually object storage, and query or processing engines run on separate machines that can be started, resized and stopped without moving the data.
+categories: [Concepts, Glossary terms, Object storage]
+verified:
+  date: "2026-12-08"
+  against: the HDFS Architecture doc at Hadoop rel/release-3.5.0, the Lakehouse paper (CIDR 2021), the Amazon S3 User Guide (performance guidelines) and pricing page, the Trino 484 file system cache docs, the Spark 4.3.0 Running on Kubernetes docs and the Apache Kafka 4.x tiered storage docs
+infobox:
+  type: concept
+  also_known_as: Decoupled storage and compute, disaggregated storage
+  field: Data architecture
+  key_parts: A shared storage layer (object storage), stateless or short-lived compute, a catalog, caches
+  implementations: "[Open lakehouse](/wiki/Open_lakehouse) platforms, cloud data warehouses, [Trino](/wiki/Trino), [Apache Spark](/wiki/Apache_Spark) on Kubernetes"
+  related: "[Object storage](/wiki/Object_storage), [HDFS](/wiki/HDFS), [Tiered storage](/wiki/Tiered_storage), [Open lakehouse](/wiki/Open_lakehouse)"
+navbox: true
+---
+
+**Storage and compute separation** is an architecture in which data lives in a shared storage service, usually [object storage](/wiki/Object_storage), and the engines that query or process it run on separate machines that can be started, resized and stopped without moving the data. It is the opposite of the classic Hadoop design, in which the same servers store the data and run the jobs. Separation is a basis of the [open lakehouse](/wiki/Open_lakehouse): several engines can work on the same tables, and each can scale on its own, at the price of reading data over the network.
+
+## Coupled and separated designs
+
+[HDFS](/wiki/HDFS) was designed around the opposite principle. Its design document states that "moving computation is cheaper than moving data": a computation is more efficient when it runs near the data it reads, and HDFS gives applications interfaces to move themselves closer to where the data is.<Ref name="hdfs" url="https://github.com/apache/hadoop/blob/rel/release-3.5.0/hadoop-hdfs-project/hadoop-hdfs/src/site/markdown/HdfsDesign.md" title="HDFS Architecture (Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In a Hadoop cluster, each server runs a DataNode and also runs tasks, and the scheduler tries to place each task on a server that holds its block.
+
+In a separated design, storage is a service of its own. The Lakehouse paper (CIDR 2021) describes how cloud object stores such as S3, ADLS and GCS began replacing HDFS from 2015 onwards, and notes that cloud data lakes and warehouses were already cheap because of separate storage (for example S3) and compute (for example Redshift).<Ref name="lakehouse" url="https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf" title="Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics" author="Michael Armbrust, Ali Ghodsi, Reynold Xin, Matei Zaharia" publisher="CIDR 2021" accessDate="2026-12-08" /> The paper argues that lakehouses fit environments with separate compute and storage especially well, because different applications, such as a GPU cluster for machine learning, can run on their own nodes and read the same data directly. It adds that a lakehouse can also be built on on-premises storage such as HDFS.<Ref name="lakehouse" />
+
+## What separation gives
+
+- **Independent scaling.** Storage grows with the data and compute grows with the workload. A cluster can shut down at night, or scale to hundreds of machines for one job, without copying data.
+- **Many engines, one copy.** With an [open table format](/wiki/Open_table_format) and a [data catalog](/wiki/Data_catalog), [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB) and ML frameworks can read the same tables, instead of each system keeping its own copy.<Ref name="lakehouse" />
+- **Isolation between workloads.** A heavy batch job and an interactive dashboard can run on separate clusters against the same data, so one does not slow the other.
+- **Durability apart from the cluster.** Losing or deleting a compute cluster does not lose data. Cloud object stores manage replication themselves.
+
+## Tradeoffs
+
+| Concern | Coupled (HDFS-style) | Separated (object storage) |
+|---|---|---|
+| **Read latency** | Local or same-rack disk reads | Network requests; AWS gives roughly 100 to 200 ms for small objects on S3<Ref name="s3perf" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance.html" title="Best practices design patterns: optimizing Amazon S3 performance" publisher="Amazon Web Services" accessDate="2026-12-08" /> |
+| **Data locality** | The scheduler moves tasks to the data<Ref name="hdfs" /> | No locality; every read crosses the network |
+| **Scaling** | Storage and compute grow together, by adding servers | Each grows on its own |
+| **File operations** | Atomic renames and real directories | No rename, flat namespace; table formats commit through metadata instead<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Cost model** | Servers and disks, paid whether used or not | Storage per GB-month plus a charge per request and for data transfer out of the Region<Ref name="pricing" url="https://aws.amazon.com/s3/pricing/" title="Amazon S3 pricing" publisher="Amazon Web Services" accessDate="2026-12-08" /> |
+| **Operations** | Run and upgrade the storage cluster | Managed by the cloud provider, or a separate self-hosted object store |
+
+The request-based cost model changes how data should be laid out. Many small files mean many requests, which cost both time and money (see [small files problem](/wiki/Small_files_problem)), and reading data in another Region or cloud adds transfer charges, while transfer from S3 to other AWS services in the same Region is not charged.<Ref name="pricing" />
+
+## Caching and local state
+
+Separated systems claw back some locality with caches on the compute nodes. The Lakehouse paper notes that with a transactional metadata layer such as [Delta Lake](/wiki/Delta_Lake), it is safe to cache object store files on SSDs and memory of the processing nodes, because transactions can tell whether a cached file is still valid.<Ref name="lakehouse" /> Trino, for example, can cache table files on its workers' local disks with Alluxio libraries for the Delta Lake, Hive and Iceberg connectors.<Ref url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/object-storage/file-system-cache.md" title="File system cache (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> Immutable data files, as written by [Apache Iceberg](/wiki/Apache_Iceberg) and Delta Lake, make caching simpler, because a cached file never changes under its name.
+
+Compute is rarely fully stateless. Spark executors write [shuffle](/wiki/Shuffle) and spill files to local disk, and on Kubernetes these go to `emptyDir` volumes that do not outlive the pod.<Ref url="https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html" title="Running Spark on Kubernetes (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A [remote shuffle service](/wiki/Remote_shuffle_service) moves this intermediate data off the executors too, so that executors can be removed freely.
+
+## Beyond tables
+
+The same idea applies to streaming systems. In Apache Kafka, tiered storage lets brokers move completed log segments to a remote store, such as HDFS or S3, so that broker disks hold only recent data.<Ref url="https://github.com/apache/kafka/blob/4.4.0/docs/operations/tiered-storage.md" title="Tiered Storage (Apache Kafka 4.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See [tiered storage](/wiki/Tiered_storage).
+
+## See also
+
+- [Object storage](/wiki/Object_storage)
+- [HDFS](/wiki/HDFS)
+- [Tiered storage](/wiki/Tiered_storage)
+- [Open lakehouse](/wiki/Open_lakehouse)
+- [Remote shuffle service](/wiki/Remote_shuffle_service)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />

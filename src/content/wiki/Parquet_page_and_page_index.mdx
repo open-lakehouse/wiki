@@ -1,0 +1,82 @@
+---
+title: Parquet page and page index
+description: In Apache Parquet, a page is the smallest unit of encoding and compression inside a column chunk, and the page index is optional metadata that stores each page's location and value bounds so that readers can skip pages.
+categories: [Concepts, Glossary terms, Apache Parquet]
+verified:
+  date: "2026-12-08"
+  against: README.md, PageIndex.md, parquet.thrift and CHANGES.md at apache-parquet-format-2.14.0, ParquetProperties.java at apache-parquet-1.18.2, cpp/src/parquet/properties.h at apache-arrow-26.0.1, the Apache Iceberg 1.12.0 configuration docs, and the DuckDB 2.0 Parquet documentation
+infobox:
+  type: concept
+  also_known_as: Data page, dictionary page; ColumnIndex and OffsetIndex
+  field: Data storage formats
+  introduced: Page index added in parquet-format 2.4.0 (PARQUET-922)
+  key_parts: Page header, repetition levels, definition levels, encoded values; ColumnIndex, OffsetIndex
+  implementations: "[Apache Parquet](/wiki/Apache_Parquet)"
+  related: "[Parquet row group](/wiki/Parquet_row_group), [Parquet dictionary encoding](/wiki/Parquet_dictionary_encoding), [Predicate pushdown](/wiki/Predicate_pushdown)"
+navbox: true
+---
+
+In [Apache Parquet](/wiki/Apache_Parquet), a **page** is the smallest unit of encoding and compression inside a column chunk, and the **page index** is optional metadata that stores each page's location and value bounds so that readers can skip pages. Every column chunk of a [row group](/wiki/Parquet_row_group) is a sequence of pages, each with its own header.<Ref name="readme" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/README.md" title="parquet-format README (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The page index, made of a `ColumnIndex` and an `OffsetIndex` per column chunk, lets a reader with a selective filter read only the pages that can contain matching rows.<Ref name="pageindex" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/PageIndex.md" title="Parquet Page Index: Layout to Support Page Skipping (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Pages
+
+The format treats a page as indivisible for encoding and compression; several page types can be interleaved in a column chunk.<Ref name="readme" /> The page types are:<Ref name="thrift" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/src/main/thrift/parquet.thrift" title="parquet.thrift (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Page type | Holds |
+|---|---|
+| `DICTIONARY_PAGE` | The dictionary of a [dictionary-encoded](/wiki/Parquet_dictionary_encoding) column chunk. At most one per chunk, and it must come first.<Ref name="readme" /> |
+| `DATA_PAGE` | Version 1 data page: repetition levels, definition levels and values, compressed together |
+| `DATA_PAGE_V2` | Version 2 data page (described below) |
+| `INDEX_PAGE` | Reserved: its header struct, `IndexPageHeader`, is still empty (marked TODO). The page index described below is stored outside the pages. |
+
+Every page starts with a `PageHeader` holding its type, its compressed and uncompressed sizes, an optional CRC32 checksum, and a header specific to the page type.<Ref name="thrift" /> A data page body holds, in order, the repetition levels, the definition levels and the encoded values. The levels are omitted when they are not needed: a non-nested column has no repetition levels, and a required column has no definition levels.<Ref name="readme" /> Levels describe [nested data](/wiki/Parquet_nested_data) and nulls; null values are not stored among the values.<Ref name="readme" />
+
+Pages of all kinds can be checksummed with CRC32 over the page body, which lets a reader detect corruption in one page.<Ref name="readme" /> parquet-java 1.18.2 writes page checksums by default (`DEFAULT_PAGE_WRITE_CHECKSUM_ENABLED = true`).<Ref name="pjprops" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-column/src/main/java/org/apache/parquet/column/ParquetProperties.java" title="ParquetProperties.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+### Version 2 data pages
+
+A `DATA_PAGE_V2` header records the number of values, nulls and rows in the page, and the byte lengths of the repetition and definition levels. In a version 2 page the levels are always RLE-encoded without a length prefix and are not compressed; only the values section is compressed, and `is_compressed` can turn even that off. Rows must not be split across version 2 pages: every page begins at a row boundary.<Ref name="thrift" />
+
+### Page size
+
+Smaller pages allow finer-grained reads, such as single-row lookups, while larger pages have less header overhead. The specification recommends 8 KB pages, and notes that a page is not the unit of I/O for sequential scans.<Ref name="readme" /> Implementations use larger defaults:
+
+| Writer | Page size | Rows per page |
+|---|---|---|
+| parquet-java 1.18.2 | 1 MiB (`DEFAULT_PAGE_SIZE`) | 20,000 (`DEFAULT_PAGE_ROW_COUNT_LIMIT`)<Ref name="pjprops" /> |
+| Arrow C++ 26.0.1 | 1 MiB (`kDefaultDataPageSize`) | 20,000 (`kDefaultMaxRowsPerPage`)<Ref name="arrow" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/cpp/src/parquet/properties.h" title="parquet/properties.h (apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Apache Iceberg 1.12.0 | 1 MB (`write.parquet.page-size-bytes`)<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | |
+
+## Why a page index
+
+Before the page index, the only per-page statistics were in each data page header. To decide whether a page could be skipped, a reader had to read that header, which meant touching every page of the column and usually reading most of its data.<Ref name="pageindex" /> The page index was added to the format in parquet-format 2.4.0 (PARQUET-922), and PARQUET-1201, "Write column indexes", is listed in the 2.5.0 changes.<Ref name="changes" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/CHANGES.md" title="CHANGES.md (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The goals stated in the design are that a single-row lookup on a row group's sort column reads one data page per column, that range scans on the sort column read only the pages with relevant data, and that a full scan pays nothing for the index.<Ref name="pageindex" /> To meet the last goal, the index structures are stored apart from the row group metadata, near the footer, and each `ColumnChunk` records their offsets and lengths.<Ref name="pageindex" /><Ref name="thrift" />
+
+## ColumnIndex and OffsetIndex
+
+| Structure | Used to | Main fields |
+|---|---|---|
+| `ColumnIndex` | Find the pages whose values can match a predicate | `null_pages`, `min_values`, `max_values`, `boundary_order` (ascending, descending or unordered), `null_counts`; optional level histograms and `nan_counts`<Ref name="thrift" /> |
+| `OffsetIndex` | Find a page by row number, to read the same rows from other columns | `page_locations`: offset, compressed size including header, and `first_row_index` of each page; optional unencoded byte-array sizes<Ref name="thrift" /> |
+
+A reader first uses the `ColumnIndex` of the filtered column to find matching pages. If `boundary_order` says the bounds are ordered, it can binary-search them; otherwise it scans them.<Ref name="pageindex" /> It then turns those pages into row ranges and uses the `OffsetIndex` of every other column to read only the pages covering those rows. Because pages of different columns hold different numbers of rows, the `OffsetIndex` for all columns of a row group is stored together, and when an `OffsetIndex` exists every page must start at a row boundary.<Ref name="pageindex" /><Ref name="thrift" />
+
+The bounds in `min_values` and `max_values` need not be values that occur in the page; a writer may store shorter values, for example `"B"` and `"C"` instead of a long string, to keep the index small.<Ref name="thrift" /> parquet-java truncates column index bounds to 64 bytes by default (`DEFAULT_COLUMN_INDEX_TRUNCATE_LENGTH`).<Ref name="pjprops" /> Readers that use the `ColumnIndex` should not also use page header statistics.<Ref name="pageindex" />
+
+## Support
+
+Arrow C++ 26.0.1 enables writing the page index by default for each column (`DEFAULT_IS_PAGE_INDEX_ENABLED = true`).<Ref name="arrow" /> As of DuckDB 2.0, DuckDB reads and writes the page index, and on read uses it to skip data pages that cannot contain matching rows.<Ref url="https://duckdb.org/docs/2.0/data/parquet/overview.html" title="Reading and Writing Parquet Files (DuckDB 2.0)" publisher="DuckDB" accessDate="2026-12-08" /> The Parquet project's implementation status page tracks which other implementations read and write it.<Ref url="https://parquet.apache.org/docs/file-format/implementationstatus/" title="Implementation status" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [Parquet row group](/wiki/Parquet_row_group)
+- [Parquet footer](/wiki/Parquet_footer)
+- [Parquet encodings](/wiki/Parquet_encodings)
+- [Parquet nested data](/wiki/Parquet_nested_data)
+- [Predicate pushdown](/wiki/Predicate_pushdown)
+- [Bloom filter (data files)](</wiki/Bloom_filter_(data_files)>)
+
+## References
+
+<References />

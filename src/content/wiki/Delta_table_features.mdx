@@ -1,0 +1,143 @@
+---
+title: Delta table features
+description: Delta table features are named flags in a Delta Lake table's protocol action that list the capabilities a client must support to read or write the table, replacing the older scheme of numbered protocol versions.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: Delta Lake PROTOCOL.md at tag v4.4.1 (protocol evolution, table features, writer and reader version requirements, valid feature names, the sections for each feature), TableFeature.scala and actions/TableFeatureSupport.scala at v4.4.1, and the Delta Lake versioning, drop feature and table properties documentation at v4.4.1
+infobox:
+  type: concept
+  also_known_as: Reader features and writer features
+  field: Table formats
+  introduced: Delta Lake 2.3.0 (reader version 3, writer version 7)
+  key_parts: minReaderVersion, minWriterVersion, readerFeatures, writerFeatures, supported vs active features
+  implementations: "[Delta Lake](/wiki/Delta_Lake)"
+  related: "[Delta Lake transaction log](/wiki/Delta_Lake_transaction_log), [Delta Lake checkpoint](/wiki/Delta_Lake_checkpoint), [Deletion vector](/wiki/Deletion_vector), [Delta column mapping](/wiki/Delta_column_mapping)"
+navbox: true
+---
+
+**Delta table features** are named flags in a [Delta Lake](/wiki/Delta_Lake) table's `protocol` action that list the capabilities a client must support to read or write the table, replacing the older scheme of numbered protocol versions. A table on reader version 3 lists its reader features in `readerFeatures`, and a table on writer version 7 lists its writer features in `writerFeatures`; a client that does not implement every listed feature must not read, or write, the table.<Ref name="proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> The Delta Lake documentation dates table features to Delta Lake 2.3.0.<Ref name="versioning" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/versioning.mdx" title="How does Delta Lake manage feature compatibility? (docs at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Table features are how the Delta protocol adds capabilities such as [deletion vectors](/wiki/Deletion_vector), [column mapping](/wiki/Delta_column_mapping) or V2 [checkpoints](/wiki/Delta_Lake_checkpoint) without forcing every client to implement all of them.
+
+## The protocol action
+
+Every Delta table has exactly one current `protocol` action in its [transaction log](/wiki/Delta_Lake_transaction_log). It has two required integers, `minReaderVersion` and `minWriterVersion`, and two optional lists, `readerFeatures` (present only when the reader version is 3) and `writerFeatures` (present only when the writer version is 7).<Ref name="proto" />
+
+```json
+{
+  "protocol": {
+    "minReaderVersion": 3,
+    "minWriterVersion": 7,
+    "readerFeatures": ["columnMapping"],
+    "writerFeatures": ["columnMapping", "identityColumns"]
+  }
+}
+```
+
+The protocol says that breaking changes must come with a higher protocol version or a new table feature. Clients can therefore ignore unknown actions and fields, but never an unknown feature name.<Ref name="proto" /> Because a writer must read the log before writing, writers must also implement all reader features.<Ref name="proto" />
+
+## Protocol versions before table features
+
+Before reader version 3 and writer version 7, each protocol version was a bundle that included everything in the versions below it. The protocol lists the requirements as follows:<Ref name="proto" />
+
+| Version | What a client at this version must respect |
+|---|---|
+| Writer 2 | Append-only tables, column invariants |
+| Writer 3 | `delta.checkpoint.writeStatsAsJson` and `writeStatsAsStruct`, `CHECK` constraints |
+| Writer 4 | Change data feed, generated columns |
+| Writer 5 | Column mapping |
+| Writer 6 | Identity columns |
+| Writer 7 | Table features for writers |
+| Reader 2 | Column mapping |
+| Reader 3 | Table features for readers (writer version must be 7) |
+
+With bundles, a table that needed identity columns had to require writer version 6, and so every writer had to support change data feed and column mapping too. Table features let a table require only what it uses, which the Delta Lake documentation describes as a way to enable only features that other clients in an ecosystem support.<Ref name="versioning" />
+
+A table may use writer features alone (reader version 1 or 2 with writer version 7) or both reader and writer features (reader version 3 with writer version 7). Reader version 3 with a writer version below 7 is not allowed.<Ref name="proto" />
+
+## Reader and writer features
+
+A **writer feature** changes only what writers must do, for example enforcing a `CHECK` constraint; readers that do not know it can still read the table. A **reader and writer feature** changes how data must be interpreted, so it is listed in both `readerFeatures` and `writerFeatures`. Listing a feature only in `readerFeatures` is not allowed.<Ref name="proto" />
+
+The protocol's list of valid feature names, at v4.4.1:<Ref name="proto" />
+
+| Feature | Name | Readers or writers |
+|---|---|---|
+| Append-only tables | `appendOnly` | Writers only |
+| Column invariants | `invariants` | Writers only |
+| `CHECK` constraints | `checkConstraints` | Writers only |
+| Generated columns | `generatedColumns` | Writers only |
+| Default columns | `allowColumnDefaults` | Writers only |
+| Change data feed | `changeDataFeed` | Writers only |
+| Column mapping | `columnMapping` | Readers and writers |
+| Identity columns | `identityColumns` | Writers only |
+| Deletion vectors | `deletionVectors` | Readers and writers |
+| Row tracking | `rowTracking` | Writers only |
+| Timestamp without time zone | `timestampNtz` | Readers and writers |
+| Domain metadata | `domainMetadata` | Writers only |
+| V2 checkpoint | `v2Checkpoint` | Readers and writers |
+| Catalog-managed tables | `catalogManaged` | Readers and writers |
+| Iceberg compatibility V1 | `icebergCompatV1` | Writers only |
+| Iceberg compatibility V2 | `icebergCompatV2` | Writers only |
+| Clustered table | `clustering` | Writers only |
+| VACUUM protocol check | `vacuumProtocolCheck` | Readers and writers |
+| In-commit timestamps | `inCommitTimestamp` | Writers only |
+
+The same document defines further features in their own sections that require both `readerFeatures` and `writerFeatures`: `typeWidening`, `variantType` and `variantShredding`.<Ref name="proto" /> The Delta Lake documentation also describes a writer feature named `checkpointProtection`, which is added when a feature is dropped.<Ref name="drop" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-drop-feature.mdx" title="Drop Delta table features (docs at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+The `clustering` feature is the protocol side of [liquid clustering](/wiki/Liquid_clustering), and `icebergCompatV1` and `icebergCompatV2` are used by [Delta UniForm](/wiki/Delta_UniForm).
+
+## Supported and active
+
+A feature is **supported** when its name is in the protocol, and **active** when it is supported and its metadata requirements are also met. The protocol's example is append-only: a table can list `appendOnly` in `writerFeatures` while `delta.appendOnly` is not `true`, in which case the table is not append-only but writers must still check the property before writing.<Ref name="proto" /> In the same way, a table can support deletion vectors while new ones are not being written.
+
+## Enabling a feature
+
+In Delta Lake for Apache Spark, setting a property that needs a feature, such as `delta.enableDeletionVectors`, adds the feature to the protocol. A feature can also be added on its own with a table property of the form `delta.feature.<name>` set to `supported`.<Ref name="tfs" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/actions/TableFeatureSupport.scala" title="actions/TableFeatureSupport.scala (v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /><Ref name="tf" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/TableFeature.scala" title="TableFeature.scala (v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" />
+
+```sql
+-- Add support for a feature without turning on the behaviour it enables
+ALTER TABLE events SET TBLPROPERTIES ('delta.feature.deletionVectors' = 'supported');
+
+-- Inspect the protocol
+DESCRIBE DETAIL events;  -- includes minReaderVersion, minWriterVersion and tableFeatures
+```
+
+When an older table is upgraded to reader version 3 or writer version 7, the protocol asks the client to add only the features the table has actually used in any version still reachable by time travel, and to assume a feature was used unless it can prove otherwise.<Ref name="proto" />
+
+The Delta Lake documentation notes that enabling some features breaks forward compatibility: once a table requires a feature, clients without it can no longer write the table, and for a reader and writer feature they can no longer read it either.<Ref name="versioning" />
+
+## Dropping a feature
+
+The protocol says clients must not remove a feature from the `protocol` action.<Ref name="proto" /> Delta Lake provides a separate command that removes the feature's traces first and then downgrades the protocol. According to the documentation, the command is available from Delta Lake 4.0.0, with a legacy implementation since Delta Lake 3.0.0, and works only for some features:<Ref name="drop" />
+
+| Feature | Drop supported from |
+|---|---|
+| `v2Checkpoint` | Delta Lake 3.1.0 |
+| `columnMapping`, `vacuumProtocolCheck`, `checkConstraints`, `inCommitTimestamp` | Delta Lake 3.3.0 |
+| `deletionVectors`, `checkpointProtection` | Delta Lake 4.0.0 |
+| `typeWidening-preview`, `typeWidening` | Listed as droppable, without a separate release for the drop |
+
+```sql
+ALTER TABLE events DROP FEATURE deletionVectors;
+```
+
+Dropping a feature disables the table properties that use it, rewrites data files where needed, writes protected checkpoints, adds the `checkpointProtection` writer feature, and lowers the protocol to the smallest versions that cover the remaining features. Only one feature can be dropped per command.<Ref name="drop" /> Clients that understand the dropped feature can still read the full history, while clients that do not can read from the downgrade onward.<Ref name="drop" />
+
+To remove `checkpointProtection` as well, for writers that do not support it, the documentation describes `ALTER TABLE ... DROP FEATURE ... TRUNCATE HISTORY`, run twice at least 24 hours apart. It removes table history older than 24 hours, so time travel to earlier versions is lost.<Ref name="drop" />
+
+## Comparison with Iceberg format versions
+
+[Apache Iceberg](/wiki/Apache_Iceberg) uses a single table-wide integer `format-version` instead of per-feature flags; its spec defines versions 1, 2 and 3, with version 4 under development, and moving a table to a newer version brings all of that version's changes at once.<Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Delta Lake's numbered versions worked the same way until writer version 7 and reader version 3 introduced table features.<Ref name="proto" />
+
+## See also
+
+- [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log)
+- [Delta Lake checkpoint](/wiki/Delta_Lake_checkpoint)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Delta column mapping](/wiki/Delta_column_mapping)
+- [Delta UniForm](/wiki/Delta_UniForm)
+- [Liquid clustering](/wiki/Liquid_clustering)
+
+## References
+
+<References />

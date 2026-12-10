@@ -1,0 +1,91 @@
+---
+title: Liquid clustering
+description: Liquid clustering is a Delta Lake data layout technique that groups rows with similar values in a set of clustering columns into the same files, replacing Hive-style partitioning and Z-ordering for a table, with clustering columns that can change without rewriting existing data.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: Delta Lake PROTOCOL.md at tag v4.4.1 (Clustered Table, Domain Metadata, Column Mapping), the delta-clustering, best-practices and optimizations-oss documentation pages at tag v4.4.1, OptimizeTableStrategy.scala and MultiDimClustering.scala at tag v4.4.1, and the Delta Lake 3.1.0, 3.2.0 and 3.3.0 release notes
+infobox:
+  type: concept
+  also_known_as: Clustered table, clustering table feature
+  field: Table formats
+  introduced: Delta Lake 3.1.0 (preview); 3.2.0 (preview flag removed)
+  key_parts: "`CLUSTER BY` columns, `clustering` and `domainMetadata` writer features, incremental `OPTIMIZE`"
+  implementations: "[Delta Lake](/wiki/Delta_Lake)"
+  related: "[Z-ordering](/wiki/Z-ordering), [Partition](/wiki/Partition), [Iceberg sort order](/wiki/Iceberg_sort_order), [Small files problem](/wiki/Small_files_problem)"
+navbox: true
+---
+
+**Liquid clustering** is a [Delta Lake](/wiki/Delta_Lake) data layout technique that groups rows with similar values in a set of clustering columns into the same files, replacing Hive-style partitioning and [Z-ordering](/wiki/Z-ordering) for a table, with clustering columns that can change without rewriting existing data.<Ref name="doc" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-clustering.mdx" title="Use liquid clustering for Delta tables (documentation source at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Clustering makes data skipping more effective for queries that filter on the clustering columns.<Ref name="proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> A table is either clustered or partitioned, never both, and Z-ordering cannot be combined with clustering.<Ref name="proto" /><Ref name="doc" />
+
+## How it works
+
+A table is clustered when its protocol lists the `clustering` writer feature, which in turn requires the `domainMetadata` writer feature and writer version 7. Writers record the clustering columns in a `domainMetadata` action with the domain `delta.clustering`, using physical column names if [column mapping](/wiki/Delta_column_mapping) is on.<Ref name="proto" />
+
+Clustering is applied by `OPTIMIZE`. Writers must collect per-file statistics for the clustering columns, and every file that a clustering run writes carries the name of the clustering implementation in its `clusteringProvider` field. By default an implementation reclusters only files it (or an implementation it supersedes) wrote, plus unclustered files, and it is never required to cluster a given file at a given time.<Ref name="proto" /> The protocol does not say how rows are ordered; that is left to the implementation.
+
+In Delta Lake's Spark implementation the provider name is `liquid`, and liquid clustering orders rows along a Hilbert curve; with a single clustering column it uses Z-order instead.<Ref name="cluutils" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/skipping/clustering/ClusteredTableUtils.scala" title="ClusteredTableUtils.scala (v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /><Ref name="mdc" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/skipping/MultiDimClustering.scala" title="MultiDimClustering.scala (v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /><Ref name="strat" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/commands/OptimizeTableStrategy.scala" title="OptimizeTableStrategy.scala (v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> Clustering is incremental: files already in stable groups (ZCubes) are not rewritten, which reduces write amplification compared with re-sorting every file on each run.<Ref name="rel320" url="https://github.com/delta-io/delta/releases/tag/v3.2.0" title="Delta Lake 3.2.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2024-05-09" accessDate="2026-12-08" /><Ref name="doc" />
+
+## Using liquid clustering
+
+```sql
+-- Create a clustered table
+CREATE TABLE events (event_time TIMESTAMP, user_id BIGINT, kind STRING)
+USING DELTA CLUSTER BY (event_time, user_id);
+
+-- Cluster newly written data (incremental)
+OPTIMIZE events;
+
+-- Change the clustering columns; existing files are not rewritten
+ALTER TABLE events CLUSTER BY (kind, user_id);
+
+-- Recluster every file for the new columns (Delta Lake 3.3 and later)
+OPTIMIZE events FULL;
+
+-- Stop clustering future writes
+ALTER TABLE events CLUSTER BY NONE;
+```
+
+The statements follow the Delta Lake documentation.<Ref name="doc" /> `DESCRIBE DETAIL` shows the current clustering columns.<Ref name="doc" /> The documentation recommends `OPTIMIZE FULL` after changing clustering columns, and warns that on a large table not previously clustered on those columns it may take hours.<Ref name="doc" />
+
+On an existing table, `ALTER TABLE ... CLUSTER BY` can turn clustering on only if the table is not partitioned, and only from Delta Lake 3.3. Clustering is not applied to the data already written until `OPTIMIZE FULL` runs.<Ref name="doc" /><Ref name="rel330" url="https://github.com/delta-io/delta/releases/tag/v3.3.0" title="Delta Lake 3.3.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2025-01-06" accessDate="2026-12-08" /> When converting a table, the documentation suggests using its partition columns, its `ZORDER BY` columns, or both, as clustering columns, and clustering on an original timestamp column rather than a generated date column.<Ref name="doc" />
+
+## Comparison with partitioning and Z-ordering
+
+| | Hive-style partitioning | Z-ordering (`OPTIMIZE ZORDER BY`) | Liquid clustering |
+|---|---|---|---|
+| What groups the rows | One partition per distinct value of the partition columns | A Z-order curve over the chosen columns, within each partition | A Hilbert curve over the clustering columns (Z-order for one column) |
+| Recorded in the transaction log as | `partitionValues` of each `add` action | Not defined by the Delta protocol | `delta.clustering` domain metadata and `clusteringProvider` per file |
+| Column cardinality | Avoid high-cardinality columns; aim for at least 1 GB per partition | Suited to high-cardinality filter columns | Suited to high-cardinality filter columns |
+| Rewrites on each run | Not applicable | Not idempotent: reclusters all files in the partition | Incremental: rewrites only files that need clustering |
+| Combine with the others | Can be combined with Z-ordering | Not on partition columns; not on clustered tables | Not with partitioning or Z-ordering |
+
+Sources for the rows: the Delta protocol (partition values, clustering metadata and the clustering-or-partitioning rule), the Delta best-practices page (partition sizing), the Delta optimizations page (Z-ordering behaviour), the clustering documentation and the Spark implementation.<Ref name="proto" /><Ref name="bp" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/best-practices.mdx" title="Best practices (documentation source at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /><Ref name="opt" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/optimizations-oss/index.mdx" title="Optimizations (documentation source at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /><Ref name="doc" /><Ref name="cluutils" /><Ref name="mdc" />
+
+Partitioning gives readers exact pruning on a partition value, but a partition column with many distinct values creates many small directories and files (the [small files problem](/wiki/Small_files_problem)). Clustering instead relies on min and max statistics per file, so it works with high-cardinality columns and skewed data. The documentation lists high-cardinality filter columns, skewed data, fast-growing tables, changing access patterns, and tables where a partition column would yield too many or too few partitions as the cases that benefit.<Ref name="doc" /> Apache Iceberg reaches a similar layout through a table's sort order and sort-based compaction; see [Iceberg sort order](/wiki/Iceberg_sort_order) and [Z-ordering](/wiki/Z-ordering).
+
+## History
+
+- **Delta Lake 3.1.0** (January 2024) added liquid clustering as an experimental preview behind the flag `spark.databricks.delta.clusteredTable.enableClusteringTablePreview`, without incremental ZCube clustering, `ALTER TABLE ... CLUSTER BY` or `DESCRIBE DETAIL` support.<Ref name="rel310" url="https://github.com/delta-io/delta/releases/tag/v3.1.0" title="Delta Lake 3.1.0 release notes" publisher="Delta Lake (Linux Foundation)" date="2024-01-30" accessDate="2026-12-08" /><Ref name="doc" />
+- **Delta Lake 3.2.0** (May 2024) removed the preview flag and added incremental clustering based on ZCubes, `ALTER TABLE ... CLUSTER BY`, `DESCRIBE DETAIL` and the `clusterBy` DeltaTable API in Python and Scala.<Ref name="rel320" /><Ref name="doc" />
+- **Delta Lake 3.3.0** (January 2025) added `OPTIMIZE FULL`, enabling clustering on an existing unpartitioned table, `RESTORE` support for clustering metadata and the automatic fallback to Z-order for a single clustering column.<Ref name="rel330" />
+
+## Limitations
+
+- Clustering columns must have statistics collected. By default Delta collects statistics for the first 32 columns of a table.<Ref name="doc" />
+- A table can have at most 4 clustering columns.<Ref name="doc" />
+- Writing to a clustered table requires a client that supports the `clustering` and `domainMetadata` table features; any Delta client can read it.<Ref name="doc" />
+- Creating a clustered table raises the protocol to writer version 7 (reader version 1), which cannot be downgraded.<Ref name="doc" /> See [Delta table features](/wiki/Delta_table_features).
+
+## See also
+
+- [Z-ordering](/wiki/Z-ordering)
+- [Partition](/wiki/Partition)
+- [Partition pruning](/wiki/Partition_pruning)
+- [Iceberg sort order](/wiki/Iceberg_sort_order)
+- [Delta table features](/wiki/Delta_table_features)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />

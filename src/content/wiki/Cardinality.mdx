@@ -1,0 +1,55 @@
+---
+title: Cardinality
+description: In databases, cardinality is a count of either the distinct values in a column or the rows in a relation or query result, depending on the context.
+categories: [Concepts, Glossary terms, Query engines, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Apache Spark 4.3.0 ANALYZE TABLE reference, performance tuning and configuration pages, and the FilterEstimation and JoinEstimation sources at tag v4.3.0; the Trino 484 table statistics page; the Apache Iceberg partitioning page and the partition transform section of the table spec
+infobox:
+  type: concept
+  also_known_as: Distinct count, NDV (number of distinct values), join cardinality
+  field: Relational databases, query optimization
+  key_parts: Distinct count per column, row count per relation, join output estimate
+  implementations: "Spark CBO ([Apache Spark](/wiki/Apache_Spark)), [Trino](/wiki/Trino), [Apache Iceberg](/wiki/Apache_Iceberg) partition transforms"
+  related: "[Selectivity](/wiki/Selectivity), [Fan-out](/wiki/Fan-out), [Partition](/wiki/Partition), [Small files problem](/wiki/Small_files_problem)"
+navbox: true
+---
+
+In databases, **cardinality** is a count of either the distinct values in a column or the rows in a relation or query result, depending on the context. The two meanings appear in different places. Optimizers and table formats use the first for column statistics, and query planners use the second to estimate how many rows an operator will produce. In data modeling the same word also names the type of a relationship (one-to-one, one-to-many or many-to-many), which is a third use.
+
+## Column cardinality: the number of distinct values
+
+Column cardinality is usually called the distinct count, or NDV (number of distinct values). In [Apache Spark](/wiki/Apache_Spark), `ANALYZE TABLE ... COMPUTE STATISTICS FOR COLUMNS` collects column statistics that include `distinct_count`.<Ref name="spark-analyze" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-aux-analyze-table.html" title="ANALYZE TABLE (Spark 4.3.0 Documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Trino](/wiki/Trino) keeps the same kind of statistic: a per-column "distinct value count", written by `ANALYZE` and shown with `SHOW STATS`.<Ref name="trino-stats" url="https://trino.io/docs/current/optimizer/statistics.html" title="Table statistics (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+## Row and join cardinality: how many rows come out
+
+Row cardinality is the number of rows an operator produces. Spark's cost-based estimate for an inner join uses the distinct counts of the join keys. The estimate is T(A join B) = T(A) * T(B) / max(V(A.k), V(B.k)), where T is a row count and V is the distinct count of the key.<Ref name="join-src" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/JoinEstimation.scala" title="JoinEstimation.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The formula assumes that each value of the smaller key domain appears in the larger one. When one side has many rows for each key value, the join produces more rows than either input, a case covered by [fan-out](/wiki/Fan-out).
+
+## Why cardinality matters for partitioning
+
+A partition column with many distinct values creates many partitions, each holding few rows, which is the situation the [small files problem](/wiki/Small_files_problem) describes. Table formats offer transforms that avoid one partition per value. Apache Iceberg's `bucket[N]` transform uses a 32-bit Murmur3 hash of the value, reduced modulo N, so a high-cardinality column produces at most N partitions.<Ref name="iceberg-spec" url="https://iceberg.apache.org/spec/" title="Apache Iceberg Table Spec (Partition Transforms)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Iceberg's partitioning page says that consumers do not need to know how a table is partitioned or add extra filters to their queries.<Ref name="iceberg-part" url="https://iceberg.apache.org/docs/latest/partitioning/" title="Partitioning (Apache Iceberg latest documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Using statistics in Spark
+
+Spark uses cardinality estimates only when cost-based optimization is on. `spark.sql.cbo.enabled` defaults to `false` (since 2.2.0).<Ref name="spark-config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0 Documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Spark tuning guide notes that missing or inaccurate statistics hinder the choice of an optimal plan.<Ref name="spark-tuning" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0 Documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```sql
+SET spark.sql.cbo.enabled = true;
+ANALYZE TABLE orders COMPUTE STATISTICS FOR COLUMNS customer_id;
+EXPLAIN COST
+SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id;
+```
+
+`EXPLAIN COST` shows the estimates that the optimizer used for each node of the plan.<Ref name="spark-tuning" />
+
+## See also
+
+- [Selectivity](/wiki/Selectivity)
+- [Fan-out](/wiki/Fan-out)
+- [Partition](/wiki/Partition)
+- [Small files problem](/wiki/Small_files_problem)
+- [Cost-based optimizer (Spark)](</wiki/Cost-based_optimizer_(Spark)>)
+
+## References
+
+<References />

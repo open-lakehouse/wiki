@@ -1,0 +1,96 @@
+---
+title: Agent observability
+description: Agent observability is the recording of what an AI agent did, which model calls, tool calls and data reads and writes it made, and why, in enough detail to debug a failure, audit an action and measure quality and cost.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the OpenTelemetry GenAI semantic conventions at v0.1.0 (README, agent spans, execute tool, client inference), the OpenLineage specification at 1.55.0, the Apache Iceberg 1.12.0 Spark configuration and queries docs, the Delta Lake 4.4.1 batch and utility docs, the MLflow tracing documentation and v3.18.0 source, and the GitHub repositories (licenses, READMEs) of Langfuse, Arize Phoenix and Opik
+infobox:
+  type: concept
+  also_known_as: LLM observability, agent tracing
+  field: AI agents, observability, data governance
+  key_parts: Traces and spans of model and tool calls, token and latency metrics, lineage events for data the agent read and wrote, commit metadata on tables
+  implementations: "[MLflow](/wiki/MLflow), Langfuse, Arize Phoenix, Opik, OpenTelemetry GenAI semantic conventions, OpenLineage"
+  related: "[MLflow tracing](/wiki/MLflow_tracing), [LLM evaluation](/wiki/LLM_evaluation), [Agentic lakehouse](/wiki/Agentic_lakehouse), [Agent memory](/wiki/Agent_memory)"
+navbox: true
+---
+
+**Agent observability** is the recording of what an AI agent did, which model calls, tool calls and data reads and writes it made, and why, in enough detail to debug a failure, audit an action and measure quality and cost. It applies the ideas of software observability (traces, metrics and logs) to programs whose control flow is chosen by a large language model (LLM) at run time, so the path through the code cannot be known in advance. In an [agentic lakehouse](/wiki/Agentic_lakehouse), agent observability has two halves: **traces** of the agent's reasoning and tool calls, and **lineage** of the tables the agent changed. Linking the two answers the audit question "which agent request produced this table version?"
+
+## Traces of agent runs
+
+A trace records one request as a tree of **spans**: the agent invocation at the root, and model calls, retrievals and tool executions beneath it. Each span records inputs, outputs, timing, status and attributes such as token counts. Agent frameworks and observability tools produce traces through instrumentation libraries; [MLflow tracing](/wiki/MLflow_tracing) is one example.
+
+### OpenTelemetry GenAI semantic conventions
+
+OpenTelemetry defines **semantic conventions** for generative AI: standard span names and attributes so that traces from different frameworks and back ends can be read the same way. The conventions are maintained in their own repository, which published version 0.1.0 on 21 November 2026, and their status is *Development*, meaning they can still change.<Ref name="semconv" url="https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/README.md" title="Semantic conventions for generative AI systems (v0.1.0)" publisher="OpenTelemetry" accessDate="2026-12-08" /><Ref name="semconvrel" url="https://github.com/open-telemetry/semantic-conventions-genai/releases/tag/v0.1.0" title="semantic-conventions-genai v0.1.0" publisher="GitHub" date="2026-11-21" accessDate="2026-12-08" /> They cover model inference, embeddings, retrieval, tool execution, agent spans, events, exceptions and metrics, and also define conventions for the [Model Context Protocol](/wiki/Model_Context_Protocol) and the Agent2Agent protocol.<Ref name="semconv" />
+
+| Operation | `gen_ai.operation.name` | Span name |
+|---|---|---|
+| Create an agent | `create_agent` | `create_agent {gen_ai.agent.name}` |
+| Run an agent | `invoke_agent` | `invoke_agent {gen_ai.agent.name}` |
+| Execute a tool | `execute_tool` | `execute_tool {gen_ai.tool.name}` |
+
+The span names in the table follow the conventions' recommendations; when the agent name is not known, the agent span is named after the operation alone.<Ref name="agentspans" url="https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/gen-ai-agent-spans.md" title="Semantic Conventions for GenAI agent and framework spans (v0.1.0)" publisher="OpenTelemetry" accessDate="2026-12-08" /><Ref name="tool" url="https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/execute-tool.md" title="Semantic conventions for GenAI tool execution (v0.1.0)" publisher="OpenTelemetry" accessDate="2026-12-08" /> The conversation identifier `gen_ai.conversation.id` is the one attribute that instrumentations may propagate to nested spans, so that all spans of one conversation can be selected together.<Ref name="semconv" />
+
+Recording prompts and responses is **opt-in** in the conventions. Attributes such as `gen_ai.input.messages`, `gen_ai.output.messages` and `gen_ai.system_instructions` are marked Opt-In, and each has a `_ref` variant that holds a URI to the content in external storage instead of the content itself.<Ref name="inference" url="https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md" title="Semantic conventions for GenAI client inference (v0.1.0)" publisher="OpenTelemetry" accessDate="2026-12-08" /> This matters in a lakehouse: a prompt may contain rows from a governed table, and storing it in a trace back end copies that data outside the catalog's access controls.
+
+## Lineage of agent writes
+
+A trace says what the agent did; a table's own history says what changed. Three mechanisms record the second half.
+
+**Lineage events.** OpenLineage is an open standard for lineage metadata. Its core model has **jobs**, **runs** (one execution of a job, identified by a UUID), **datasets** (inputs and outputs) and **facets** (extra metadata attached to any of them). A run must send at least a `START` event and one of `COMPLETE`, `FAIL` or `ABORT`.<Ref name="ol" url="https://github.com/OpenLineage/OpenLineage/blob/1.55.0/spec/OpenLineage.md" title="OpenLineage Spec (1.55.0)" publisher="OpenLineage" accessDate="2026-12-08" /> The OpenLineage repository includes integrations for [Apache Spark](/wiki/Apache_Spark), Apache Flink, dbt and Apache Hive.<Ref name="olint" url="https://github.com/OpenLineage/OpenLineage/tree/1.55.0/integration" title="OpenLineage integrations (1.55.0)" publisher="GitHub" accessDate="2026-12-08" /> An agent that runs Spark jobs therefore produces lineage like any other job, and a custom facet can carry the agent's trace ID.
+
+**Commit metadata on tables.** [Apache Iceberg](/wiki/Apache_Iceberg) lets a Spark write add custom entries to the snapshot summary with `snapshot-property.<key>` write options, and the summary is visible in the table's `snapshots` metadata table.<Ref name="icecfg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="iceq" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Delta Lake](/wiki/Delta_Lake) records a user-defined string per commit from the `userMetadata` write option or the `spark.databricks.delta.commitInfo.userMetadata` setting, shown in the `userMetadata` column of `DESCRIBE HISTORY`.<Ref name="deltabatch" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-batch.mdx" title="Table batch reads and writes (Delta Lake 4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" /><Ref name="deltautil" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-utility/index.mdx" title="Table utility commands (Delta Lake 4.4.1)" publisher="Delta Lake" accessDate="2026-12-08" />
+
+**Catalog audit logs.** A [data catalog](/wiki/Data_catalog) that issues credentials to the agent can log which principal accessed which table, independent of what the agent reports about itself.
+
+The example below tags an agent's write with the ID of the trace that produced it, so the commit can be joined back to the trace. It uses MLflow's `mlflow.get_active_trace_id()`;<Ref name="fluent" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/tracing/fluent.py" title="mlflow/tracing/fluent.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" /> any tracer's trace ID works the same way.
+
+```python
+trace_id = mlflow.get_active_trace_id()
+
+# Apache Iceberg: custom snapshot summary entry
+fixed.writeTo("lake.sales.orders_clean") \
+    .option("snapshot-property.agent-trace-id", trace_id) \
+    .append()
+
+# Delta Lake: user-defined commit metadata
+fixed.write.format("delta").mode("append") \
+    .option("userMetadata", f"agent-trace-id={trace_id}") \
+    .saveAsTable("sales.orders_clean")
+```
+
+## Open implementations
+
+| Project | License | What it provides |
+|---|---|---|
+| [MLflow](/wiki/MLflow) | Apache License 2.0 | Tracing, evaluation and a model registry; OTLP export and ingestion<Ref name="mlflowot" url="https://mlflow.org/docs/latest/genai/tracing/" title="MLflow Tracing" publisher="MLflow" accessDate="2026-12-08" /> |
+| Langfuse | MIT, except enterprise directories under a separate license | Tracing, evaluation and prompt management, built on OpenTelemetry<Ref name="langfuse" url="https://github.com/langfuse/langfuse" title="langfuse/langfuse" publisher="GitHub" accessDate="2026-12-08" /> |
+| Arize Phoenix | Elastic License 2.0 | Tracing and evaluation, with OpenTelemetry-based instrumentation through the OpenInference project<Ref name="phoenix" url="https://github.com/Arize-ai/phoenix" title="Arize-ai/phoenix" publisher="GitHub" accessDate="2026-12-08" /> |
+| Opik | Apache License 2.0 | Tracing, automated evaluation and dashboards; accepts OpenTelemetry traces<Ref name="opik" url="https://github.com/comet-ml/opik" title="comet-ml/opik" publisher="GitHub" accessDate="2026-12-08" /> |
+| OpenTelemetry GenAI semantic conventions | Apache License 2.0 | Shared span and attribute names, not a back end<Ref name="semconv" /> |
+| OpenLineage | Apache License 2.0 | Lineage events for jobs and datasets, not agent traces<Ref name="olrepo" url="https://github.com/OpenLineage/OpenLineage" title="OpenLineage/OpenLineage" publisher="GitHub" accessDate="2026-12-08" /> |
+
+The Elastic License 2.0 is a source-available license, not an open source license approved by the Open Source Initiative.
+
+## Agent observability is not evaluation
+
+Observability records what happened; [LLM evaluation](/wiki/LLM_evaluation) judges whether it was right. The two share data: traces are the input to evaluation, and evaluation results are often attached back to traces as scores or feedback. Agent observability is also distinct from [agent memory](/wiki/Agent_memory). Memory is state the agent reads to decide what to do next; observability data is written for people and tools outside the agent and should not change its behavior.
+
+## Limitations
+
+The GenAI semantic conventions are still in Development, so attribute names can change between versions and back ends may support different versions.<Ref name="semconv" /> Traces of long agent runs can be large, and capturing full prompts and outputs raises the data-protection question above. Commit metadata is only as trustworthy as the code that writes it: an agent that controls its own write options can omit or forge a tag, which is why catalog-side audit logs, written by the platform rather than the agent, complement it.
+
+## See also
+
+- [MLflow tracing](/wiki/MLflow_tracing)
+- [LLM evaluation](/wiki/LLM_evaluation)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+- [Agent memory](/wiki/Agent_memory)
+- [Model Context Protocol](/wiki/Model_Context_Protocol)
+- [Data catalog](/wiki/Data_catalog)
+
+## References
+
+<References />

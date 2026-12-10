@@ -1,0 +1,59 @@
+---
+title: Denormalization
+description: Denormalization is the deliberate storage of redundant or grouped data so that reads need fewer joins, at the cost of more work to keep the copies consistent when data changes.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Wikipedia article on denormalization (definition only, secondary source), the Google Cloud BigQuery documentation page "Use nested and repeated fields", the Apache Iceberg table spec (schemas and data types, nested types) and the Apache Parquet LogicalTypes specification (LIST and MAP nested types)
+infobox:
+  type: concept
+  field: Data modeling
+  key_parts: Redundant copies of columns, pre-joined or grouped records, nested and repeated fields
+  implementations: "Relational databases, [Apache Iceberg](/wiki/Apache_Iceberg) and [Apache Parquet](/wiki/Apache_Parquet) nested types"
+  related: "[Star schema](/wiki/Star_schema), [One big table](/wiki/One_big_table), [Schema-on-read and schema-on-write](/wiki/Schema-on-read_and_schema-on-write)"
+navbox: true
+---
+
+**Denormalization** is the deliberate storage of redundant or grouped data so that reads need fewer joins, at the cost of more work to keep the copies consistent when data changes.<Ref name="wiki-denorm" url="https://en.wikipedia.org/wiki/Denormalization" title="Denormalization" publisher="Wikipedia" accessDate="2026-12-08" /> It is the opposite of normalization, which splits data into separate tables so that each fact is stored once. In a lakehouse, the same idea appears as wide tables and nested columns.
+
+## Trade-off
+
+Denormalization improves read performance for a normalized design by adding redundant copies of data or by grouping data. The cost falls on writes: the database must keep every copy consistent, and constraints that enforce this make inserts, updates and deletes slower.<Ref name="wiki-denorm" /> A denormalized model is also not the same as an unnormalized one. The benefit is realized only when the data model is otherwise normalized and its anomalies are handled.<Ref name="wiki-denorm" />
+
+Analytical engines have a different cost profile. Joins require data to move between workers, and the Google Cloud documentation for BigQuery describes denormalization as a way to localize data so that execution can run in parallel without that movement.<Ref name="bq-nested" url="https://cloud.google.com/bigquery/docs/best-practices-performance-nested" title="Use nested and repeated fields" publisher="Google Cloud" accessDate="2026-12-08" /> The same page notes that star schemas are already optimized for analytics, so further denormalization may not improve performance significantly.<Ref name="bq-nested" />
+
+## Nested types as denormalization
+
+Columnar file formats and table formats can store a child record inside its parent instead of in a separate table. The [Apache Iceberg](/wiki/Apache_Iceberg) specification has three nested types: a **struct** is a tuple of named, typed fields; a **list** is a collection with one element type; and a **map** is a collection of key-value pairs.<Ref name="iceberg-spec" url="https://iceberg.apache.org/spec/" title="Apache Iceberg Table Spec" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In [Apache Parquet](/wiki/Apache_Parquet), the LIST and MAP annotations encode these types in the file.<Ref name="parquet-logical" url="https://github.com/apache/parquet-format/blob/master/LogicalTypes.md" title="Parquet Logical Type Definitions" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Nested types keep the parent and child together, so a query that reads a parent row does not need a join to reach its children. BigQuery's guidance is that nested and repeated fields maintain parent-child relationships while reducing joins.<Ref name="bq-nested" />
+
+```sql
+-- Spark SQL on an Iceberg table: each order carries its customer and its line items
+CREATE TABLE db.orders (
+  order_id BIGINT,
+  customer STRUCT<id: BIGINT, name: STRING>,
+  items ARRAY<STRUCT<sku: STRING, quantity: INT, price: DECIMAL(10, 2)>>
+) USING iceberg;
+
+-- Reads the nested customer name without a join
+SELECT order_id, customer.name
+FROM db.orders
+WHERE customer.id = 42;
+```
+
+## Denormalization in a lakehouse
+
+The Iceberg specification states that data and metadata files are immutable until they are deleted.<Ref name="iceberg-spec" /> A denormalized table therefore changes by writing new files, and the pipeline that produces it is responsible for refreshing the redundant copies when their source changes.
+
+## See also
+
+- [Star schema](/wiki/Star_schema)
+- [One big table](/wiki/One_big_table)
+- [Schema-on-read and schema-on-write](/wiki/Schema-on-read_and_schema-on-write)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+
+## References
+
+<References />

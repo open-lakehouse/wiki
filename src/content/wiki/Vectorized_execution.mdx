@@ -1,0 +1,86 @@
+---
+title: Vectorized execution
+description: Vectorized execution is a way of running database queries in which each operator processes a batch of values, often a thousand or more from one column, per call instead of one row at a time, so that the cost of interpreting the query plan is spread over many values.
+categories: [Concepts, Glossary terms, Query engines]
+verified:
+  date: "2026-12-08"
+  against: the MonetDB/X100 paper (CIDR 2005), Graefe's Volcano paper (IEEE TKDE 1994), Kersten et al. (PVLDB 2018), Neumann (PVLDB 2011), the Photon paper (SIGMOD 2022), the Velox paper (PVLDB 2022), the DuckDB 2.0 internals docs, datafusion/core/src/lib.rs and common/src/config.rs at the DataFusion 56.0.0 tag, and SQLConf.scala, ColumnarBatch.java and Columnar.scala at the v4.3.0 tag of apache/spark
+infobox:
+  type: concept
+  also_known_as: Vector-at-a-time processing, batch-at-a-time processing
+  field: Query execution
+  introduced: MonetDB/X100 (CIDR 2005)
+  key_parts: Batches (vectors) of column values, primitives that loop over a vector, selection vectors
+  implementations: "[DuckDB](/wiki/DuckDB), [Apache DataFusion](/wiki/Apache_DataFusion), [Velox](/wiki/Velox), Photon, the Parquet and ORC readers of [Apache Spark](/wiki/Apache_Spark)"
+  related: "[Columnar execution](/wiki/Columnar_execution), [Whole-stage code generation](/wiki/Whole-stage_code_generation), [Query engine](/wiki/Query_engine)"
+navbox: true
+---
+
+**Vectorized execution** is a way of running database queries in which each operator processes a batch of values, often a thousand or more from one column, per call instead of one row at a time, so that the cost of interpreting the query plan is spread over many values.<Ref name="x100" url="https://www.cidrdb.org/cidr2005/papers/P19.pdf" title="MonetDB/X100: Hyper-Pipelining Query Execution" author="Peter Boncz, Marcin Zukowski, Niels Nes" publisher="CIDR 2005" accessDate="2026-12-08" /> The batch is usually called a vector, which is where the name comes from; it has nothing to do with vector embeddings or vector search. A 2018 study observed that most modern [query engines](/wiki/Query_engine) use either vectorization or compiled code instead of row-at-a-time iteration.<Ref name="kersten" url="https://www.vldb.org/pvldb/vol11/p2209-kersten.pdf" title="Everything You Always Wanted to Know About Compiled and Vectorized Queries But Were Afraid to Ask" author="Timo Kersten, Viktor Leis, Alfons Kemper, Thomas Neumann, Andrew Pavlo, Peter Boncz" publisher="PVLDB 11(13)" date="2018" accessDate="2026-12-08" />
+
+## The problem: tuple-at-a-time execution
+
+The classic model for running a query plan is the Volcano iterator model. Every operator, such as a scan, a filter or a join, is an iterator with an `open`, `next` and `close` interface, and each call to `next` returns one row (tuple) to the operator above it.<Ref name="volcano" url="https://15721.courses.cs.cmu.edu/spring2016/papers/graefe-ieee1994.pdf" title="Volcano: An Extensible and Parallel Query Evaluation System" author="Goetz Graefe" publisher="IEEE Transactions on Knowledge and Data Engineering 6(1)" date="1994" accessDate="2026-12-08" /> The model is simple and composable, and it worked well when disk was the main bottleneck.<Ref name="kersten" />
+
+On modern CPUs the per-row calls become the cost. The X100 paper found that tuple-at-a-time execution causes high interpretation overhead and hides opportunities for CPU parallelism from the compiler, so that database systems reached low instructions-per-cycle (IPC) efficiency on analytical workloads such as the TPC-H benchmark.<Ref name="x100" /> Thomas Neumann's 2011 paper made the same point: iterator-style processing is simple and flexible but performs poorly on modern CPUs because of poor locality and frequent branch mispredictions.<Ref name="neumann" url="https://www.vldb.org/pvldb/vol4/p539-neumann.pdf" title="Efficiently Compiling Efficient Query Plans for Modern Hardware" author="Thomas Neumann" publisher="PVLDB 4(9)" date="2011" accessDate="2026-12-08" />
+
+## How vectorized execution works
+
+MonetDB/X100, from the CWI research institute in Amsterdam, introduced the design. X100 keeps Volcano-style pipelining between operators, but each `next` call passes a vector of values instead of one tuple. Inside an operator, small functions called primitives run a tight loop over a whole vector, for example adding two columns or comparing a column with a constant. A selection, instead of copying the rows that pass, produces a selection vector that lists the positions of the matching rows, and later primitives compute only those positions.<Ref name="x100" />
+
+The vector size is a trade-off. X100 used a default of 1,024 values. In the paper's measurements, a vector size of 1 suffered the same interpretation overhead as a tuple-at-a-time engine; sizes between 128 and 8K values worked well; and performance fell once the vectors in flight no longer fit in the CPU cache.<Ref name="x100" /> The paper places X100 between two extremes: Volcano's tuple-at-a-time pipelining, and the column-at-a-time model of the earlier MonetDB/MIL engine, which processed whole columns at once but materialized every intermediate result in full and became bound by memory bandwidth.<Ref name="x100" />
+
+## Vectorization compared with code generation
+
+The other main answer to the cost of tuple-at-a-time execution is data-centric code generation, introduced by the HyPer system: the engine compiles a query into machine code that pushes one row at a time through a fused pipeline of operators, keeping values in CPU registers.<Ref name="neumann" /> [Apache Spark](/wiki/Apache_Spark) follows this approach with [whole-stage code generation](/wiki/Whole-stage_code_generation), which compiles the operators of a stage into a single Java method.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="kersten" />
+
+| Model | Unit per operator call | Example systems | Main cost |
+|---|---|---|---|
+| Tuple-at-a-time (Volcano) | One row | Most traditional query engines<Ref name="kersten" /> | Interpretation overhead per row<Ref name="x100" /> |
+| Column-at-a-time | A whole column | MonetDB/MIL<Ref name="x100" /> | Full materialization of intermediate results; memory bandwidth<Ref name="x100" /> |
+| Vector-at-a-time (vectorized) | A batch of values, typically hundreds to thousands | X100, DuckDB, DataFusion, Velox, Photon | Intermediate results are materialized in vectors between primitives, which costs extra instructions and cache accesses<Ref name="kersten" /> |
+| Data-centric code generation | One row, inside compiled code | HyPer, Spark whole-stage code generation<Ref name="kersten" /> | Compilation time can dominate short queries<Ref name="kersten" />; generated code is harder to debug and profile<Ref name="photon" url="https://people.eecs.berkeley.edu/~matei/papers/2022/sigmod_photon.pdf" title="Photon: A Fast Query Engine for Lakehouse Systems" author="Alexander Behm et al." publisher="SIGMOD 2022" accessDate="2026-12-08" /> |
+
+A 2018 study by Kersten and others implemented both models in one test system, with the same algorithms and data structures, to compare them directly. It found both efficient: vectorization was better at hiding cache-miss latency, while compiled code needed fewer CPU instructions, which helps when the data fits in cache.<Ref name="kersten" />
+
+## Engines that use vectorized execution
+
+- **[DuckDB](/wiki/DuckDB)** describes its engine as columnar-vectorized.<Ref name="whyduck" url="https://duckdb.org/why_duckdb" title="Why DuckDB" publisher="DuckDB Foundation" accessDate="2026-12-08" /> Its operators process fixed-size batches; the default `STANDARD_VECTOR_SIZE` is 2,048 values, and a `DataChunk` is a set of vectors, one per column. Vectors can be flat, constant, dictionary or sequence encoded, so some data stays compressed during execution. DuckDB pushes `DataChunk`s through the operator tree (a push-based model) instead of pulling them.<Ref name="duckvec" url="https://duckdb.org/docs/2.0/internals/vector.html" title="Execution Format" publisher="DuckDB Foundation" accessDate="2026-12-08" /><Ref name="duckint" url="https://duckdb.org/docs/2.0/internals/overview.html" title="Overview of DuckDB Internals" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+- **[Apache DataFusion](/wiki/Apache_DataFusion)** operators pull [Apache Arrow](/wiki/Apache_Arrow) `RecordBatch`es from their inputs, in the Volcano style but one batch at a time, and each batch has about `batch_size` rows to amortize per-batch overhead.<Ref name="dflib" url="https://github.com/apache/datafusion/blob/56.0.0/datafusion/core/src/lib.rs" title="datafusion/core/src/lib.rs (56.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In DataFusion 56.0.0, `datafusion.execution.batch_size` defaults to 8,192.<Ref name="dfconf" url="https://github.com/apache/datafusion/blob/56.0.0/datafusion/common/src/config.rs" title="datafusion/common/src/config.rs (56.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **[Velox](/wiki/Velox)**, the C++ execution library started at Meta, uses an Arrow-compatible columnar vector layout and a fully vectorized expression evaluation engine.<Ref name="velox" url="https://www.vldb.org/pvldb/vol15/p3372-pedreira.pdf" title="Velox: Meta's Unified Execution Engine" author="Pedro Pedreira et al." publisher="PVLDB 15(12)" date="2022" accessDate="2026-12-08" /> Apache Gluten uses Velox as one of its backends for running Spark queries natively.<Ref name="gluten" url="https://github.com/apache/gluten/blob/v1.7.0/README.md" title="Apache Gluten README (v1.7.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Photon**, the C++ engine developed at Databricks, chose a vectorized, interpreted design instead of code generation. Its paper gives easier development, debugging and observability, and the ability to pick specialized code paths per batch at run time, as reasons.<Ref name="photon" />
+
+## Vectorized execution in Apache Spark
+
+Spark's built-in Parquet and ORC readers are vectorized: they decode a batch of rows at a time into a `ColumnarBatch`, a set of column vectors that also offers a row view so that row-based operators can read it.<Ref name="colbatch" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/vectorized/ColumnarBatch.java" title="ColumnarBatch.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In Spark 4.3.0, `spark.sql.parquet.enableVectorizedReader` (since 2.0.0) and `spark.sql.orc.enableVectorizedReader` (since 2.3.0) default to `true`, and both `spark.sql.parquet.columnarReaderBatchSize` and `spark.sql.orc.columnarReaderBatchSize` default to 4,096 rows.<Ref name="sqlconf" />
+
+A Spark physical operator is row-based unless it declares columnar support (`supportsColumnar` defaults to `false`).<Ref name="sparkplan" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala" title="SparkPlan.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Where a columnar operator feeds a row-based one, Spark inserts a `ColumnarToRowExec` node into the physical plan.<Ref name="columnar" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala" title="Columnar.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> [Native execution engines](</wiki/Native_execution_engine_(Spark)>) run more of the plan as vectorized native code.
+
+## Example
+
+The difference is visible in the inner loop. A tuple-at-a-time filter evaluates the expression once per call, for one row; a vectorized selection primitive runs one loop per batch and writes the positions that match into a selection vector. The version below is written without a branch, turning the comparison into an addition; in the X100 paper's micro-benchmark, such a "predicated" loop took the same time whatever the share of matching rows, at a higher average cost, whereas the version with an `if` was slowest at about 50% selectivity on an AthlonMP CPU because of branch mispredictions.<Ref name="x100" />
+
+```cpp
+// One call per vector of n values: fills sel[] with matching positions.
+int select_less_than(const int32_t* col, int32_t value, int n, int* sel) {
+  int found = 0;
+  for (int i = 0; i < n; i++) {
+    sel[found] = i;
+    found += (col[i] < value);
+  }
+  return found;
+}
+```
+
+## See also
+
+- [Columnar execution](/wiki/Columnar_execution)
+- [Whole-stage code generation](/wiki/Whole-stage_code_generation)
+- [Native execution engine (Spark)](</wiki/Native_execution_engine_(Spark)>)
+- [Query engine](/wiki/Query_engine)
+- [DuckDB](/wiki/DuckDB)
+- [Velox](/wiki/Velox)
+
+## References
+
+<References />

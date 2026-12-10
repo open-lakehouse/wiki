@@ -1,0 +1,82 @@
+---
+title: ADBC
+description: "ADBC (Arrow Database Connectivity) is a standardized set of APIs and libraries for accessing databases in which query results come back as Apache Arrow columnar data, as an alternative to row-oriented JDBC and ODBC for analytical applications."
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-08"
+  against: the ADBC documentation for version 25 (API standard 1.1.0, versioning and compatibility, comparison with other APIs, driver list and driver maintainers, quickstart), the ADBC specification source (adbc.h at the 25 release), the apache/arrow-adbc release apache-arrow-adbc-25 (ADBC Libraries 25, 21 October 2026), the Arrow blog post introducing ADBC 1.0.0 (5 January 2023), the java.sql package and ResultSet documentation for Java SE 21, and Microsoft's ODBC overview and column-wise binding documentation
+infobox:
+  type: concept
+  also_known_as: Arrow Database Connectivity; ADBC API
+  field: Database connectivity
+  introduced: API 1.0.0 (January 2023)
+  key_parts: API standard, driver manager, drivers, driver manifests
+  implementations: "ADBC drivers for PostgreSQL, SQLite, Apache Arrow Flight SQL, DuckDB, Snowflake, Trino and others"
+  related: "[Apache Arrow](/wiki/Apache_Arrow), [Arrow Flight SQL](/wiki/Arrow_Flight_SQL), [Arrow Flight](/wiki/Arrow_Flight)"
+navbox: true
+---
+
+**ADBC** (Arrow Database Connectivity) is a standardized set of APIs and libraries for accessing databases in which query results come back as [Apache Arrow](/wiki/Apache_Arrow) columnar data instead of row by row.<Ref name="adbcdocs" url="https://arrow.apache.org/adbc/current/index.html" title="ADBC 25 Documentation" publisher="Apache Software Foundation" accessDate="2026-12-08" /> It is an alternative to the row-oriented JDBC and ODBC APIs for analytical applications, and it is designed to work with several languages and databases through one API. ADBC is an Apache Arrow project, and it is versioned separately from Arrow itself.<Ref name="versioning" url="https://arrow.apache.org/adbc/current/format/versioning.html" title="Versioning and Compatibility (ADBC 25 Documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+ADBC has three parts. The **API standard** defines the objects and functions that an application uses. The **driver manager** is a library in each language that loads a driver at run time. The **drivers** implement the standard for one database each. Client libraries for each language provide the API and the driver manager.<Ref name="adbcdocs" /><Ref name="versioning" />
+
+## Components
+
+- **API standard.** Version 1.1.0 is the current API revision. The standard defines databases, connections, statements, bulk ingestion, cancellation (added in 1.1.0) and partitioned result sets, whose incremental form was also added in 1.1.0. A statement's result is a stream of Arrow record batches, which the C interface passes as an `ArrowArrayStream`.<Ref name="spec" url="https://arrow.apache.org/adbc/current/format/specification.html" title="ADBC API Standard (ADBC 25 Documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Driver manager.** An application loads a driver by its slug, such as `postgresql`, or by a path. The driver manager finds a driver manifest that names the shared library to load, and calls the driver's entry point.<Ref name="drivers" url="https://arrow.apache.org/adbc/current/driver/index.html" title="Available Drivers (ADBC 25 Documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Drivers.** A driver is usually a shared library, so one build works from any language that has an ADBC client library. Some drivers are instead written for a single runtime, such as the .NET and Java drivers.<Ref name="drivers" />
+
+The C API is the canonical definition of the standard. The entry point takes a version, and a driver fills in the function table for that version, so an older application can work with a newer driver and the reverse. The public structures and existing function signatures are not changed, and new functions can be added.<Ref name="versioning" />
+
+## Versioning
+
+ADBC uses semantic versioning for the API standard and for each component. The standard has had revisions 1.0.0 and 1.1.0. Components release their own version numbers, so a driver can be at 1.x while the API standard it implements stays at 1.0.0.<Ref name="versioning" />
+
+The Arrow blog announced version 1.0.0 of the ADBC specification on 5 January 2023.<Ref name="blog" url="https://arrow.apache.org/blog/2023/01/05/introducing-arrow-adbc/" title="Introducing ADBC: Database Access for Apache Arrow" publisher="Apache Software Foundation" date="2023-01-05" accessDate="2026-12-08" /> The latest release of the ADBC libraries is ADBC Libraries 25, published on 21 October 2026, in which the C, C++, GLib, Go, Python and Ruby libraries are at version 1.13.0.<Ref name="release25" url="https://github.com/apache/arrow-adbc/releases/tag/apache-arrow-adbc-25" title="ADBC Libraries 25 (apache-arrow-adbc-25)" publisher="Apache Software Foundation (GitHub)" accessDate="2026-12-08" />
+
+## Comparison with JDBC, ODBC and Flight SQL
+
+The table compares ADBC with the Java and C database APIs, and with [Arrow Flight SQL](/wiki/Arrow_Flight_SQL), the wire protocol for Arrow data. ADBC and JDBC and ODBC are client APIs. Flight SQL defines messages between a client and a server, and a client can use it through an ADBC or JDBC driver.
+
+| Aspect | ADBC | JDBC | ODBC | Arrow Flight SQL |
+|---|---|---|---|---|
+| What it is | API standard with a driver manager and drivers | Java API for SQL databases | C call-level interface with drivers | Wire protocol on gRPC, built on Arrow Flight |
+| Maintained by | Apache Arrow project | Java SE (java.sql and javax.sql packages) | Specified in the Microsoft ODBC API reference, based on the CLI specifications of the Open Group and ISO/IEC | Apache Arrow project (marked experimental) |
+| Language | C, C++, C#, Go, Java, JavaScript, Python, R, Ruby and Rust client libraries | Java | C call-level interface | Any language with Flight libraries |
+| Wire protocol | No. Each driver talks to its database, in its own protocol or in Flight SQL | No. Each driver talks to its database | No. Each driver talks to its database | Yes. It defines the requests and responses |
+| Result data model | A stream of Arrow record batches, read through a result stream | A `ResultSet` cursor that moves one row at a time with `next()` | A rowset that the application binds to buffers, row-wise or column-wise | Arrow record batches in Flight `DoGet` streams |
+| Who implements it | Drivers from the Apache project, the ADBC Driver Foundry and database vendors | Database vendors and projects, as JDBC drivers | Database vendors, as ODBC drivers | Database servers, such as Dremio, Apache Doris and InfluxDB 3; clients such as the Arrow JDBC, ODBC and ADBC drivers |
+| Prepared statements | Yes, through a statement handle with bound parameters | `PreparedStatement` | Statement handle with bound parameters | Prepared statement actions and commands |
+
+The "Who implements it" row lists examples. In the Arrow driver list, ADBC drivers include PostgreSQL, SQLite, Apache Arrow Flight SQL, DuckDB, Snowflake, Trino and Apache Spark. Maintainers are the Apache project for a few drivers, the community-governed ADBC Driver Foundry for most, and database vendors for the rest.<Ref name="drivers" />
+
+Several ADBC concepts map directly to JDBC and ODBC. The Arrow comparison page maps an ADBC `AdbcConnection` to a JDBC `Connection` and an ODBC connection handle, an `AdbcStatement` to a JDBC `Statement`, and an ADBC result set to an `ArrowArrayStream`, where JDBC and ODBC use `ResultSet` and a statement handle.<Ref name="comparison" url="https://arrow.apache.org/adbc/current/format/comparison.html" title="Comparison with Other APIs (ADBC 25 Documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The row-oriented model is the main difference. A `java.sql.ResultSet` keeps a cursor on one row, and its `next()` method moves the cursor to the next row.<Ref name="jdbc" url="https://docs.oracle.com/en/java/javase/21/docs/api/java.sql/java/sql/ResultSet.html" title="ResultSet (Java SE 21 & JDK 21)" publisher="Oracle" accessDate="2026-12-08" /> ODBC has a rowset that the application binds to buffers, either row-wise or column-wise.<Ref name="odbccol" url="https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/column-wise-binding" title="Column-wise binding (ODBC API Reference)" publisher="Microsoft" accessDate="2026-12-08" /> ADBC passes a stream of columnar batches. The documentation says that this eliminates copies and conversions when moving data to and from Arrow-native engines.<Ref name="adbcdocs" />
+
+## Example
+
+The ADBC Python quickstart uses the DBAPI interface, which follows PEP 249, and returns an Arrow table from a query. The SQLite driver is installed with the `dbc` tool before the example runs.<Ref name="pyqs" url="https://arrow.apache.org/adbc/current/python/quickstart.html" title="ADBC Python Quickstart (ADBC 25 Documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```python
+from adbc_driver_manager import dbapi
+
+conn = dbapi.connect("sqlite")
+cursor = conn.cursor()
+cursor.execute("SELECT 1, 2.0, 'Hello, world!'")
+table = cursor.fetch_arrow_table()  # a pyarrow.Table
+```
+
+## Use in an open lakehouse
+
+In an [open lakehouse](/wiki/Open_lakehouse), ADBC lets an analytical application read results from several SQL engines and databases through one API, as Arrow data. The ADBC Flight SQL driver connects to any server that implements [Arrow Flight SQL](/wiki/Arrow_Flight_SQL).<Ref name="drivers" />
+
+## See also
+
+- [Apache Arrow](/wiki/Apache_Arrow)
+- [Arrow Flight SQL](/wiki/Arrow_Flight_SQL)
+- [Arrow Flight](/wiki/Arrow_Flight)
+
+## References
+
+<References />

@@ -1,0 +1,104 @@
+---
+title: Iceberg hidden partitioning
+description: Hidden partitioning is Apache Iceberg's way of partitioning a table by values derived from its columns, such as the day of a timestamp, so that writers do not supply partition values and queries need no separate partition filter.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Goals, Partitioning, Partition Transforms, Bucket and Truncate Transform Details, Scan Planning, Appendix B), and the partitioning, evolution, Spark DDL and Spark queries docs at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: Partition transforms; partition spec
+  field: Table formats; data layout
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg) format version 1"
+  key_parts: Partition spec, source column, transform (identity, bucket, truncate, year, month, day, hour, void), partition field ID
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg)"
+  related: "[Partition](/wiki/Partition), [Partition pruning](/wiki/Partition_pruning), [Iceberg partition evolution](/wiki/Iceberg_partition_evolution), [Bucketing](/wiki/Bucketing), [Apache Hive](/wiki/Apache_Hive)"
+navbox: true
+---
+
+**Hidden partitioning** is [Apache Iceberg](/wiki/Apache_Iceberg)'s way of partitioning a table by values that are derived from its columns, such as the day of a timestamp or a hash bucket of an ID, while keeping those values out of the table's schema. Iceberg computes each row's partition values itself and records how they relate to the source columns, so writers do not have to supply partition values and queries do not need a separate filter on a partition column.<Ref name="partitioning" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/partitioning.md" title="Partitioning (docs/docs/partitioning.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The spec states the goal as separating partitioning, which is table configuration, from queries, which are planned using predicates on data values rather than partition values.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The same separation is what lets the partitioning change later through [partition evolution](/wiki/Iceberg_partition_evolution).
+
+## Hive partitioning and its problems
+
+In [Apache Hive](/wiki/Apache_Hive)-style tables, a partition is an explicit column whose values become directory names, such as `event_date=2018-12-01`. The Iceberg documentation uses a `logs` table to show the consequences:<Ref name="partitioning" />
+
+- A writer must compute the partition value, for example by formatting `event_time` as a date, and Hive cannot check it. A wrong format or a wrong source column gives silently incorrect results rather than an error.
+- A reader must filter on `event_date` as well as on `event_time`. Without the extra filter, Hive scans every file, because it does not know the two columns are related.
+- Queries depend on the physical layout, so changing the partitioning breaks them.
+
+## How hidden partitioning works
+
+An Iceberg table has a **partition spec**: a list of partition fields, each made of a source column ID (or several, in format version 3), a transform, a partition field ID and a name.<Ref name="spec" /> When a row is written, Iceberg applies each transform to the source column to produce the row's partition tuple. All rows in one data file share the same partition values, and the [manifest](/wiki/Iceberg_manifest_file) entry for the file records them.<Ref name="spec" />
+
+When a query filters on a source column, the planner converts the filter into a filter on partition values. For a table partitioned by `day(ts)`, the query `ts > X` becomes `ts_day >= day(X)`, which selects every file that could hold a matching row. The spec calls this an *inclusive projection*: it may keep a few files without matches, such as those with timestamps earlier on the same day as X, but never drops a file with matches.<Ref name="spec" /> Because the planner derives the partition filter, users only write the filter they mean.
+
+```sql
+-- Spark SQL with an Iceberg catalog
+CREATE TABLE demo.db.logs (
+  level      STRING,
+  message    STRING,
+  event_time TIMESTAMP)
+USING iceberg
+PARTITIONED BY (day(event_time), level);
+
+-- no partition column to fill in, and no extra partition filter
+INSERT INTO demo.db.logs SELECT level, message, event_time FROM raw_logs;
+SELECT level, count(*) FROM demo.db.logs
+WHERE event_time BETWEEN '2026-12-01 10:00:00' AND '2026-12-01 12:00:00'
+GROUP BY level;
+```
+
+<Ref name="ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Partition transforms
+
+The spec defines eight transforms. All return null for a null input.<Ref name="spec" />
+
+| Transform | Result | Source types | Spark DDL |
+|---|---|---|---|
+| `identity` | The value unchanged | Any primitive except `geometry` and `geography` | `col` |
+| `bucket[N]` | A hash of the value, modulo N | `int`, `long`, `decimal`, `date`, `time`, timestamp types, `string`, `uuid`, `fixed`, `binary` | `bucket(N, col)` |
+| `truncate[W]` | The value truncated to width W | `int`, `long`, `decimal`, `string`, `binary` | `truncate(W, col)` |
+| `year` | Years since 1970 | `date` and timestamp types | `year(col)` or `years(col)` |
+| `month` | Months since 1970-01-01 | `date` and timestamp types | `month(col)` or `months(col)` |
+| `day` | Days since 1970-01-01 | `date` and timestamp types | `day(col)`, `date(col)` or `days(col)` |
+| `hour` | Hours since 1970-01-01 00:00:00 | Timestamp types | `hour(col)`, `date_hour(col)` or `hours(col)` |
+| `void` | Always null | Any | (used to drop a field in v1 tables) |
+
+<Ref name="spec" /><Ref name="ddl" />
+
+**Bucket.** The bucket transform hashes the value with 32-bit Murmur3 (x86 variant, seed 0), clears the sign bit and takes the remainder modulo N: `(murmur3_x86_32_hash(x) & Integer.MAX_VALUE) % N`.<Ref name="spec" /> The spec's Appendix B fixes how each type is hashed, so every implementation puts a value in the same bucket. Changing the number of buckets is done by evolving the partition spec.<Ref name="spec" />
+
+**Truncate.** For integers and decimals, truncate rounds down to a multiple of the width, so with W = 10, 1 becomes 0 and -1 becomes -10. Strings are cut to at most L code points and binary values to L bytes, so with L = 3, `iceberg` becomes `ice`.<Ref name="spec" />
+
+The same transforms are available as Spark SQL functions in an Iceberg catalog's `system` namespace, for example `system.bucket(16, id)`, to inspect transform results or write filters that match a partition field.<Ref name="queries" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Compared with Hive-style partitioning
+
+| | Hive-style partitioning | Iceberg hidden partitioning |
+|---|---|---|
+| **Partition value** | A column in the schema, supplied by the writer | Derived by Iceberg from a source column through a transform |
+| **Validation** | None; wrong values give wrong results | Values are always computed the same way |
+| **Query filter** | Must name the partition column | Filters on the source column; the partition filter is derived |
+| **Where partitions live** | Directory paths, listed from storage or the metastore | Partition tuples in manifests; paths are not used for planning |
+| **Changing the layout** | New table, and queries rewritten | Partition evolution, a metadata change |
+
+<Ref name="partitioning" /><Ref name="spec" /><Ref name="evolution" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/evolution.md" title="Evolution (docs/docs/evolution.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The Iceberg bucket transform is not the same as Spark or Hive [bucketing](/wiki/Bucketing), which are separate table layouts recorded in the catalog, each with its own bucket function. An Iceberg bucket is an ordinary partition field, and its hash is fixed by the Iceberg spec for every engine.<Ref name="spec" />
+
+## Limitations
+
+A partition source column must be a primitive type. It can be nested in a struct but not in a map or list.<Ref name="spec" /> Writers must not commit data with a partition spec that contains a transform they do not know, although readers can still read such a table by ignoring that field when filtering.<Ref name="spec" /> Too fine a partitioning, such as `hour` on a low-volume table or a high `bucket` count, produces many small files; see [small files problem](/wiki/Small_files_problem).
+
+## See also
+
+- [Iceberg partition evolution](/wiki/Iceberg_partition_evolution)
+- [Partition](/wiki/Partition)
+- [Partition pruning](/wiki/Partition_pruning)
+- [Bucketing](/wiki/Bucketing)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+
+## References
+
+<References />

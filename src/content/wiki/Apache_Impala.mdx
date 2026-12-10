@@ -1,0 +1,75 @@
+---
+title: Apache Impala
+description: Apache Impala is an open source, massively parallel SQL query engine written in C++, built for low-latency analytic queries on data in Hadoop clusters, object storage and Apache Iceberg tables.
+categories: [Query engines]
+verified:
+  date: "2026-12-08"
+  against: the Impala incubator proposal and incubation status page, projects.apache.org release and committee data, archive.apache.org/dist/impala, the apache/impala README and commit history, impala.apache.org, and the Impala documentation pages on components, Iceberg tables and transparent query retries
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation); originally Cloudera"
+  initial_release: Fall 2012 (open sourced by Cloudera)
+  latest_release: "4.5.3"
+  latest_release_date: "2026-10-05"
+  written_in: C++, Java
+  type_of: MPP SQL query engine
+  license: Apache License 2.0
+  website: "[impala.apache.org](https://impala.apache.org)"
+  repo: "[github.com/apache/impala](https://github.com/apache/impala)"
+  related: "[Apache Hive](/wiki/Apache_Hive), [Hive Metastore](/wiki/Hive_Metastore), [Apache Iceberg](/wiki/Apache_Iceberg), [Trino](/wiki/Trino), [MPP database](/wiki/MPP_database)"
+navbox: true
+---
+
+**Apache Impala** is an open source, massively parallel SQL query engine written in C++ for low-latency analytic queries on large datasets.<Ref name="readme" url="https://github.com/apache/impala/blob/master/README.md" title="README.md (apache/impala)" publisher="GitHub" accessDate="2026-12-08" /> It was built for data in Apache Hadoop clusters, sharing table metadata with [Apache Hive](/wiki/Apache_Hive), and today also queries object storage and [Apache Iceberg](/wiki/Apache_Iceberg) tables.<Ref name="home" url="https://impala.apache.org/" title="Apache Impala" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Impala is an [MPP](/wiki/MPP_database) engine: its daemons run the fragments of each query in parallel across the cluster.
+
+## History
+
+Engineers at Cloudera developed Impala as a new C++ SQL engine for data stored in Hadoop and released it as open source under the Apache License in fall 2012.<Ref name="proposal" url="https://cwiki.apache.org/confluence/display/INCUBATOR/ImpalaProposal" title="Impala Proposal" publisher="Apache Incubator wiki" accessDate="2026-12-08" /> The project entered the Apache Incubator on 1 December 2015 and graduated as a top-level Apache project on 15 November 2017.<Ref name="incubator" url="https://incubator.apache.org/projects/impala.html" title="Impala Project Incubation Status" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Current state
+
+Impala is an active Apache project. The latest release is 4.5.3, released on 5 October 2026, after 4.5.2 on 4 September 2026; the 4.5.0 release dates from 3 March 2025.<Ref name="asfrel" url="https://projects.apache.org/json/foundation/releases.json" title="Apache project releases (JSON)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="dist" url="https://archive.apache.org/dist/impala/" title="Index of /dist/impala" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Commits continued to land on the main branch in December 2026.<Ref name="commits" url="https://github.com/apache/impala/commits/master" title="Commits: apache/impala" publisher="GitHub" accessDate="2026-12-08" /> No Impala release deprecates the project.
+
+The project's own description has moved away from Hadoop: the home page now calls Impala a native analytic database "for open data and table formats",<Ref name="home" /> and the README lists Iceberg, HDFS, Apache HBase, Apache Kudu, Amazon S3, Azure Data Lake Storage and Apache Ozone as data sources.<Ref name="readme" />
+
+## Architecture
+
+Impala runs as three kinds of process:<Ref name="components" url="https://impala.apache.org/docs/build/html/topics/impala_components.html" title="Components of the Impala Server" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Process | Role |
+|---|---|
+| Impala daemon (`impalad`) | Reads and writes data files, accepts queries from `impala-shell`, Hue, JDBC or ODBC, parallelizes them across the cluster and sends intermediate results back to the coordinator. |
+| StateStore (`statestored`) | Checks the health of every daemon and tells the others when one fails, so new queries avoid it. |
+| Catalog Service (`catalogd`) | Sends metadata changes made by Impala SQL statements to all coordinators. |
+
+A client may connect to any `impalad`, which then becomes the coordinator for that query; the query is distributed among the daemons, which act as workers and run parallel query fragments.<Ref name="intro" url="https://impala.apache.org/docs/build/html/topics/impala_intro.html" title="Introducing Apache Impala" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Since Impala 2.9, hosts can be set to act only as coordinators or only as executors.<Ref name="components" /> Impala generates machine code for each query at run time with LLVM.<Ref name="readme" />
+
+Impala reads table definitions from the [Hive Metastore](/wiki/Hive_Metastore), so Impala and Hive can query the same tables.<Ref name="proposal" /><Ref name="intro" /> Changes made through Hive still need a `REFRESH` or `INVALIDATE METADATA` statement before Impala sees them, while changes made through Impala reach the other coordinators through the catalog service.<Ref name="components" />
+
+## Fault tolerance
+
+By default, a query fails if one of the nodes running it crashes. The `RETRY_FAILED_QUERIES` query option, off by default, makes Impala retry a query automatically when it failed because cluster membership changed; each retry is a new attempt of the whole query, and ordinary errors such as SQL parse failures are not retried.<Ref name="retries" url="https://impala.apache.org/docs/build/html/topics/impala_transparent_query_retries.html" title="Transparent Query Retries" publisher="Apache Software Foundation" accessDate="2026-12-08" /> This differs from [Apache Spark](/wiki/Apache_Spark), which retries individual tasks and recomputes lost data from its lineage (see [MPP database](/wiki/MPP_database)).
+
+## Apache Iceberg support
+
+Impala reads and writes Iceberg tables in the Hive catalog, the Hadoop catalog and location-based Hadoop tables. It reads Iceberg data files in Parquet, ORC and Avro, and writes Parquet. On format version 2 tables, `DELETE` is supported since Impala 4.3 and writes position delete files; `UPDATE` is supported since Impala 4.4, in merge-on-read mode; `MERGE` is also supported, with the same limits as `UPDATE`.<Ref name="iceberg" url="https://impala.apache.org/docs/build/html/topics/impala_iceberg.html" title="Using Impala with Iceberg Tables" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```sql
+CREATE TABLE events (id BIGINT, ts TIMESTAMP, kind STRING)
+STORED BY ICEBERG
+TBLPROPERTIES ('format-version'='2');
+
+DELETE FROM events WHERE kind = 'test';
+```
+
+## See also
+
+- [Apache Hive](/wiki/Apache_Hive)
+- [Hive Metastore](/wiki/Hive_Metastore)
+- [Trino](/wiki/Trino)
+- [MPP database](/wiki/MPP_database)
+- [Query engine](/wiki/Query_engine)
+
+## References
+
+<References />

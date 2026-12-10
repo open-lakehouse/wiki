@@ -1,0 +1,72 @@
+---
+title: File listing on object storage
+description: File listing on object storage is the work of finding which files make up a table by asking the object store for the keys under a prefix, a paginated, request-priced operation that becomes slow and costly for tables with many partitions or files.
+categories: [Concepts, Glossary terms, Object storage, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Amazon S3 API reference (ListObjectsV2), S3 user guide (performance, consistency, Inventory) and S3 pricing page; the Google Cloud Storage objects.list and Azure List Blobs references; Hadoop 3.5.0 S3A docs; the v4.3.0 tag of apache/spark (docs/sql-performance-tuning.md, SQLConf.scala); the Iceberg table spec and the 1.12.0 procedures docs; the Delta Lake protocol and docs at v4.4.1
+infobox:
+  type: concept
+  also_known_as: Directory listing, LIST requests, partition discovery
+  field: Data storage, query planning
+  key_parts: Paginated LIST requests, partition directories, manifests and transaction logs, inventory reports
+  implementations: "[Apache Spark](/wiki/Apache_Spark), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), Hadoop S3A"
+  related: "[Small files problem](/wiki/Small_files_problem), [Partition pruning](/wiki/Partition_pruning), [Open table format](/wiki/Open_table_format), [Data compaction scheduling](/wiki/Data_compaction_scheduling)"
+navbox: true
+---
+
+**File listing on object storage** is the work of finding which files make up a table by asking the object store for the keys under a prefix, a paginated, request-priced operation that becomes slow and costly for tables with many partitions or files. Most object stores keep a flat set of keys with no real directories, so an engine that treats a path as a directory must issue LIST requests to learn what it contains. [Open table formats](/wiki/Open_table_format) were designed in part to avoid this: they record the table's files in metadata, so a reader does not have to list the data directories. The related cost of having too many files is covered in [Small files problem](/wiki/Small_files_problem).
+
+## How listing works on an object store
+
+An object store holds a flat set of keys. A "directory" is only a shared key prefix, and listing it is a request for the keys that start with that prefix. In Amazon S3, `ListObjectsV2` returns up to 1,000 keys per request; `max-keys` can lower that number but never raise it. When more keys match, the response sets `IsTruncated` and the client sends another request with a continuation token. A `delimiter` such as `/` groups keys into `CommonPrefixes`, which is how clients emulate one level of a directory tree.<Ref name="lov2" url="https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html" title="ListObjectsV2" publisher="Amazon Web Services" accessDate="2026-12-08" /> In general purpose buckets, keys come back in lexicographic order; in S3 directory buckets they do not.<Ref name="lov2" />
+
+Other stores work the same way with different page sizes. Google Cloud Storage recommends at most 1,000 entries per `objects.list` page and returns a `nextPageToken` when there are more.<Ref url="https://cloud.google.com/storage/docs/json_api/v1/objects/list" title="Objects: list (JSON API)" publisher="Google Cloud" accessDate="2026-12-08" /> Azure Blob Storage's List Blobs returns up to 5,000 items per call and a continuation marker in `NextMarker`.<Ref url="https://learn.microsoft.com/en-us/rest/api/storageservices/list-blobs" title="List Blobs (REST API)" publisher="Microsoft" accessDate="2026-12-08" />
+
+Listing a table of a million files therefore takes at least a thousand sequential requests in S3 if done as one paginated listing, and many more if the client walks a directory tree one level at a time.
+
+## What listing costs
+
+Object stores charge per request. On Amazon S3, LIST requests for any storage class are charged at the same rate as S3 Standard PUT, COPY and POST requests, while GET requests have their own rate; both are priced per 1,000 requests, by region.<Ref name="pricing" url="https://aws.amazon.com/s3/pricing/" title="Amazon S3 pricing" publisher="Amazon Web Services" accessDate="2026-12-08" /> Request rates also have limits: S3 supports at least 3,500 PUT, COPY, POST or DELETE and 11,000 GET or HEAD requests per second per partitioned prefix, and scales above that as traffic grows.<Ref name="perf" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance.html" title="Best practices design patterns: optimizing Amazon S3 performance" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+The larger cost is usually time. Each LIST is a network round trip, and query planning cannot start until the engine knows the files. For a table read many times a day, the same listing is repeated by every query.
+
+S3 listings are strongly consistent: a LIST sent after a successful PUT response includes the new object, and a deleted object no longer appears.<Ref url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html" title="What is Amazon S3? (data consistency model)" publisher="Amazon Web Services" accessDate="2026-12-08" /> The Hadoop S3A documentation dates consistent listings to November 2020.<Ref name="s3a" url="https://hadoop.apache.org/docs/r3.5.0/hadoop-aws/tools/hadoop-aws/performance.html" title="Maximizing Performance when working with the S3A Connector (Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Listing in Hadoop S3A and Spark
+
+The Hadoop S3A connector presents S3 as a file system. Its documentation warns that directory listing can be slow and recommends the recursive `listFiles(path, true)`, which can enumerate everything under a path with one paginated LIST, over a client-side tree walk that issues requests for each directory.<Ref name="s3a" /><Ref name="s3aidx" url="https://hadoop.apache.org/docs/r3.5.0/hadoop-aws/tools/hadoop-aws/index.html" title="Hadoop-AWS module: Integration with Amazon Web Services (Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> `fs.s3a.paging.maximum` (default 5000) is how many keys S3A asks for in each listing request.<Ref name="s3aidx" />
+
+[Apache Spark](/wiki/Apache_Spark) file sources such as Parquet, ORC and JSON discover a path-based table's files by listing, and discover Hive-style partitions (`date=2026-12-08/`) from the directory names. When the number of input paths is at most `spark.sql.sources.parallelPartitionDiscovery.threshold` (default 32), the driver lists them itself; above that, Spark lists them with a distributed job whose parallelism is capped by `spark.sql.sources.parallelPartitionDiscovery.parallelism` (default 10000).<Ref name="sparkperf" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+For tables in a metastore, `spark.sql.hive.manageFilesourcePartitions` (default true) stores partitions in the Hive Metastore so that planning can prune partitions there before listing, and `spark.sql.hive.filesourcePartitionFileCacheSize` (default 250 MiB) caches partition file listings in memory.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-08" /> The partitions that survive [partition pruning](/wiki/Partition_pruning) still have to be listed to find their files.
+
+## How table formats avoid listing
+
+| Layout | How a reader finds the files | Listing needed to plan a read |
+|---|---|---|
+| Hive-style directories | List each partition directory | One or more LIST calls per partition read |
+| [Apache Iceberg](/wiki/Apache_Iceberg) | Read the table metadata file, the snapshot's manifest list and the manifests, which name every data file | None for data files |
+| [Delta Lake](/wiki/Delta_Lake) | Replay the `_delta_log`: the latest checkpoint plus later commits, whose `add` and `remove` actions name the data files | A listing of the log directory from the last checkpoint onwards, not of data |
+
+The Iceberg spec sets as a goal that scan planning uses a constant number of remote calls, not a number that grows with the partitions or files in the table. Manifests name the data files, and the manifest list keeps partition statistics for each manifest, so planning can skip manifests it does not need without reading them.<Ref name="ispec" url="https://iceberg.apache.org/spec/" title="Iceberg Table Spec" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The Delta protocol records each committed data file as an `add` action in the transaction log. It notes that the log can contain many files and that listing a large directory can be very expensive, so readers start from the `_delta_log/_last_checkpoint` pointer and, on stores with lexicographically sorted paginated listing, list only the log files after that checkpoint. For catalog-managed tables, clients get recent commits from the catalog, and the protocol notes that catalogs may also return other log files so that clients can avoid listing entirely.<Ref name="delta" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (v4.4.1)" publisher="GitHub (delta-io/delta)" accessDate="2026-12-08" />
+
+## Maintenance jobs that still list
+
+Finding files that no table snapshot references can only be done by comparing metadata with what is actually in storage, so cleanup jobs list the whole table location. Delta's `VACUUM` lists the table directory by default; `VACUUM LITE` uses the transaction log instead, and `VACUUM ... USING INVENTORY` takes a precomputed list of files in place of the listing.<Ref name="dutil" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-utility/index.mdx" title="Table utility commands (Delta Lake docs, v4.4.1)" publisher="GitHub (delta-io/delta)" accessDate="2026-12-08" /> Iceberg's `remove_orphan_files` procedure lists the table location by default, and its `file_list_view` argument takes a dataset of files so the listing is skipped.<Ref name="iproc" url="https://iceberg.apache.org/docs/latest/spark-procedures/" title="Spark Procedures (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+Amazon S3 Inventory is one source for such a list. It writes CSV, ORC or Parquet reports of a bucket's or prefix's objects daily or weekly, without using the LIST API and without affecting the bucket's request rate.<Ref url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-inventory.html" title="Cataloging and analyzing your data with S3 Inventory" publisher="Amazon Web Services" accessDate="2026-12-08" />
+
+## See also
+
+- [Small files problem](/wiki/Small_files_problem)
+- [Open table format](/wiki/Open_table_format)
+- [Partition pruning](/wiki/Partition_pruning)
+- [Data compaction scheduling](/wiki/Data_compaction_scheduling)
+- [Hive Metastore](/wiki/Hive_Metastore)
+
+## References
+
+<References />

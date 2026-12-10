@@ -1,0 +1,122 @@
+---
+title: Iceberg metadata tables
+description: Iceberg metadata tables are read-only system tables that expose an Apache Iceberg table's own metadata, such as its snapshots, history, data files, manifests, partitions and references, so it can be inspected with SQL.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Spark queries docs (Inspecting tables, Time Travel with Metadata Tables) and Spark procedures docs at apache-iceberg-1.12.0, the Iceberg table spec at apache-iceberg-1.12.0 (Manifest Entry Fields, Manifest Lists, Table Metadata), and the Trino 484 Iceberg connector docs (Metadata tables)
+infobox:
+  type: concept
+  also_known_as: Iceberg system tables; inspection tables
+  field: Table formats
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg)"
+  key_parts: history, snapshots, files, manifests, entries, partitions, refs, metadata_log_entries, all_* tables
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark integration (table.history); [Trino](/wiki/Trino) Iceberg connector (table$history)"
+  related: "[Iceberg snapshot](/wiki/Iceberg_snapshot), [Iceberg manifest file](/wiki/Iceberg_manifest_file), [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures), [Small files problem](/wiki/Small_files_problem)"
+navbox: true
+---
+
+**Iceberg metadata tables** are read-only system tables that expose an [Apache Iceberg](/wiki/Apache_Iceberg) table's own metadata, such as its [snapshots](/wiki/Iceberg_snapshot), commit history, data and delete files, [manifests](/wiki/Iceberg_manifest_file), partitions and branch and tag references, so that it can be inspected and analyzed with SQL.<Ref name="queries" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> They are read from the metadata tree, not from the data files, so they answer questions such as "which job wrote this snapshot?" or "which partitions have too many small files?" without scanning the table. Engines name them differently: in Spark a metadata table is addressed by appending its name to the table name, as in `db.events.history`, while Trino appends it after a dollar sign, as in `"events$history"`.<Ref name="queries" /><Ref name="trino" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+## The tables
+
+The table lists the metadata tables documented for the Iceberg Spark integration in Iceberg 1.12.0, and whether the Trino 484 connector documents a table of the same name.
+
+| Table | What each row is | Trino 484 |
+|---|---|---|
+| `history` | A change of the table's current snapshot, with `made_current_at`, `snapshot_id`, `parent_id` and `is_current_ancestor` | `$history` |
+| `metadata_log_entries` | A table metadata file, with the snapshot, schema and sequence number it recorded | `$metadata_log_entries` |
+| `snapshots` | A valid snapshot, with `committed_at`, `operation`, `manifest_list` and the `summary` map | `$snapshots` |
+| `refs` | A branch or tag, with its snapshot and retention settings | `$refs` |
+| `files` | A data or delete file in the current snapshot, with its `content` type, size, record count and column statistics | `$files` |
+| `data_files`, `delete_files` | Only data files, or only delete files, of the current snapshot | |
+| `manifests` | A manifest of the current snapshot, with file counts and `partition_summaries` | `$manifests` |
+| `entries` | A manifest entry (data or delete file) of the current snapshot, with `status` and sequence numbers | `$entries` |
+| `partitions` | A partition of the current snapshot, with record and file counts, total data size and delete counts | `$partitions` |
+| `position_deletes` | A position delete of the current snapshot, with the data file path and position | |
+| `all_files`, `all_data_files`, `all_delete_files`, `all_entries`, `all_manifests` | The same as the tables above, across all snapshots | `$all_entries`, `$all_manifests` |
+
+<Ref name="queries" /><Ref name="trino" />
+
+Trino also has a `$properties` table with the table's properties.<Ref name="trino" /> The columns of `entries` correspond to the manifest entry fields in the table spec, and the `partition_summaries` in `manifests` correspond to the field summaries in the manifest list.<Ref name="queries" /><Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Reading the results correctly
+
+- **`all_*` tables repeat rows.** A data file or manifest that belongs to several snapshots appears once for each, so counts over `all_data_files` or `all_manifests` can be higher than the number of distinct files.<Ref name="queries" />
+- **`partitions` does not apply deletes.** It shows every partition with data or delete files in the current snapshot, so a partition whose rows are all deleted can still appear.<Ref name="queries" /> For an unpartitioned table, it has no `partition` or `spec_id` columns.<Ref name="queries" />
+- **`history` is not the same as `snapshots`.** `history` follows changes of the current snapshot, so a snapshot made current twice, for example after a rollback, appears twice, and a rolled-back snapshot has `is_current_ancestor = false`. The Trino documentation adds that snapshots that never became current, such as those on a branch, do not appear in `$history`.<Ref name="queries" /><Ref name="trino" />
+- **`files` uses codes for content.** The `content` column is 0 for data, 1 for position deletes and 2 for equality deletes.<Ref name="queries" />
+- **Dropping a partition field** changes the schema of metadata tables such as `files`, which can break saved queries against them; see [Iceberg partition evolution](/wiki/Iceberg_partition_evolution).<Ref name="ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Useful queries
+
+The examples use Spark SQL with an Iceberg catalog named `prod`. Column names are from the Iceberg 1.12.0 Spark documentation.<Ref name="queries" />
+
+**Which application wrote each commit.** Spark writes its application ID into the snapshot summary, so joining `history` to `snapshots` shows who changed the table and when, including rolled-back commits:
+
+```sql
+SELECT h.made_current_at, s.operation, h.snapshot_id, h.is_current_ancestor,
+       s.summary['spark.app.id'] AS app_id
+FROM prod.db.events.history h
+JOIN prod.db.events.snapshots s ON h.snapshot_id = s.snapshot_id
+ORDER BY h.made_current_at;
+```
+
+**Partitions with many small files.** A high file count and a low average file size in a partition are signs of the [small files problem](/wiki/Small_files_problem), and candidates for compaction:
+
+```sql
+SELECT partition, file_count,
+       total_data_file_size_in_bytes / file_count AS avg_file_bytes
+FROM prod.db.events.partitions
+WHERE file_count > 100
+ORDER BY avg_file_bytes;
+```
+
+**Partitions with many delete files.** On merge-on-read tables, delete files pile up until compaction applies them:
+
+```sql
+SELECT partition, position_delete_file_count, equality_delete_file_count
+FROM prod.db.events.partitions
+WHERE position_delete_file_count + equality_delete_file_count > 0
+ORDER BY position_delete_file_count + equality_delete_file_count DESC;
+```
+
+**How much metadata a snapshot carries.** Many small manifests slow down planning; `rewrite_manifests` regroups them:<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+```sql
+SELECT content, count(*) AS manifests, sum(length) AS total_bytes
+FROM prod.db.events.manifests
+GROUP BY content;
+```
+
+**Branches and tags with their retention.**
+
+```sql
+SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep
+FROM prod.db.events.refs;
+```
+
+In Trino the same kind of query reads, for example, `SELECT snapshot_id FROM example.testdb."customer_orders$snapshots" ORDER BY committed_at DESC LIMIT 1`.<Ref name="trino" />
+
+## Time travel on metadata tables
+
+In Spark, metadata tables accept `TIMESTAMP AS OF` and `VERSION AS OF`, which show the metadata as of an earlier snapshot, for example the manifests or partitions the table had before a compaction:<Ref name="queries" />
+
+```sql
+SELECT * FROM prod.db.events.manifests TIMESTAMP AS OF '2026-11-20 08:00:00';
+SELECT * FROM prod.db.events.partitions VERSION AS OF 10963874102873;
+```
+
+Metadata tables can also be loaded as DataFrames, for example `spark.read.format("iceberg").load("db.events.files")`.<Ref name="queries" />
+
+## See also
+
+- [Iceberg snapshot](/wiki/Iceberg_snapshot)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+- [Iceberg branching and tagging](/wiki/Iceberg_branching_and_tagging)
+- [Small files problem](/wiki/Small_files_problem)
+
+## References
+
+<References />

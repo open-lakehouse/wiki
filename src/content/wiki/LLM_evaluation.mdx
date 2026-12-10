@@ -1,0 +1,106 @@
+---
+title: LLM evaluation
+description: LLM evaluation is the practice of measuring the quality of an application built on a large language model (LLM), such as a chatbot, a retrieval pipeline or an agent, by running it on a fixed set of inputs and scoring its outputs against expected results or criteria.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: source at the v3.18.0 tag of mlflow/mlflow (mlflow/genai/evaluation/base.py, mlflow/genai/scorers/__init__.py, base.py, builtin_scorers.py), the MLflow 3.18.0 release notes, the arXiv abstracts of the MT-Bench (2306.05685) and BIRD (2305.03111) papers, and the GitHub repositories of Ragas, DeepEval, promptfoo and lm-evaluation-harness (licenses and descriptions)
+infobox:
+  type: concept
+  also_known_as: GenAI evaluation, offline evaluation
+  field: Machine learning, AI agents
+  key_parts: Evaluation dataset, expected results, scorers (code checks, LLM judges, human labels), comparison between versions
+  implementations: "[MLflow](/wiki/MLflow), Ragas, DeepEval, promptfoo, lm-evaluation-harness"
+  related: "[MLflow tracing](/wiki/MLflow_tracing), [Agent observability](/wiki/Agent_observability), [Synthetic data generation](/wiki/Synthetic_data_generation)"
+navbox: true
+---
+
+**LLM evaluation** is the practice of measuring the quality of an application built on a large language model (LLM), such as a chatbot, a retrieval pipeline or an agent, by running it on a fixed set of inputs and scoring its outputs against expected results or criteria. Because an LLM can give a different, plausible-looking answer to the same question after a change of prompt, model or tool, evaluation is how a team tells whether a change made the application better or worse before it reaches users. **Offline evaluation** runs on a curated dataset before release; **online evaluation** scores live traffic after release. In a lakehouse, the expected results are often answers already trusted by the business: rows of a governed table, or the output of a reviewed SQL query.
+
+## How it works
+
+An evaluation has three parts.
+
+1. **An evaluation dataset.** Each row has the inputs to the application and, where possible, an **expectation**: a reference answer, a list of facts the answer must contain, or the result a correct query returns.
+2. **Scorers.** A scorer takes the inputs, the application's outputs, the expectations and, for agents, the trace of intermediate steps, and returns a score or a pass or fail.
+3. **A comparison.** Scores for the new version are compared with scores for the old one on the same dataset, row by row and in aggregate.
+
+[MLflow](/wiki/MLflow) implements this as `mlflow.genai.evaluate(data, scorers, predict_fn)`. The data can be a table of inputs, outputs and expectations, a set of stored traces, or inputs alone with a `predict_fn` that MLflow calls to produce fresh outputs and traces. MLflow 3.18 can also take a conversation simulator to evaluate multi-turn agents.<Ref name="evalbase" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/genai/evaluation/base.py" title="mlflow/genai/evaluation/base.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+## Kinds of scorer
+
+| Kind | How it scores | Suited to | Weakness |
+|---|---|---|---|
+| Code check | A deterministic function: exact match, regular expression, result-set comparison, latency limit | SQL results, structured output, tool arguments | Cannot judge free text |
+| Reference-based LLM judge | An LLM compares the answer with a reference answer or a list of expected facts | Factual questions with known answers | Inherits the judge model's errors |
+| Reference-free LLM judge | An LLM rates the answer against written guidelines (safety, relevance, groundedness in retrieved context) | Open-ended answers, live traffic | Harder to calibrate; no ground truth |
+| Human label | A reviewer marks the answer | Building and checking the other scorers | Slow and costly |
+
+MLflow 3.18 ships built-in scorers in `mlflow.genai.scorers`, among them `Correctness`, `RelevanceToQuery`, `RetrievalGroundedness`, `RetrievalRelevance`, `Safety`, `Guidelines`, `ToolCallCorrectness` and `ToolCallEfficiency`.<Ref name="scorers" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/genai/scorers/__init__.py" title="mlflow/genai/scorers/__init__.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" /> `Correctness` checks whether the facts in an `expected_response` or `expected_facts` expectation are supported by the output.<Ref name="builtin" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/genai/scorers/builtin_scorers.py" title="mlflow/genai/scorers/builtin_scorers.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" /> Custom code checks are written as functions with the `@scorer` decorator, which receive any of `inputs`, `outputs`, `expectations` and `trace`.<Ref name="scorerbase" url="https://github.com/mlflow/mlflow/blob/v3.18.0/mlflow/genai/scorers/base.py" title="mlflow/genai/scorers/base.py (v3.18.0)" publisher="GitHub" accessDate="2026-12-08" />
+
+### LLM as a judge
+
+Using a strong LLM to grade another model's answers was studied by Zheng and others in 2023. They found that strong judges such as GPT-4 agreed with human preferences over 80% of the time, the same level at which humans agree with each other, and named the judge's weaknesses: position bias, verbosity bias, self-enhancement bias and limited reasoning ability.<Ref name="mtbench" url="https://arxiv.org/abs/2306.05685" title="Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena" publisher="arXiv" author="Lianmin Zheng et al." date="2023-06-09" accessDate="2026-12-08" /> A judge is therefore itself something to evaluate, typically against a sample of human labels.
+
+## Evaluating against trusted results
+
+For questions that a database can answer, a stronger check than an LLM judge is to compare results. In text-to-SQL research this is **execution accuracy**: the generated query is run, and its result is compared with the result of a reference query. The BIRD benchmark (2023), with 12,751 question and SQL pairs over 95 databases, reports execution accuracy; in its paper the best model tested reached 40.08% against 92.96% for humans.<Ref name="bird" url="https://arxiv.org/abs/2305.03111" title="Can LLM Already Serve as A Database Interface? A BIg Bench for Large-Scale Database Grounded Text-to-SQLs" publisher="arXiv" author="Jinyang Li et al." date="2023-05-04" accessDate="2026-12-08" />
+
+In a lakehouse the same idea applies to agents that query tables. A reference query, reviewed by a person, defines the trusted result. Pinning the table version with [time travel](</wiki/Time_travel_(SQL)>) keeps the expected result fixed while the live table changes. The following MLflow scorer runs the agent's SQL and the reference SQL on [Apache Spark](/wiki/Apache_Spark) and passes when the result sets match.<Ref name="scorerbase" />
+
+```python
+import mlflow
+from mlflow.genai.scorers import scorer
+
+@scorer
+def same_result(outputs, expectations):
+    got = spark.sql(outputs["sql"])
+    want = spark.sql(expectations["reference_sql"])
+    return got.exceptAll(want).isEmpty() and want.exceptAll(got).isEmpty()
+
+data = [
+    {
+        "inputs": {"question": "How many orders per region in 2025?"},
+        "expectations": {
+            "reference_sql": "SELECT region, count(*) FROM sales.orders VERSION AS OF 42 "
+                             "WHERE year(order_date) = 2025 GROUP BY region"
+        },
+    },
+]
+
+mlflow.genai.evaluate(data=data, predict_fn=my_agent, scorers=[same_result])
+```
+
+Here `my_agent` stands for the application under test; it takes `question` as a keyword argument and returns a dictionary with the SQL it ran. The scorer returns a boolean, one of the value types a custom MLflow scorer may return.<Ref name="scorerbase" /> Comparing result sets by position ignores column names and row order, so it accepts queries written differently that return the same rows; it fails with an error if the two results have different numbers of columns.
+
+## Open implementations
+
+| Project | License | Focus |
+|---|---|---|
+| [MLflow](/wiki/MLflow) | Apache License 2.0 | Evaluation of GenAI apps and agents, tied to traces and model versions<Ref name="mlflowrepo" url="https://github.com/mlflow/mlflow" title="mlflow/mlflow" publisher="GitHub" accessDate="2026-12-08" /> |
+| Ragas | Apache License 2.0 | Evaluation of LLM applications<Ref name="ragas" url="https://github.com/vibrantlabsai/ragas" title="ragas" publisher="GitHub" accessDate="2026-12-08" /> |
+| DeepEval | Apache License 2.0 | An LLM evaluation framework<Ref name="deepeval" url="https://github.com/confident-ai/deepeval" title="deepeval" publisher="GitHub" accessDate="2026-12-08" /> |
+| promptfoo | MIT License | Testing prompts, agents and RAG apps, with red teaming and CI integration<Ref name="promptfoo" url="https://github.com/promptfoo/promptfoo" title="promptfoo" publisher="GitHub" accessDate="2026-12-08" /> |
+| lm-evaluation-harness | MIT License | Few-shot benchmark evaluation of language models themselves<Ref name="lmeval" url="https://github.com/EleutherAI/lm-evaluation-harness" title="lm-evaluation-harness" publisher="GitHub" accessDate="2026-12-08" /> |
+
+The last row shows a common confusion. **Model benchmarks** such as those run by lm-evaluation-harness measure a model on public tasks. **Application evaluation** measures one application, with its prompts, retrieval and tools, on the organization's own data. A model that ranks higher on a benchmark can still do worse inside a given application.
+
+## Online evaluation
+
+The same scorers can run on production traces. MLflow 3.18.0 added experimental online evaluation, in which code-based checks score new traces and multi-turn conversations as they arrive, and automatic grouping of recurring agent failures into issues linked to trace evidence.<Ref name="r3180" url="https://github.com/mlflow/mlflow/releases/tag/v3.18.0" title="MLflow 3.18.0 release notes" publisher="GitHub" date="2026-11-04" accessDate="2026-12-08" /> Online scores have no expected result, so they rely on reference-free scorers; failing traces are a common source of new rows for the offline dataset.
+
+## Limitations
+
+An evaluation is only as good as its dataset. A small or unrepresentative dataset can pass a change that fails on real traffic, and a dataset reused for many rounds of prompt tuning can be overfit. LLM judges add cost and their own biases.<Ref name="mtbench" /> Expected results in a lakehouse go stale when the underlying tables change, unless the table version is pinned.
+
+## See also
+
+- [MLflow](/wiki/MLflow)
+- [MLflow tracing](/wiki/MLflow_tracing)
+- [Agent observability](/wiki/Agent_observability)
+- [Synthetic data generation](/wiki/Synthetic_data_generation)
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+
+## References
+
+<References />

@@ -1,0 +1,80 @@
+---
+title: Schema enforcement
+description: "Schema enforcement is the check, made when data is written, that rejects a write whose columns, types or values do not fit the target table's schema and constraints, so that bad data fails the write instead of landing in the table."
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the Delta Lake docs (table batch reads and writes, constraints, type widening) and PROTOCOL.md at tag v4.4.1 (column invariants, CHECK constraints, generated columns, consistency between metadata and data files), the Apache Iceberg table spec and the Spark configuration and Spark writes docs at tag apache-iceberg-1.12.0, the Apache Hudi 1.2.1 schema evolution and configuration docs, and the Spark 4.3.0 ANSI compliance page (store assignment)
+infobox:
+  type: concept
+  also_known_as: Schema validation, schema-on-write
+  field: "[Open table formats](/wiki/Open_table_format)"
+  key_parts: Column names and types, nullability, CHECK constraints, generated columns
+  implementations: "[Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg) (with Spark), [Apache Hudi](/wiki/Apache_Hudi), [Apache Spark](/wiki/Apache_Spark) SQL"
+  related: "[Schema evolution](/wiki/Schema_evolution), [Type promotion](/wiki/Type_promotion), [Default column values](/wiki/Default_column_values)"
+navbox: true
+---
+
+**Schema enforcement** is the check, made when data is written, that rejects a write whose columns, types or values do not fit the target table's schema and constraints, so that bad data fails the write instead of landing in the table. A directory of plain Parquet or CSV files has no such check: any writer can add a file with a different schema. [Open table formats](/wiki/Open_table_format) keep the schema in table metadata, which lets writers validate each commit against it. Schema enforcement is the default; [schema evolution](/wiki/Schema_evolution) is the opt-in that changes the table schema instead of failing.
+
+## What gets checked
+
+Write-time checks fall into four groups:
+
+1. **Shape.** Every column in the incoming data exists in the table, and no column the table requires is missing.
+2. **Types.** Each incoming column's type matches, or can be safely cast to, the table column's type.
+3. **Nullability.** Required (`NOT NULL`) columns get a value in every row.
+4. **Value rules.** Row-level expressions, such as `CHECK` constraints or generated column definitions, hold for every new row.
+
+The first three are about the schema itself. The fourth is stored in table metadata as well, but evaluated per row, so it costs more to enforce.
+
+## Comparison across formats
+
+| Check | Delta Lake | Apache Iceberg | Apache Hudi |
+|---|---|---|---|
+| **Extra columns in the write** | Rejected unless schema evolution is enabled<Ref name="delta-batch" url="https://docs.delta.io/delta-batch/" title="Table batch reads and writes (Delta Lake docs)" publisher="Delta Lake project" accessDate="2026-12-08" /> | Added to the table by Spark only when `write.spark.accept-any-schema` and `mergeSchema` are both set<Ref name="ice-writes" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-writes.md" title="Spark Writes (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Writer schema can update the table schema; `hoodie.datasource.write.reconcile.schema` keeps it additive<Ref name="hudi-conf" url="https://hudi.apache.org/docs/configurations/" title="All Configurations (Apache Hudi 1.2.1 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Missing columns in the write** | Set to null<Ref name="delta-batch" /> | Never omitted from data files; the field's `write-default` is written, and a required field with no write default fails the write<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Fails the schema check unless `hoodie.write.set.null.for.missing.columns` is `true`<Ref name="hudi-conf" /> |
+| **Type mismatch** | Rejected, unless type widening and schema evolution both apply<Ref name="delta-batch" /><Ref name="delta-tw" url="https://docs.delta.io/delta-type-widening/" title="Delta type widening (Delta Lake docs)" publisher="Delta Lake project" accessDate="2026-12-08" /> | Engine casting rules; Spark SQL inserts need `spark.sql.storeAssignmentPolicy=ANSI`<Ref name="ice-writes" /> | Promotion allowed; demotion not supported<Ref name="hudi" url="https://hudi.apache.org/docs/schema_evolution/" title="Schema Evolution (Apache Hudi 1.2.1 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| **Nullability** | `NOT NULL` constraints<Ref name="delta-con" url="https://docs.delta.io/delta-constraints/" title="Constraints (Delta Lake docs)" publisher="Delta Lake project" accessDate="2026-12-08" /> | Required fields; Spark checks write nullability (`check-nullability`, default `true`)<Ref name="ice-spec" /><Ref name="ice-conf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Adding a non-nullable column is not supported on the default path<Ref name="hudi" /> |
+| **Row-level rules** | `CHECK` constraints, column invariants, generated columns<Ref name="delta-proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md, v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" /> | Not defined in the table spec<Ref name="ice-spec" /> | Not described in the schema evolution docs<Ref name="hudi" /> |
+
+## Delta Lake
+
+Delta Lake validates every DataFrame write against the table schema. The docs list the rules: all DataFrame columns must exist in the table, column types must match, and column names may not differ only by case. Table columns missing from the DataFrame are set to null. If a write also passes options such as `partitionBy` in append mode, Delta checks that they match the table.<Ref name="delta-batch" /> The case rule exists because Delta Lake stores the schema case-preserving but case-insensitive, while Parquet is case sensitive.<Ref name="delta-batch" />
+
+Delta Lake also enforces rules on values. The protocol defines column invariants, stored as `delta.invariants` column metadata, and `CHECK` constraints, stored as `delta.constraints.<name>` table properties; a writer must fail any write in which a row breaks one, and leave the table unchanged.<Ref name="delta-proto" /> Adding a `CHECK` constraint with `ALTER TABLE ADD CONSTRAINT` first verifies that every existing row satisfies it.<Ref name="delta-con" /> Generated columns are enforced the same way: written values must equal the generation expression, compared with the null-safe `<=>` operator.<Ref name="delta-proto" /> At the file level, the protocol requires every data file column that is in the table schema to have the table's type, except as allowed by type widening.<Ref name="delta-proto" />
+
+A write can opt out of the column checks by enabling [schema evolution](/wiki/Schema_evolution) (`mergeSchema`, or from Delta Lake 4.3 `WITH SCHEMA EVOLUTION`), and out of the type check by combining it with [type widening](/wiki/Type_promotion). Type mismatches that do not meet the type widening conditions "follow normal schema enforcement rules".<Ref name="delta-tw" />
+
+## Apache Iceberg
+
+The Iceberg spec defines each field as required or optional and forbids writers from omitting a known field from a data file. When a write does not supply a field, the writer must write the field's `write-default`; if a required field has no write default, the write must fail.<Ref name="ice-spec" /> See [Default column values](/wiki/Default_column_values).
+
+Most other checks are made by the engine. Iceberg's Spark integration validates by default that the write schema's nullability matches the table (`spark.sql.iceberg.check-nullability`) and that the column order matches (`spark.sql.iceberg.check-ordering`); both can also be set per write.<Ref name="ice-conf" /> SQL `INSERT INTO` and `INSERT OVERWRITE` require Spark's ANSI store assignment policy, which is the default since Spark 3.0.<Ref name="ice-writes" /> Under that policy Spark allows only certain source-to-target type combinations in table inserts, and fails the insert when a numeric value overflows the target column type.<Ref name="spark-ansi" url="https://spark.apache.org/docs/4.3.0/sql-ref-ansi-compliance.html" title="ANSI Compliance: Store assignment (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## Apache Hudi
+
+Hudi accepts backward-compatible changes on write by default, such as a new nullable column or a promoted type, and lists demotions and new non-nullable columns as unsupported.<Ref name="hudi" /> By default, a write missing a nullable column fails the schema compatibility check; `hoodie.write.set.null.for.missing.columns` (since 0.14.1) fills such columns with nulls instead. `hoodie.avro.schema.validate`, off by default, validates the write schema against the latest table schema for backward compatibility.<Ref name="hudi-conf" />
+
+## Example
+
+With a Delta Lake table `events(id BIGINT, ts TIMESTAMP)`, appending a DataFrame that also has a `country` column fails schema validation. The same write succeeds and adds the column when schema evolution is enabled for that write:
+
+```python
+df.write.format("delta").mode("append").saveAsTable("events")           # fails: extra column
+df.write.format("delta").mode("append") \
+    .option("mergeSchema", "true").saveAsTable("events")                 # adds `country`
+```
+
+## See also
+
+- [Schema evolution](/wiki/Schema_evolution)
+- [Type promotion](/wiki/Type_promotion)
+- [Default column values](/wiki/Default_column_values)
+- [Open table format](/wiki/Open_table_format)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+
+## References
+
+<References />

@@ -1,0 +1,109 @@
+---
+title: Data contract
+description: A data contract is a machine-readable agreement between the producer of a dataset and its consumers that states the dataset's schema, its quality rules and its service levels, so that tools can test the data against it and flag changes that would break consumers.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the Open Data Contract Standard v3.2.0 docs (README, fundamentals, schema, data quality and SLA sections) and GitHub releases in bitol-io/open-data-contract-standard, the bitol-io organization profile, the datacontract-specification README (deprecation notice) and releases, the datacontract-cli v1.2.12 README, the dbt model contracts page, the Soda Core README, LICENSE and v4 contract language reference, and the Delta Lake constraints page
+infobox:
+  type: concept
+  field: Data engineering, data governance
+  key_parts: Schema, data quality rules, service-level agreements, ownership and support, terms of use
+  implementations: "Open Data Contract Standard (ODCS), Data Contract CLI, dbt model contracts, Soda Core"
+  related: "[Data quality checks](/wiki/Data_quality_checks), [Data observability](/wiki/Data_observability), [Data catalog](/wiki/Data_catalog), [Data lineage](/wiki/Data_lineage)"
+navbox: true
+---
+
+A **data contract** is a machine-readable agreement between the producer of a dataset and its consumers that states the dataset's schema, its quality rules and its service levels, so that tools can test the data against it and flag changes that would break consumers. The Open Data Contract Standard (ODCS) defines a data contract as the agreement between a data producer and consumers, and gives it sections for schema, data quality, service-level agreements, support channels, team, roles, pricing and infrastructure.<Ref name="odcs" url="https://github.com/bitol-io/open-data-contract-standard/blob/v3.2.0/README.md" title="Open Data Contract Standard (ODCS) README (v3.2.0)" publisher="Bitol, LF AI & Data Foundation" accessDate="2026-12-08" /> A contract is usually a YAML file kept in version control next to the pipeline code that produces the data.
+
+## What a data contract is and is not
+
+A data contract is closer to an API specification than to a legal agreement. The Data Contract Specification project notes that a contract is usually owned by the data provider alone, so it is not a "contract" in the legal sense of a mutual agreement; it calls the agreement between one provider and one consumer a data usage agreement, which refers to a data contract.<Ref name="dcs" url="https://github.com/datacontract/datacontract-specification/blob/main/README.md" title="Data Contract Specification README" publisher="datacontract on GitHub" accessDate="2026-12-08" />
+
+A data contract is also more than a table schema. A DDL statement or a [catalog](/wiki/Data_catalog) entry says which columns exist and their types. A contract adds what the values must satisfy (quality rules), when the data must arrive and how long it is kept (service levels), who owns it and where to ask for help, and what the data may be used for.<Ref name="odcs" />
+
+## What a contract guarantees
+
+### Schema
+
+In ODCS v3 the schema describes **objects** (a table, a document or another structure) and their **properties** (columns or fields), together called elements. Each element can have a logical type and a physical type, a physical name, a description, tags, a classification and partitioning information, so the same contract can describe both the business view and the physical table.<Ref name="odcs-schema" url="https://github.com/bitol-io/open-data-contract-standard/blob/v3.2.0/docs/schema.md" title="ODCS v3.2.0: Schema" publisher="Bitol, LF AI & Data Foundation" accessDate="2026-12-08" />
+
+### Data quality
+
+ODCS quality rules come in four kinds: free text for a human reader, **library** metrics defined by the standard, a **SQL** query whose result is compared with a threshold, and **custom** rules in the syntax of a specific engine, such as Soda, [Great Expectations](/wiki/Great_Expectations) or dbt tests. The library metrics in v3.2.0 are `nullValues`, `missingValues`, `invalidValues`, `duplicateValues` and `rowCount`; each is compared with an operator such as `mustBe` or `mustBeLessThan`, in rows or percent.<Ref name="odcs-dq" url="https://github.com/bitol-io/open-data-contract-standard/blob/v3.2.0/docs/data-quality.md" title="ODCS v3.2.0: Data Quality" publisher="Bitol, LF AI & Data Foundation" accessDate="2026-12-08" /> See [Data quality checks](/wiki/Data_quality_checks) for how the main tools run such rules.
+
+### Service levels
+
+The ODCS SLA section is a list of properties with a value and a unit, optionally tied to one element. Its examples include `latency`, `frequency`, `retention`, `timeOfAvailability`, `generalAvailability`, `endOfSupport` and `endOfLife`.<Ref name="odcs-sla" url="https://github.com/bitol-io/open-data-contract-standard/blob/v3.2.0/docs/service-level-agreement.md" title="ODCS v3.2.0: Service-Level Agreement (SLA)" publisher="Bitol, LF AI & Data Foundation" accessDate="2026-12-08" /> Latency and frequency are the contract's side of freshness monitoring in [data observability](/wiki/Data_observability).
+
+### Example
+
+A short ODCS v3.2.0 contract for an orders table, with one column-level and one table-level rule and a latency target. The field names follow the ODCS fundamentals, schema, data quality and SLA sections:<Ref name="odcs-fund" url="https://github.com/bitol-io/open-data-contract-standard/blob/v3.2.0/docs/fundamentals.md" title="ODCS v3.2.0: Fundamentals" publisher="Bitol, LF AI & Data Foundation" accessDate="2026-12-08" /><Ref name="odcs-schema" /><Ref name="odcs-dq" /><Ref name="odcs-sla" />
+
+```yaml
+apiVersion: v3.2.0
+kind: DataContract
+id: 0d6b8a52-3f0e-4a5e-9f4e-2b1f4c7c9a10
+name: orders
+version: 1.0.0
+status: active
+schema:
+  - name: orders
+    physicalType: table
+    properties:
+      - name: order_id
+        logicalType: string
+        required: true
+        quality:
+          - metric: nullValues
+            mustBe: 0
+      - name: amount
+        logicalType: number
+    quality:
+      - metric: rowCount
+        mustBeGreaterThan: 0
+slaProperties:
+  - property: latency
+    value: 1
+    unit: d
+    element: orders.order_id
+```
+
+## Standards
+
+The **Open Data Contract Standard** is maintained by Bitol, which describes itself as a Linux Foundation AI & Data incubation project under the Apache License 2.0.<Ref name="bitol" url="https://github.com/bitol-io/.github/blob/main/profile/README.md" title="Bitol organization profile" publisher="Bitol on GitHub" accessDate="2026-12-08" /> Version 3.2.0 was released on GitHub on 2026-09-08, after 3.1.0 on 2025-12-08. ODCS publishes a JSON Schema that editors can use to validate contract files.<Ref name="odcs" /><Ref name="odcs-rel" url="https://github.com/bitol-io/open-data-contract-standard/releases" title="Releases: bitol-io/open-data-contract-standard" publisher="Bitol on GitHub" accessDate="2026-12-08" /> Some fields are deprecated in the 3.x line, for example the top-level `dataProduct` field since v3.1.0.<Ref name="odcs-fund" />
+
+The **Data Contract Specification** was a separate YAML format, MIT licensed, whose last release was v1.2.0 (2025-07-05). With the release of ODCS v3.1.0 its maintainers deprecated it in favour of ODCS, and state that the Data Contract CLI will support it until the end of 2026.<Ref name="dcs" /><Ref name="dcs-rel" url="https://github.com/datacontract/datacontract-specification/releases" title="Releases: datacontract/datacontract-specification" publisher="datacontract on GitHub" accessDate="2026-12-08" />
+
+## Tooling and enforcement points
+
+A contract is only useful where something checks it. The common places are:
+
+| Where | What is checked | Examples |
+|---|---|---|
+| Contract file in version control | The file is valid; a new version does not break the previous one | `datacontract lint`, `datacontract breaking`<Ref name="cli" url="https://github.com/datacontract/datacontract-cli/blob/v1.2.12/README.md" title="Data Contract CLI README (v1.2.12)" publisher="datacontract on GitHub" accessDate="2026-12-08" /> |
+| Build of a transformation | Output columns and types match before the table is written | dbt model contracts<Ref name="dbt" url="https://docs.getdbt.com/docs/mesh/govern/model-contracts" title="Model contracts" publisher="dbt Labs" accessDate="2026-12-08" /> |
+| After or during a pipeline run | Data in the table meets the quality rules | `datacontract test`, Soda Core contract verification<Ref name="cli" /><Ref name="soda" url="https://github.com/sodadata/soda-core/blob/main/README.md" title="Soda Core README" publisher="Soda on GitHub" accessDate="2026-12-08" /> |
+| Table writes | Rows violating a declared constraint are rejected | [Delta Lake](/wiki/Delta_Lake) `NOT NULL` and `CHECK` constraints<Ref name="delta" url="https://docs.delta.io/delta-constraints/" title="Constraints" publisher="Delta Lake" accessDate="2026-12-08" /> |
+
+**Data Contract CLI** (MIT licensed; v1.2.12 released 2026-12-03) reads ODCS files. Its commands include `lint`, `test` (connect to a data source and run the schema and quality tests), `changelog` and `breaking` (compare two versions of a contract), and `import` and `export` to formats such as SQL DDL, Avro, JSON Schema, dbt models and SodaCL.<Ref name="cli" /><Ref name="cli-rel" url="https://github.com/datacontract/datacontract-cli/releases" title="Releases: datacontract/datacontract-cli" publisher="datacontract on GitHub" accessDate="2026-12-08" />
+
+**dbt model contracts** are set with `contract: {enforced: true}` on a model. dbt then requires a `name` and `data_type` for every column, runs a preflight check that the query returns those columns and types, and puts them and any constraints into the DDL; if the output does not match, the model does not build. When compared with an earlier project state, dbt reports removing a column, changing its type, or removing or changing a constraint as a breaking change. Contracts apply to `table`, `view` and some `incremental` models, not to Python models, sources, seeds or snapshots.<Ref name="dbt" />
+
+**Soda Core** describes itself as a data quality and data contract verification engine: contracts are written in YAML and verified from the command line or a Python API, for example inside an [Apache Airflow](/wiki/Apache_Airflow) task. Soda Core v4 is licensed under the Elastic License 2.0.<Ref name="soda" /><Ref name="soda-lic" url="https://github.com/sodadata/soda-core/blob/main/LICENSE" title="soda-core LICENSE" publisher="Soda on GitHub" accessDate="2026-12-08" /> A Soda contract's schema check compares the columns, types and order listed in the contract with the table.<Ref name="soda-ref" url="https://docs.soda.io/soda-v4/reference/contract-language-reference" title="Contract language reference (Soda v4)" publisher="Soda" accessDate="2026-12-08" />
+
+## Use in an open lakehouse
+
+In a [medallion architecture](/wiki/Medallion_architecture), a contract fits the boundaries where one team hands data to another: the gold tables that other teams and tools consume, and the inputs a pipeline depends on. The Data Contract Specification describes both uses, a contract for the data a team provides and one for the input it expects from a dependency.<Ref name="dcs" /> In-pipeline rules, such as the [expectations](</wiki/Expectations_(Spark_Declarative_Pipelines)>) that Databricks adds to declarative pipelines (they are not part of open source Apache Spark), enforce part of a contract while data is written; the contract file stays the shared description that other tools test against.
+
+## See also
+
+- [Data quality checks](/wiki/Data_quality_checks)
+- [Data observability](/wiki/Data_observability)
+- [Great Expectations](/wiki/Great_Expectations)
+- [Data lineage](/wiki/Data_lineage)
+- [Data catalog](/wiki/Data_catalog)
+
+## References
+
+<References />

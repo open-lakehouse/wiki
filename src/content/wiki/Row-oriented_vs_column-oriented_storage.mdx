@@ -1,0 +1,62 @@
+---
+title: Row-oriented vs column-oriented storage
+description: Row-oriented storage keeps all the fields of one record next to each other; column-oriented storage keeps all the values of one column next to each other. The choice decides which reads and writes are cheap.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: the parquet-format README at apache-parquet-format-2.14.0, the Avro specification at release-1.12.2, the Apache ORC docs at v2.3.1, the Apache Arrow columnar format documentation at apache-arrow-26.0.1, and the Lance file format specification at v15.0.0
+infobox:
+  type: concept
+  also_known_as: Row store and column store; row-major and column-major layout
+  field: Data storage formats
+  key_parts: Record layout, column projection, compression, write buffering
+  implementations: "Row-oriented: [Apache Avro](/wiki/Apache_Avro) container files. Column-oriented: [Apache Parquet](/wiki/Apache_Parquet), [Apache ORC](/wiki/Apache_ORC), [Lance](/wiki/Lance_file_format), [Vortex](/wiki/Vortex_file_format), Apache Arrow (in memory)"
+  related: "[File format vs table format](/wiki/File_format_vs_table_format), [Column pruning](/wiki/Column_pruning), [Predicate pushdown](/wiki/Predicate_pushdown)"
+navbox: true
+---
+
+**Row-oriented storage** keeps all the fields of one record next to each other; **column-oriented storage** keeps all the values of one column next to each other. The choice decides which operations are cheap. Reading or appending a whole record is cheap in a row-oriented layout, while reading a few columns of many records, and compressing them, is cheap in a column-oriented layout. In an [open lakehouse](/wiki/Open_lakehouse), table data is usually stored in columnar files such as [Apache Parquet](/wiki/Apache_Parquet), while row-oriented formats such as [Apache Avro](/wiki/Apache_Avro) are used where records are written one at a time, and for some table metadata.
+
+## How the layouts differ
+
+For a table with columns `id`, `name` and `price`, a row-oriented file stores `id1 name1 price1 id2 name2 price2 ...`. An Avro container file, for example, stores records one after another in blocks, each record serialized field by field in schema order.<Ref name="avro" url="https://github.com/apache/avro/blob/release-1.12.2/doc/content/en/docs/%2B%2Bversion%2B%2B/Specification/_index.md" title="Apache Avro Specification (release-1.12.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+A column-oriented file stores `id1 id2 ... name1 name2 ... price1 price2 ...`. Columnar formats for large datasets are hybrids: they first cut the rows into horizontal slices, then store each column of a slice together. Parquet calls the slices [row groups](/wiki/Parquet_row_group), each holding one contiguous column chunk per column.<Ref name="pq" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/README.md" title="parquet-format README (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> ORC calls them stripes, which are about 64 MB by default, and within each stripe the columns are separated.<Ref name="orc" url="https://github.com/apache/orc/blob/v2.3.1/site/_docs/index.md" title="Background (Apache ORC v2.3.1 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Lance file format drops the row-group level and lets each column have its own sequence of pages.<Ref name="lance" url="https://github.com/lance-format/lance/blob/v15.0.0/docs/src/format/file/index.md" title="Lance File Format (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" />
+
+## Comparison
+
+|  | Row-oriented | Column-oriented |
+|---|---|---|
+| **Stored together** | All fields of one record | All values of one column (within a row group or stripe) |
+| **Read a few columns of many rows** | Reads every field of every row | Reads only the needed columns<Ref name="orc" /> |
+| **Read or write one whole record** | One contiguous read or append | One read per column |
+| **Compression** | General-purpose codecs on blocks of mixed values | Per-column encodings (dictionary, run-length, delta) on values of one type, then a codec<Ref name="pq" /> |
+| **Writer memory** | Small; records can be appended as they arrive | Rows are buffered until a row group is written; larger row groups need more buffering<Ref name="pq" /> |
+| **Statistics for skipping** | Usually none per field | Minimum, maximum and null counts per column chunk or page<Ref name="pq" /> |
+| **Typical uses** | Messages, event logs, record-at-a-time pipelines, metadata files | Analytic tables, scans and aggregations over many rows |
+| **Examples** | Avro container files, CSV, JSON Lines | Parquet, ORC, Lance, Vortex; Arrow in memory |
+
+## Why columnar files suit analytics
+
+Analytic queries usually read a few columns of many rows. A columnar file lets the reader read, decompress and process only those columns; the ORC documentation gives this as the reason for its design.<Ref name="orc" /> Values of one column have one type and often repeat, which is what Parquet's encodings exploit: dictionary encoding for repeated values, run-length encoding for runs, and delta encoding for sorted numbers.<Ref name="enc" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/Encodings.md" title="Parquet encoding definitions (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Engines use the per-column statistics to skip row groups and pages ([predicate pushdown](/wiki/Predicate_pushdown)) and read only the referenced columns ([column pruning](/wiki/Column_pruning)).
+
+## Why row formats are still used
+
+A row-oriented file can be written one record at a time with little memory, which fits streaming producers and change logs. Avro binary data carries no field names or type tags, so records are compact, and each container file carries its writer's schema so that a reader can resolve it against its own schema.<Ref name="avro" /> [Apache Iceberg](/wiki/Apache_Iceberg) defines its manifests, which list data files with their statistics, as Avro files in format versions 1 to 3.<Ref name="iceberg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## In memory: Apache Arrow
+
+The same distinction applies in memory. Apache Arrow defines a language-agnostic columnar in-memory format, in which each column is one or more contiguous buffers.<Ref name="arrow" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/docs/source/format/Columnar.rst" title="Arrow Columnar Format (apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The Lance file format is designed for Arrow-native processing,<Ref name="lance" /> and Vortex converts to and from Arrow arrays without copying,<Ref name="vortex" url="https://github.com/vortex-data/vortex/blob/0.96.0/README.md" title="Vortex README (0.96.0)" publisher="Vortex project" accessDate="2026-12-08" /> so data can stay columnar from the file to the query engine.
+
+## See also
+
+- [File format vs table format](/wiki/File_format_vs_table_format)
+- [Parquet row group](/wiki/Parquet_row_group)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Apache ORC](/wiki/Apache_ORC)
+- [Apache Avro](/wiki/Apache_Avro)
+- [Column pruning](/wiki/Column_pruning)
+
+## References
+
+<References />

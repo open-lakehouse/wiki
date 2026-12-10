@@ -1,0 +1,97 @@
+---
+title: dbt adapter
+description: In dbt, a dbt adapter is a plugin that connects dbt to one data platform and supplies the platform-specific connection handling, SQL macros and materializations that dbt uses to build models there.
+categories: [Concepts, Glossary terms, Pipelines and orchestration]
+verified:
+  date: "2026-12-08"
+  against: the dbt-labs/dbt-adapters README and CHANGELOG (stable branch and tag v1.17.3), the dbt-adapters source at main (base connection, relation, column and plugin classes, global project macros), the dbt-spark source and macros in dbt-labs/dbt-adapters, the starburstdata/dbt-trino master branch and release v1.12.0, the duckdb/dbt-duckdb README, source and release 1.11.1, the dbt-labs/dbt-spark repository notice, and the docs.getdbt.com pages on community adapters and supported data platforms
+infobox:
+  type: concept
+  also_known_as: adapter plugin
+  field: Data transformation
+  key_parts: Connection manager, relation and column classes, adapter class, SQL macros, materializations
+  implementations: dbt-spark, dbt-trino, dbt-duckdb, and adapters for other platforms
+  related: "[dbt](/wiki/Dbt), [Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [DuckDB](/wiki/DuckDB)"
+navbox: true
+---
+
+In [dbt](/wiki/Dbt), a **dbt adapter** is a plugin that connects dbt to one data platform and supplies the platform-specific connection handling, SQL macros and materializations that dbt uses to build models there.<Ref name="readme" url="https://github.com/dbt-labs/dbt-adapters" title="dbt-adapters (README)" publisher="GitHub" accessDate="2026-12-08" />
+
+dbt itself is platform-neutral. It parses the project, decides what to build and in which order, and asks the adapter to run the SQL for each step. The adapter knows how the platform differs from the standard: how to connect, which SQL dialect to write, how to create and drop tables, and how to merge incremental data.<Ref name="readme" />
+
+## Parts of an adapter
+
+The shared adapter code is in the `dbt-adapters` package, whose base classes an adapter extends. Its first release was version 1.0.0, on 1 April 2024.<Ref name="changelog" url="https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-adapters/CHANGELOG.md" title="dbt-adapters changelog" publisher="dbt Labs" accessDate="2026-12-08" /> A platform adapter usually provides these parts:
+
+- **Connection manager.** The class that opens, reuses and closes connections and runs queries. The base class is `BaseConnectionManager`, and SQL platforms extend `SQLConnectionManager`.<Ref name="conn" url="https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-adapters/src/dbt/adapters/base/connections.py" title="base/connections.py (dbt-adapters)" publisher="GitHub" accessDate="2026-12-08" />
+- **Credentials.** The profile fields that the connection needs, such as host, port, authentication method and catalog.
+- **Relation and column classes.** `BaseRelation` represents a table, view or other object in the warehouse, and `Column` represents a column with its data type.<Ref name="rel" url="https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-adapters/src/dbt/adapters/base/relation.py" title="base/relation.py (dbt-adapters)" publisher="GitHub" accessDate="2026-12-08" />
+- **Adapter class and plugin.** An adapter class holds the platform behavior, and an `AdapterPlugin` object registers the adapter, its credentials class and its SQL macros with dbt.<Ref name="plugin" url="https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-adapters/src/dbt/adapters/base/plugin.py" title="base/plugin.py (dbt-adapters)" publisher="GitHub" accessDate="2026-12-08" />
+- **SQL macros and materializations.** Jinja macros for each platform, including the code that builds `table`, `view`, `incremental` and `snapshot` objects.
+
+## Profiles and the `type` key
+
+A dbt project connects to a platform through a profile in `profiles.yml`. The `type` key selects the adapter, and the other keys are the credentials that the adapter defines. The adapter names are `spark`, `trino` and `duckdb`.<Ref name="spark-plugin" url="https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-spark/src/dbt/adapters/spark/__init__.py" title="dbt-spark plugin (dbt-adapters repository)" publisher="GitHub" accessDate="2026-12-08" />
+
+```yaml
+lakehouse:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: lakehouse.duckdb
+```
+
+## Macros and dispatch
+
+Adapters override generic SQL through dispatch. A macro in the global project calls `adapter.dispatch` with its own name and the package name, and dbt then picks the implementation for the active adapter. The lookup tries a macro with the adapter's name as a prefix, such as `spark__`, and falls back to `default__`.<Ref name="dispatch" url="https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-adapters/src/dbt/include/global_project/macros/adapters/relation.sql" title="Global project relation macros (dbt-adapters)" publisher="GitHub" accessDate="2026-12-08" />
+
+```sql
+{% macro make_intermediate_relation(base_relation, suffix='__dbt_tmp') %}
+  {{ return(adapter.dispatch('make_intermediate_relation', 'dbt')(base_relation, suffix)) }}
+{% endmacro %}
+```
+
+The Spark adapter, for example, defines `spark__get_merge_sql` for the `merge` strategy.<Ref name="spark-strat" url="https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-spark/src/dbt/include/spark/macros/materializations/incremental/strategies.sql" title="Spark incremental strategies (dbt-adapters repository)" publisher="GitHub" accessDate="2026-12-08" />
+
+## Materializations per adapter
+
+A materialization is the logic that builds a model, and the adapter can replace the generic one. The Spark adapter declares its own incremental materialization with `materialization incremental, adapter='spark'`.<Ref name="spark-inc" url="https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-spark/src/dbt/include/spark/macros/materializations/incremental/incremental.sql" title="Spark incremental materialization (dbt-adapters repository)" publisher="GitHub" accessDate="2026-12-08" /> The Spark incremental materialization checks the strategy and file format before any SQL for the model runs, so an unsupported combination fails early.<Ref name="spark-val" url="https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-spark/src/dbt/include/spark/macros/materializations/incremental/validate.sql" title="Spark incremental validation (dbt-adapters repository)" publisher="GitHub" accessDate="2026-12-08" />
+
+## Maintenance and status
+
+The dbt documentation classifies adapters by who maintains them. A **first-party** adapter is built, tested and released by dbt Labs. A **community-maintained** adapter is contributed and maintained by a community member or the data platform vendor, and dbt Labs reviews the pull requests and maintains the shared code.<Ref name="community" url="https://docs.getdbt.com/docs/community-adapters" title="Available adapters" publisher="dbt Labs" accessDate="2026-12-08" />
+
+The v1 adapter packages in `dbt-labs/dbt-adapters` no longer accept new features; new adapter features are added to dbt v2.x.<Ref name="readme" /> The dbt-spark repository in its own name is archived, and its code now lives in the `dbt-spark` directory of the `dbt-adapters` monorepo.<Ref name="spark-repo" url="https://github.com/dbt-labs/dbt-spark" title="dbt-spark (repository notice)" publisher="GitHub" accessDate="2026-12-08" />
+
+## Comparison of three adapters
+
+The table compares three adapters for open lakehouse engines. Cells marked "not documented" were not confirmed in the sources checked.
+
+| | dbt-spark | dbt-trino | dbt-duckdb |
+|---|---|---|---|
+| Source | `dbt-adapters` monorepo, `dbt-spark` directory | `starburstdata/dbt-trino` | `duckdb/dbt-duckdb` |
+| Designation of the platform's dbt v2 adapter in the dbt docs<Ref name="community" /> | First-party | Not listed | First-party (the v1 `dbt-duckdb` package itself is maintained in the `duckdb` GitHub organization) |
+| Latest release | 1.11.1, 18 November 2026 (stable changelog)<Ref name="spark-cl" url="https://github.com/dbt-labs/dbt-adapters/blob/stable/dbt-spark/CHANGELOG.md" title="dbt-spark changelog (stable branch)" publisher="GitHub" accessDate="2026-12-08" /> | 1.12.0, 13 November 2026<Ref name="trino-rel" url="https://github.com/starburstdata/dbt-trino/releases/tag/v1.12.0" title="Release v1.12.0" publisher="GitHub" accessDate="2026-12-08" /> | 1.11.1, 26 October 2026<Ref name="duck-rel" url="https://github.com/duckdb/dbt-duckdb/releases/tag/1.11.1" title="Release 1.11.1" publisher="GitHub" accessDate="2026-12-08" /> |
+| License | Apache 2.0 | Apache 2.0 | Apache 2.0 |
+| Connection methods | `thrift`, `http`, `odbc`, `session`<Ref name="spark-conn" url="https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-spark/src/dbt/adapters/spark/connections.py" title="dbt-spark connections (dbt-adapters repository)" publisher="GitHub" accessDate="2026-12-08" /> | Trino or Starburst server, with `method` set to `none`, `ldap`, `certificate`, `kerberos`, `gssapi`, `jwt`, `oauth` or `oauth_console`<Ref name="trino-conn" url="https://github.com/starburstdata/dbt-trino/blob/master/dbt/adapters/trino/connections.py" title="dbt-trino connections" publisher="GitHub" accessDate="2026-12-08" /> | A local database file through `path`, or MotherDuck through `md:` paths<Ref name="duck-readme" url="https://github.com/duckdb/dbt-duckdb" title="dbt-duckdb (README)" publisher="GitHub" accessDate="2026-12-08" /> |
+| Incremental strategies | `append`; `merge` only for Delta, Iceberg and Hudi file formats; `insert_overwrite`, not through endpoints; `microbatch`, which needs `partition_by`<Ref name="spark-val" /> | `append` (default), `delete+insert`, `merge` and `microbatch`<Ref name="trino-strat" url="https://github.com/starburstdata/dbt-trino/blob/master/dbt/adapters/trino/impl.py" title="dbt-trino adapter (impl.py)" publisher="GitHub" accessDate="2026-12-08" /> | `delete+insert` and `append`; `merge` with DuckDB 1.4.0 or later; `microbatch` with dbt-core 1.9 or later<Ref name="duck-readme" /> |
+| Table formats | File formats `parquet`, `orc`, `delta`, `iceberg`, `hudi` and `hive`, among others<Ref name="spark-val" /> | Set by the Trino catalog; Trino has Iceberg, Delta Lake, Hudi and Hive connectors; dbt-trino table format values not documented | Iceberg through the `iceberg` extension, Delta through the `delta` extension, and DuckLake<Ref name="duck-readme" /> |
+
+Each adapter's strategy list differs, so a model that uses `merge` runs on one platform and fails on another. The dbt documentation for its v2 engine lists Apache Spark (CLI only) as beta and DuckDB (CLI only) as generally available.<Ref name="platforms" url="https://docs.getdbt.com/docs/supported-data-platforms" title="Supported data platforms" publisher="dbt Labs" accessDate="2026-12-08" />
+
+Trino reaches table formats through its connectors, so dbt-trino can use the formats that the catalog it points at provides.<Ref name="trino-conn-list" url="https://trino.io/docs/current/connector.html" title="Connectors (Trino documentation)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+
+## See also
+
+- [dbt](/wiki/Dbt)
+- [Apache Spark](/wiki/Apache_Spark)
+- [Trino](/wiki/Trino)
+- [DuckDB](/wiki/DuckDB)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Hudi](/wiki/Apache_Hudi)
+
+## References
+
+<References />

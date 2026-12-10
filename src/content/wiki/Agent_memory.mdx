@@ -1,0 +1,80 @@
+---
+title: Agent memory
+description: Agent memory is the state that an AI agent keeps beyond a single model call, such as the current conversation, facts learned about a user and records of past actions, together with the stores that hold it.
+categories: [Concepts, Glossary terms, AI agents]
+verified:
+  date: "2026-12-08"
+  against: the LangGraph persistence, memory concepts and add-memory guides on docs.langchain.com, the Letta memory guide and the letta-ai/letta GitHub repository, and the MemGPT paper (arXiv 2310.08560)
+infobox:
+  type: concept
+  also_known_as: LLM agent memory, agent state
+  field: AI agents
+  key_parts: Context window (working memory), thread checkpoints (short-term memory), long-term stores, retrieval
+  implementations: LangGraph checkpointers and stores, Letta (formerly MemGPT)
+  related: "[Agentic lakehouse](/wiki/Agentic_lakehouse), [Agent observability](/wiki/Agent_observability), [Model Context Protocol](/wiki/Model_Context_Protocol), [Chunking (RAG)](</wiki/Chunking_(RAG)>)"
+navbox: true
+---
+
+**Agent memory** is the state that an AI agent keeps beyond a single model call, such as the current conversation, facts learned about a user and records of past actions, together with the stores that hold it. A large language model (LLM) is stateless between requests and sees only what fits in its context window, so anything an agent should remember has to be saved somewhere and put back into the prompt when it is needed. Where that state lives decides whether it survives a restart, who can read it, and whether its history can be audited.
+
+## Short-term and long-term memory
+
+Agent frameworks usually split memory by scope.
+
+- **Short-term memory** belongs to one conversation, or thread. In LangGraph, short-term memory is part of the agent's state and is saved as checkpoints of that state, so a conversation can resume where it stopped.<Ref name="lg-memory" url="https://docs.langchain.com/oss/python/concepts/memory" title="Memory overview" publisher="LangChain" accessDate="2026-12-08" />
+- **Long-term memory** spans conversations. LangGraph saves it in custom namespaces in a store, from which any thread can read it.<Ref name="lg-memory" />
+
+The LangGraph documentation also borrows three kinds of long-term memory from psychology: **semantic** memory holds facts, such as facts about a user; **episodic** memory holds past events or actions, often fed back as few-shot examples; and **procedural** memory holds the rules for doing a task, which for an agent are its model weights, code and prompts.<Ref name="lg-memory" />
+
+## Where agent state lives
+
+| Layer | What it holds | Typical store | Lifetime |
+|---|---|---|---|
+| Context window | The prompt for the current model call: instructions, recent messages, retrieved items, tool results | Memory of the running process | One model call |
+| Thread checkpoints | The full state of one conversation or run, step by step | An in-memory saver, SQLite or PostgreSQL<Ref name="lg-persist" url="https://docs.langchain.com/oss/python/langgraph/persistence" title="Persistence" publisher="LangChain" accessDate="2026-12-08" /> | One thread, until deleted |
+| Long-term store | Facts, preferences and summaries keyed by user or task, often with an embedding index for search | A key-value or document store, a relational database or a vector index<Ref name="lg-add" url="https://docs.langchain.com/oss/python/langgraph/add-memory" title="Memory" publisher="LangChain" accessDate="2026-12-08" /> | Across threads |
+| Message log | Every message and tool call, including those evicted from the context | A database owned by the agent runtime<Ref name="letta-memory" url="https://docs.letta.com/guides/agents/memory" title="Memory" publisher="Letta" accessDate="2026-12-08" /> | As long as it is retained |
+
+LangGraph names its checkpointers by backend: `InMemorySaver` keeps checkpoints in RAM and loses them on restart, `SqliteSaver` writes to a local file, and `PostgresSaver` and `AsyncPostgresSaver` write to PostgreSQL.<Ref name="lg-persist" /> Its long-term store groups items by a namespace tuple, such as one per user, and can search them by similarity when the store is created with an embedding index.<Ref name="lg-add" />
+
+```python
+from langgraph.store.memory import InMemoryStore
+
+store = InMemoryStore(index={"embed": embeddings, "dims": 1536})
+store.put(("user_123", "memories"), "1", {"text": "I love pizza"})
+items = store.search(("user_123", "memories"), query="I'm hungry", limit=1)
+```
+
+In this example from the LangGraph guide, `embeddings` is an embedding model defined earlier; a production deployment would use a database-backed store such as `PostgresStore` instead of `InMemoryStore`.<Ref name="lg-add" />
+
+## Memory managed by the agent
+
+Some systems let the agent decide what to remember. The MemGPT paper, by Charles Packer and co-authors, first submitted on 12 October 2023, proposed "virtual context management": like an operating system that moves data between fast and slow memory, the agent moves information between its context window and external storage, so it can work with more context than the window holds.<Ref name="memgpt" url="https://arxiv.org/abs/2310.08560" title="MemGPT: Towards LLMs as Operating Systems" author="Charles Packer, Sarah Wooders, Kevin Lin, Vivian Fang, Shishir G. Patil, Ion Stoica, Joseph E. Gonzalez" date="2023-10-12" accessDate="2026-12-08" />
+
+MemGPT became the Letta project, licensed under the Apache License 2.0.<Ref name="letta-gh" url="https://github.com/letta-ai/letta" title="letta-ai/letta" publisher="GitHub" accessDate="2026-12-08" /> In Letta, memory is organized into blocks: strings pinned to the agent's system prompt that the agent edits through memory tools, and that several agents can share. All messages are persisted in a database, so messages evicted from the context window can still be retrieved by the agent through tools.<Ref name="letta-memory" />
+
+## Lakehouse tables as memory
+
+In an [agentic lakehouse](/wiki/Agentic_lakehouse), some long-term and episodic memory can live in governed tables rather than in a store private to the agent runtime. An append-only table of agent actions, or of facts the agent has learned with their source and time, can be stored in an [open table format](/wiki/Open_table_format) such as [Apache Iceberg](/wiki/Apache_Iceberg) or [Delta Lake](/wiki/Delta_Lake). Keeping memory there has several effects.
+
+- **Governance.** The same [data catalog](/wiki/Data_catalog) permissions that protect other tables decide which agents and people can read or change the memory.
+- **History.** Each write is a new table version, so [time travel](</wiki/Time_travel_(SQL)>) can show what an agent knew at an earlier point, which helps when auditing a decision.
+- **Analysis.** Memory is queryable with ordinary SQL engines, and the same rows can feed [agent observability](/wiki/Agent_observability) and [LLM evaluation](/wiki/LLM_evaluation).
+
+Table formats are built for batch and streaming writes rather than many small writes with low latency. One design keeps short-term thread state in an operational database and lands long-term memory and action logs in lakehouse tables, where the [small files problem](/wiki/Small_files_problem) is handled by compaction.
+
+## Risks
+
+Memory that persists can also persist mistakes. A wrong fact saved once is put back into later prompts, and text saved from an untrusted source, such as a web page or a document, can carry instructions into later sessions. Recording the source of each memory item, and letting people inspect and delete items, limits both problems. Memory that holds personal data falls under the same retention and deletion rules as any other store of that data.
+
+## See also
+
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+- [Agent observability](/wiki/Agent_observability)
+- [Model Context Protocol](/wiki/Model_Context_Protocol)
+- [Chunking (RAG)](</wiki/Chunking_(RAG)>)
+- [MLflow tracing](/wiki/MLflow_tracing)
+
+## References
+
+<References />

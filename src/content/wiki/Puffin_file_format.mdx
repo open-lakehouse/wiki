@@ -1,0 +1,92 @@
+---
+title: Puffin file format
+description: Puffin is a file format, defined by the Apache Iceberg project, that stores blobs such as statistics sketches and deletion vectors for an Iceberg table, together with a JSON footer that describes each blob.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-08"
+  against: format/puffin-spec.md and format/spec.md at tag apache-iceberg-1.12.0, and the Apache Iceberg release notes (0.14.0, 1.1.0)
+infobox:
+  type: concept
+  also_known_as: Puffin
+  field: Table formats
+  introduced: Apache Iceberg 0.14.0
+  key_parts: Magic bytes, blobs, footer with a JSON FileMetadata payload
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg)"
+  related: "[Iceberg statistics files (Puffin)](</wiki/Iceberg_statistics_files_(Puffin)>), [Deletion vector](/wiki/Deletion_vector), [Apache Parquet](/wiki/Apache_Parquet)"
+navbox: true
+---
+
+**Puffin** is a file format, defined by the [Apache Iceberg](/wiki/Apache_Iceberg) project, that stores blobs such as statistics sketches and deletion vectors for an Iceberg table, together with a JSON footer that describes each blob.<Ref name="puffin" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/puffin-spec.md" title="Puffin file format (format/puffin-spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The specification describes it as a format for information about the data in an Iceberg table, such as indexes and statistics, that cannot be stored directly in an Iceberg manifest.<Ref name="puffin" /> Puffin is not a format for table rows: rows live in data files such as [Apache Parquet](/wiki/Apache_Parquet), and a Puffin file holds auxiliary payloads that refer to them.
+
+## How it works
+
+A Puffin file is a sequence of opaque byte ranges, called blobs, between a header and a footer:<Ref name="puffin" />
+
+```text
+Magic Blob1 Blob2 ... BlobN Footer
+```
+
+- **Magic** is four bytes, `0x50 0x46 0x41 0x31` (the ASCII characters `PFA1`). The specification glosses the name as the puffin bird, *Fratercula arctica*, version 1.<Ref name="puffin" />
+- **Blobs** are written back to back. The file itself does not say how to interpret them; the footer does.<Ref name="puffin" />
+- **Footer** has the structure `Magic FooterPayload FooterPayloadSize Flags Magic`. `FooterPayloadSize` and `Flags` are 4-byte integers, stored little-endian. The lowest bit of the first flag byte says whether the payload is compressed; the other bits are reserved and set to 0.<Ref name="puffin" />
+
+Because the payload size sits at a fixed distance from the end of the file, a reader can read the last bytes of the file, find the footer, and then read only the blobs it needs. The table metadata records the footer's total size for statistics files (`file-footer-size-in-bytes`), and delete manifests record the offset and length of each deletion vector blob, so readers can seek directly.<Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+The specification defines a single version of the format.<Ref name="puffin" />
+
+## Footer payload
+
+The footer payload is UTF-8 JSON, either uncompressed or compressed as a single LZ4 frame, and holds one `FileMetadata` object.<Ref name="puffin" />
+
+| Object | Field | Required | Meaning |
+|---|---|---|---|
+| `FileMetadata` | `blobs` | yes | List of `BlobMetadata` objects |
+| `FileMetadata` | `properties` | no | String properties for the whole file; writers are recommended to set `created-by` |
+| `BlobMetadata` | `type` | yes | The blob type |
+| `BlobMetadata` | `fields` | yes | List of table field IDs the blob was computed for |
+| `BlobMetadata` | `snapshot-id`, `sequence-number` | yes | The table snapshot the blob was computed from |
+| `BlobMetadata` | `offset`, `length` | yes | Where the blob starts in the file and its stored length |
+| `BlobMetadata` | `compression-codec` | no | Codec of the blob; if omitted, the blob is uncompressed |
+| `BlobMetadata` | `properties` | no | String properties for the blob |
+
+The table summarizes the `FileMetadata` and `BlobMetadata` definitions in the specification.<Ref name="puffin" />
+
+## Blob types
+
+The specification defines two blob types.<Ref name="puffin" />
+
+| Blob type | Contents | Used for |
+|---|---|---|
+| `apache-datasketches-theta-v1` | A compact Theta sketch from the Apache DataSketches library, built from the distinct values of one or more columns; the blob metadata may carry an `ndv` property with the estimated number of distinct values | Table statistics; see [Iceberg statistics files (Puffin)](</wiki/Iceberg_statistics_files_(Puffin)>) |
+| `deletion-vector-v1` | A 64-bit Roaring bitmap of deleted row positions in one data file, framed by a length, the magic bytes `D1 D3 39 64` and a CRC-32 checksum | [Deletion vectors](/wiki/Deletion_vector) in Iceberg format version 3 |
+
+A `deletion-vector-v1` blob must carry the properties `referenced-data-file` (the data file it applies to) and `cardinality` (the number of deleted rows), must not be compressed, and has `snapshot-id` and `sequence-number` set to -1, because those are not known when the file is written.<Ref name="puffin" /> Its length and checksum are big-endian, which the specification says was chosen for compatibility with existing deletion vectors in [Delta Lake](/wiki/Delta_Lake) tables.<Ref name="puffin" />
+
+## Compression
+
+A blob is either uncompressed or compressed with one of two codecs, each as a single frame with the content size present: `lz4` or `zstd`. The specification says other codecs are not supported, for maximal interoperability.<Ref name="puffin" />
+
+## Where Puffin files appear in a table
+
+The Iceberg table spec uses Puffin in two places.
+
+- **Table statistics.** Each entry in the table metadata's `statistics` list points to a Puffin file and is tied to one snapshot. Statistics are informational: a reader may ignore them and still read the table correctly.<Ref name="icespec" /> See [Iceberg statistics files (Puffin)](</wiki/Iceberg_statistics_files_(Puffin)>).
+- **Deletion vectors.** In format version 3, `puffin` is a valid `file_format` for a delete file, and delete manifests point to an individual deletion vector by `content_offset` and `content_size_in_bytes`, which must match the blob's `offset` and `length` in the Puffin footer. One Puffin file can hold deletion vectors for many data files.<Ref name="icespec" />
+
+Partition statistics files are a separate case: they are stored in a data file format of the table, such as Parquet or ORC, not in Puffin.<Ref name="icespec" />
+
+## History
+
+Puffin was added to the Iceberg specification in June 2022 (pull request #4944).<Ref name="pr" url="https://github.com/apache/iceberg/pull/4944" title="Spec: Add Puffin, a file format for stats and indexes (#4944)" publisher="GitHub" accessDate="2026-12-08" /> The Iceberg release notes list the Puffin specification and implementation in Apache Iceberg 0.14.0, and Puffin statistics in the Table API in 1.1.0.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Iceberg" accessDate="2026-12-08" /> The `deletion-vector-v1` blob type came with format version 3.<Ref name="icespec" />
+
+## See also
+
+- [Iceberg statistics files (Puffin)](</wiki/Iceberg_statistics_files_(Puffin)>)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Iceberg position delete](/wiki/Iceberg_position_delete)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+
+## References
+
+<References />

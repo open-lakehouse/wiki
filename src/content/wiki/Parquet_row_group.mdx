@@ -1,0 +1,92 @@
+---
+title: Parquet row group
+description: In Apache Parquet, a row group is a horizontal slice of a file's rows, stored as exactly one column chunk per column, with its own metadata and column statistics in the file footer.
+categories: [Concepts, Glossary terms, Apache Parquet]
+verified:
+  date: "2026-12-08"
+  against: README.md and parquet.thrift at apache-parquet-format-2.14.0, ParquetWriter.java and ParquetProperties.java at apache-parquet-1.18.2, cpp/src/parquet/properties.h and python/pyarrow/parquet/core.py at apache-arrow-26.0.1, the Apache Iceberg 1.12.0 configuration docs, and the Lance file format specification at v15.0.0; the example was run with PyArrow 26.0.0
+infobox:
+  type: concept
+  also_known_as: Row group (Parquet); comparable to a stripe in ORC
+  field: Data storage formats
+  key_parts: Column chunks, row count, byte sizes, sorting columns, column statistics
+  implementations: "[Apache Parquet](/wiki/Apache_Parquet)"
+  related: "[Parquet page and page index](/wiki/Parquet_page_and_page_index), [Parquet footer](/wiki/Parquet_footer), [Predicate pushdown](/wiki/Predicate_pushdown), [Apache ORC](/wiki/Apache_ORC)"
+navbox: true
+---
+
+In [Apache Parquet](/wiki/Apache_Parquet), a **row group** is a horizontal slice of a file's rows, stored as exactly one column chunk per column, with its own metadata and column statistics in the file footer. A file has one or more row groups; each column chunk is contiguous in the file and is divided into [pages](/wiki/Parquet_page_and_page_index).<Ref name="readme" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/README.md" title="parquet-format README (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The row group is the unit that engines split a file into for parallel work, and the level at which most readers first skip data by statistics. Its size is a trade-off between large sequential reads and the memory a writer needs.
+
+## Structure
+
+The format defines a row group as a logical horizontal partitioning of the data into rows, with no physical structure guaranteed beyond its column chunks.<Ref name="readme" /> In a file with N columns and M row groups, the column chunks are written in order: all N chunks of row group 1, then all N chunks of row group 2, and so on, followed by the [footer](/wiki/Parquet_footer).<Ref name="readme" /> The format lists the units of parallelism as the file or row group for MapReduce-style tasks, the column chunk for I/O, and the page for encoding and compression.<Ref name="readme" />
+
+Each row group has a `RowGroup` entry in the footer with:<Ref name="thrift" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/src/main/thrift/parquet.thrift" title="parquet.thrift (parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+| Field | Meaning |
+|---|---|
+| `columns` | One `ColumnChunk` per column, in schema order |
+| `num_rows` | Number of rows in the row group |
+| `total_byte_size` | Uncompressed size of all column data |
+| `total_compressed_size` | Compressed (and possibly encrypted) size of all column data |
+| `sorting_columns` | Optional; the columns the rows are sorted by |
+| `file_offset`, `ordinal` | Where the first page starts, and the row group's position in the file |
+
+## Statistics
+
+Each column chunk's metadata can carry a `Statistics` struct with `min_value`, `max_value`, `null_count`, `distinct_count`, `nan_count`, and flags saying whether the minimum and maximum are exact values or truncated bounds.<Ref name="thrift" /> The order in which minimum and maximum are computed is defined per column by `column_orders` in the file metadata. Without `column_orders` the meaning of these fields is undefined, so a writer that writes them must also write the column orders. The older `min` and `max` fields are always compared as signed values, whatever the column order.<Ref name="thrift" />
+
+A reader with a filter such as `price > 100` compares it with each row group's statistics and skips the row groups whose range cannot match. This is the first level of [predicate pushdown](/wiki/Predicate_pushdown) in Parquet; the [page index](/wiki/Parquet_page_and_page_index) and [bloom filters](</wiki/Bloom_filter_(data_files)>) refine it. Statistics help most when the filtered column is sorted or clustered, so that each row group covers a narrow range; `sorting_columns` lets a writer record that order.<Ref name="thrift" />
+
+## Size trade-offs
+
+The specification recommends large row groups, of 512 MB to 1 GB, with an HDFS block size of the same order so that a row group fits in one block.<Ref name="readme" /> Implementations use smaller defaults:
+
+| Writer | Default limit | Source |
+|---|---|---|
+| parquet-java 1.18.2 (`ParquetWriter`) | 128 MiB (`DEFAULT_BLOCK_SIZE`) | <Ref name="pjwriter" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-hadoop/src/main/java/org/apache/parquet/hadoop/ParquetWriter.java" title="ParquetWriter.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Apache Iceberg 1.12.0 | 128 MB (`write.parquet.row-group-size-bytes`) | <Ref name="iceconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Arrow C++ 26.0.1 | 1,048,576 rows (`DEFAULT_MAX_ROW_GROUP_LENGTH`, a row count, not bytes) | <Ref name="arrowprops" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/cpp/src/parquet/properties.h" title="parquet/properties.h (apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| PyArrow 26.0.1 (`ParquetWriter.write_batch`) | The smaller of the batch size and 1,048,576 rows; values above 64 Mi rows are capped | <Ref name="pyarrow" url="https://github.com/apache/arrow/blob/apache-arrow-26.0.1/python/pyarrow/parquet/core.py" title="pyarrow/parquet/core.py (apache-arrow-26.0.1)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+
+parquet-java also has a row count limit per row group, which is unlimited by default (`DEFAULT_ROW_GROUP_ROW_COUNT_LIMIT` is `Integer.MAX_VALUE`).<Ref name="pjprops" url="https://github.com/apache/parquet-java/blob/apache-parquet-1.18.2/parquet-column/src/main/java/org/apache/parquet/column/ParquetProperties.java" title="ParquetProperties.java (apache-parquet-1.18.2)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+**Larger row groups** give larger column chunks and therefore larger sequential reads, which suits full scans. They also need more buffering in the writer, because a row group is written only when it is complete.<Ref name="readme" />
+
+**Smaller row groups** give finer-grained statistics, more units of parallel work per file, and less memory in the writer. The specification also notes that a file is more resilient to corruption with smaller row groups, because a corrupt column chunk loses only that chunk.<Ref name="readme" /> The costs are more metadata in the footer, since every row group adds one entry per column, and smaller column chunks, which on object storage mean more and smaller reads.<Ref name="thrift" />
+
+The Lance file format drops row groups altogether. Its specification argues that small row groups split columns into small pages that read poorly on cloud storage, while large ones force writers to buffer a whole row group in memory.<Ref name="lance" url="https://github.com/lance-format/lance/blob/v15.0.0/docs/src/format/file/index.md" title="Lance File Format (v15.0.0)" publisher="Lance community" accessDate="2026-12-08" />
+
+## Example
+
+Write a Parquet file with PyArrow, capping each row group at 100,000 rows, and list the row groups:
+
+```python
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+table = pa.table({"id": list(range(250_000))})
+pq.write_table(table, "ids.parquet", row_group_size=100_000)
+
+meta = pq.ParquetFile("ids.parquet").metadata
+for i in range(meta.num_row_groups):
+    rg = meta.row_group(i)
+    stats = rg.column(0).statistics
+    print(i, rg.num_rows, stats.min, stats.max)
+# 0 100000 0 99999
+# 1 100000 100000 199999
+# 2 50000 200000 249999
+```
+
+## See also
+
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Parquet page and page index](/wiki/Parquet_page_and_page_index)
+- [Parquet footer](/wiki/Parquet_footer)
+- [Predicate pushdown](/wiki/Predicate_pushdown)
+- [Small files problem](/wiki/Small_files_problem)
+- [Row-oriented vs column-oriented storage](/wiki/Row-oriented_vs_column-oriented_storage)
+
+## References
+
+<References />
