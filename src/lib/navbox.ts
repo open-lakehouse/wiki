@@ -71,6 +71,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["Iceberg file type", "File type"],
       ["Iceberg default value expressions", "Default value expressions"],
       ["Equality deletes in Iceberg v4", "Equality deletes in v4"],
+      ["Iceberg v4 proposals", "Proposals"],
     ],
   },
   {
