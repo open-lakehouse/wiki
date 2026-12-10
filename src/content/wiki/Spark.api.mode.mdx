@@ -1,0 +1,91 @@
+---
+title: spark.api.mode
+description: spark.api.mode is an Apache Spark configuration, added in Spark 4.0.0, that chooses whether an application's SparkSession uses Spark Classic or Spark Connect; with the value connect, Spark starts a local Spark Connect server for the application and connects to it.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/configuration.md, docs/app-dev-spark-connect.md, core/src/main/scala/org/apache/spark/internal/config/package.scala, core/src/main/scala/org/apache/spark/deploy/PythonRunner.scala and SparkPipelines.scala, launcher/src/main/java/org/apache/spark/launcher/SparkSubmitCommandBuilder.java, sql/api/src/main/scala/org/apache/spark/sql/SparkSession.scala, sql/connect/common/src/main/scala/org/apache/spark/sql/connect/SparkSession.scala, python/pyspark/sql/session.py, python/pyspark/util.py, python/packaging/connect, dev/make-distribution.sh), the Spark 4.0.0 release notes, and JIRA SPARK-50605, SPARK-50411, SPARK-51254, SPARK-51789, SPARK-60365 and SPARK-60504
+infobox:
+  type: concept
+  also_known_as: Spark API mode
+  field: Distributed data processing
+  introduced: Apache Spark 4.0.0 (SPARK-50605)
+  key_parts: "Values `classic` and `connect`; default from the `SPARK_CONNECT_MODE` environment variable; local Spark Connect server"
+  related: "[Spark Connect](/wiki/Spark_Connect), [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark), [SparkSession](/wiki/SparkSession), [Spark-submit](/wiki/Spark-submit)"
+navbox: true
+---
+
+**`spark.api.mode`** is an [Apache Spark](/wiki/Apache_Spark) configuration, added in Spark 4.0.0, that chooses whether an application's [SparkSession](/wiki/SparkSession) uses Spark Classic or [Spark Connect](/wiki/Spark_Connect); with the value `connect`, Spark starts a local Spark Connect server for the application and connects to it.<Ref name="conf" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="confsrc" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/package.scala" title="core/src/main/scala/org/apache/spark/internal/config/package.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> It lets an application written for classic Spark run through Spark Connect without code changes, using the same `--master` cluster URLs.<Ref name="appdev" url="https://spark.apache.org/docs/4.3.0/app-dev-spark-connect.html" title="Application Development with Spark Connect (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The documented default is `classic`; the Spark Connect distribution and the `pyspark-connect` Python package change the default to `connect`.
+
+## Values and default
+
+`spark.api.mode` accepts `classic` or `connect`, case-insensitively, and the JVM configuration rejects other values. The server it starts is dedicated to the application and stops when the application ends.<Ref name="confsrc" />
+
+The default is not a fixed string. In the 4.3.0 source, the default is `connect` when the environment variable `SPARK_CONNECT_MODE` is `1`, and `classic` otherwise; the configuration page lists it as `classic`.<Ref name="confsrc" /><Ref name="conf" /> The launcher scripts use the same rule.<Ref name="launcher" url="https://github.com/apache/spark/blob/v4.3.0/launcher/src/main/java/org/apache/spark/launcher/SparkSubmitCommandBuilder.java" title="SparkSubmitCommandBuilder.java (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> An explicit `spark.api.mode` always wins over the environment variable; SPARK-51789 (fixed in 4.0.0) made `--conf spark.api.mode=classic` work when `SPARK_CONNECT_MODE` asks for Connect.<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-51789" title="SPARK-51789: Respect spark.api.mode and spark.remote properly when parsing arguments in Spark Submission" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Defaults per package and distribution
+
+| How Spark is installed | Default API mode | Why | Can `spark.api.mode` change it? |
+|---|---|---|---|
+| Standard release tarball (`spark-4.3.0-bin-hadoop3.tgz`) | `classic` | `SPARK_CONNECT_MODE` is not set<Ref name="confsrc" /> | Yes |
+| Spark Connect tarball (`-bin-hadoop3-connect.tgz`) | `connect` | The build adds `export SPARK_CONNECT_MODE=${SPARK_CONNECT_MODE:-1}` to `bin/pyspark`, `bin/spark-shell` and `bin/spark-submit`<Ref name="dist" url="https://github.com/apache/spark/blob/v4.3.0/dev/make-distribution.sh" title="dev/make-distribution.sh (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | Yes |
+| PyPI `pyspark` | `classic` | No marker package installed<Ref name="util" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/util.py" title="python/pyspark/util.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | Yes |
+| PyPI `pyspark-connect` | `connect` | Installs the marker package `pyspark_connect`; when `SPARK_CONNECT_MODE` is unset, PySpark treats the marker's presence as `1`<Ref name="util" /><Ref name="pcsetup" url="https://github.com/apache/spark/blob/v4.3.0/python/packaging/connect/setup.py" title="python/packaging/connect/setup.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | Yes |
+| PyPI [`pyspark-client`](/wiki/Pyspark-client) | Not applicable | Connect only: the session builder ignores `spark.api.mode` and requires `spark.remote` or `SPARK_REMOTE`<Ref name="pysession" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/session.py" title="python/pyspark/sql/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | No |
+| `spark-pipelines` launcher | `connect` | The launcher always passes `--conf spark.api.mode=connect` and exits with an error for any other value, because [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) supports only Spark Connect<Ref name="pipelines" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/SparkPipelines.scala" title="SparkPipelines.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | No |
+
+## How it is set
+
+The Spark documentation shows two ways: in the session builder, and on the [spark-submit](/wiki/Spark-submit) command line for Scala and PySpark applications.<Ref name="appdev" />
+
+```python
+from pyspark.sql import SparkSession
+
+spark = (
+    SparkSession.builder
+    .config("spark.api.mode", "connect")
+    .master("local[*]")
+    .getOrCreate()
+)
+```
+
+```bash
+./bin/spark-submit --master "spark://host:7077" --conf spark.api.mode=connect app.py
+```
+
+## How it differs from spark.remote
+
+`spark.remote` (or `--remote`) also starts a local Spark Connect server when it is set to `local[...]` or `local-cluster[...]`, but it accepts only those `local*` values for a local server. `spark.api.mode=connect` with `--master` works with the other cluster URLs too, such as `spark://`.<Ref name="appdev" /> With `spark.api.mode=connect` and no `spark.remote`, PySpark uses `spark.master`, then the `MASTER` environment variable, then `local`, as the address of the local server, and rejects a master URL that starts with `sc://` (error `MASTER_URL_INVALID`, from SPARK-51254).<Ref name="pysession" /><Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-51254" title="SPARK-51254: Disallow --master with Spark Connect URL" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> To use a remote server that is already running, an application sets `spark.remote` to an `sc://` connection string instead.
+
+## How each language reads it
+
+- **Python.** `SparkSession.builder` reads `spark.api.mode` from the builder options, then from the `SPARK_API_MODE` environment variable that the launcher sets; an unrecognized value falls back to the default.<Ref name="pysession" /><Ref name="launcher" />
+- **Scala.** The builder in `org.apache.spark.sql.SparkSession` switches between the classic and Connect implementations when `spark.api.mode` is passed to `config`, and throws `IllegalArgumentException` for an unknown value. With no setting it uses the classic implementation if it is on the classpath, and the Connect client otherwise. The 4.3.0 builder also has `classic()` and `connect()` methods.<Ref name="scalaapi" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/SparkSession.scala" title="sql/api/src/main/scala/org/apache/spark/sql/SparkSession.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- **Launcher.** For the `pyspark` shell, the launcher exports `SPARK_API_MODE`, and in `connect` mode it also sets `MASTER` (default `local`) and `SPARK_CONNECT_MODE_ENABLED=1` for the Python process.<Ref name="launcher" /> For a Python application started with `spark-submit`, `PythonRunner` reads `spark.api.mode` to decide whether to start the Python process as a classic (Py4J) or a Spark Connect application.<Ref name="pyrunner" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/PythonRunner.scala" title="PythonRunner.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Known issues
+
+Two open JIRA issues, as of 10 December 2026, concern the interaction of `spark.api.mode` with `--remote`:
+
+- SPARK-60365: `spark-submit --remote sc://host:port app.py` fails for a Python application with `MASTER_URL_NOT_SET` unless `spark.api.mode=connect` is also set; the issue lists 4.1.3, 4.2.0 and 4.3.0 as affected.<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-60365" title="SPARK-60365: spark-submit --remote does not pass the connection string to Python applications unless spark.api.mode=connect" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+- SPARK-60504: `spark-shell` with `spark.api.mode=connect` ignores `--remote` and starts a local server instead.<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-60504" title="SPARK-60504: spark-shell ignores --remote and connects to localhost instead, when spark.api.mode=connect is set" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## History
+
+`spark.api.mode` was added under SPARK-50605, "Add spark.api.mode for better compatibility with Spark Classic", filed in December 2024 and fixed in 4.0.0.<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-50605" title="SPARK-50605: Add spark.api.mode for better compatibility with Spark Classic" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The Spark 4.0.0 release notes list it with the Spark Connect changes of that release, next to the `pyspark-client` package and the extra release tarball with Spark Connect enabled by default.<Ref url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The configuration came from a broader proposal. The epic SPARK-50411, "Spark Connect as the default API in Spark 4", proposed `spark.api.mode` with `connect` as the default and `classic` as the way back. That epic is still open, and in Spark 4.3.0 the documented default is `classic`.<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-50411" title="SPARK-50411: Spark Connect as the default API in Spark 4" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="conf" /> Making Connect the default for the standard distribution is therefore a proposal, not a released change.
+
+## See also
+
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark)
+- [Local Spark Connect server](/wiki/Local_Spark_Connect_server)
+- [pyspark-client](/wiki/Pyspark-client)
+- [Spark-submit](/wiki/Spark-submit)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration)
+
+## References
+
+<References />
