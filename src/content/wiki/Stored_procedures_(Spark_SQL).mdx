@@ -1,0 +1,103 @@
+---
+title: Stored procedures (Spark SQL)
+description: In Apache Spark SQL, a stored procedure is a named routine that a catalog plugin provides and a user runs with the CALL statement; Spark defines the API in Data Source V2, and the catalog implements the procedure.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (SqlBaseParser.g4, ProcedureCatalog.java, procedures/*.java, Analyzer.scala BindProcedures, InvokeProcedures.scala, ShowProceduresCommand.scala, docs/sql-v2-data-sources.md); the v4.0.0 tag (SqlBaseParser.g4, ProcedureCatalog.java, InvokeProcedures.scala); JIRA SPARK-44167, SPARK-48781, SPARK-48782, SPARK-51350, SPARK-51780, SPARK-54682, SPARK-54834 and SPARK-59741; the Spark 4.0.0, 4.1.0 and 4.2.0 release notes; BaseCatalog.java (spark/v3.5 and spark/v4.2) and docs/docs/spark-procedures.md at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: CALL statement; procedure catalog API
+  field: SQL engines
+  introduced: "[Apache Spark](/wiki/Apache_Spark) 4.0.0"
+  key_parts: CALL, ProcedureCatalog, UnboundProcedure, BoundProcedure, ProcedureParameter, SHOW PROCEDURES, DESCRIBE PROCEDURE
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark catalogs"
+  related: "[Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>), [Data Source V2](/wiki/Data_Source_V2), [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures), [Spark SQL scripting](/wiki/Spark_SQL_scripting)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark) SQL, a **stored procedure** is a named routine that a catalog plugin provides and a user runs with the `CALL` statement, for example `CALL cat.system.expire_snapshots(table => 'db.t')`.<Ref name="dsv2doc" url="https://spark.apache.org/docs/4.3.0/sql-v2-data-sources.html" title="Data Source V2 (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Spark defines the interfaces as part of [Data Source V2](/wiki/Data_Source_V2) and handles parsing, argument binding and result display; the catalog decides which procedures exist and what they do. The API lets table formats such as [Apache Iceberg](/wiki/Apache_Iceberg) offer maintenance operations through plain Spark SQL. At the v4.3.0 tag, none of Spark's built-in catalogs implements the procedure API, and Spark SQL has no `CREATE PROCEDURE` statement for user-defined procedures.<Ref name="grammar" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Which release added stored procedures?
+
+The work was proposed as SPARK-44167, "SPIP: Stored Procedures API for Catalogs" (see [SPIP](/wiki/SPIP)).<Ref name="spip" url="https://issues.apache.org/jira/browse/SPARK-44167" title="SPARK-44167: SPIP: Stored Procedures API for Catalogs" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> It shipped in two steps, which is why both the 4.0.0 and the 4.1.0 release notes list it:
+
+| Part | Release | Source |
+|---|---|---|
+| Catalog API (`ProcedureCatalog`, `UnboundProcedure`, `BoundProcedure`, `ProcedureParameter`) | 4.0.0 (SPARK-48781) | <Ref name="jira48781" url="https://issues.apache.org/jira/browse/SPARK-48781" title="SPARK-48781: Add Catalog APIs for loading stored procedures" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| Loading procedures from catalogs and running them with `CALL` | 4.0.0 (SPARK-48782) | <Ref name="jira48782" url="https://issues.apache.org/jira/browse/SPARK-48782" title="SPARK-48782: Add support for loading stored procedures in catalogs" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="g400" url="https://github.com/apache/spark/blob/v4.0.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v4.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| `SHOW PROCEDURES` and `DESCRIBE PROCEDURE` | 4.1.0 (SPARK-51350, SPARK-51780); the SPIP is listed as done in the 4.1.0 notes | <Ref name="jira51350" url="https://issues.apache.org/jira/browse/SPARK-51350" title="SPARK-51350: Implement Show Procedures" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="jira51780" url="https://issues.apache.org/jira/browse/SPARK-51780" title="SPARK-51780: Implement Describe Procedure" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| Parameter details in `DESCRIBE PROCEDURE`; the `SimpleProcedure` interface | 4.2.0 (SPARK-54682, SPARK-54834) | <Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+
+All of these interfaces are annotated `@Evolving` at the v4.3.0 tag, so they may still change between minor releases.<Ref name="proccat" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/ProcedureCatalog.java" title="ProcedureCatalog.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## SQL syntax
+
+The Spark 4.3 grammar has three statements for procedures:<Ref name="grammar" />
+
+```sql
+CALL catalog.namespace.procedure(arg1, arg2);          -- positional arguments
+CALL catalog.namespace.procedure(name => 'x', n => 5); -- named arguments
+SHOW PROCEDURES [ { FROM | IN } catalog.namespace ];
+{ DESC | DESCRIBE } PROCEDURE catalog.namespace.procedure;
+```
+
+`CALL` takes a multi-part name and a parenthesized list of arguments; each argument is an expression or a named argument written `name => value`.<Ref name="grammar" /> `SHOW PROCEDURES` returns the columns `catalog`, `namespace`, `schema` and `procedure_name`.<Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/command/ShowProceduresCommand.scala" title="ShowProceduresCommand.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## The procedure catalog API
+
+A catalog plugin that supports procedures implements `ProcedureCatalog`, which has two methods: `loadProcedure(Identifier)` returns an `UnboundProcedure`, and `listProcedures(String[] namespace)` returns the procedure identifiers in a namespace.<Ref name="proccat" /> The types live in `org.apache.spark.sql.connector.catalog.procedures`:<Ref name="pkg" url="https://github.com/apache/spark/tree/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/procedures" title="connector/catalog/procedures (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Interface | Role | Since |
+|---|---|---|
+| `Procedure` | Base type with `name()` and `description()` | 4.0.0 |
+| `UnboundProcedure` | Has `bind(StructType inputType)`, which picks the best matching version when a catalog supports overloading | 4.0.0 |
+| `BoundProcedure` | Has `parameters()`, `isDeterministic()` and `call(InternalRow input)`, which returns an iterator of `Scan` result sets | 4.0.0 |
+| `ProcedureParameter` | Name, data type, mode (`IN`, `INOUT`, `OUT`), optional default value and comment | 4.0.0 |
+| `SimpleProcedure` | Both unbound and bound; its default `bind` returns itself, for procedures with no overloads | 4.2.0 |
+
+<Ref name="pkg" />
+
+## How CALL runs
+
+Spark resolves the procedure name through the catalog, then builds an input type from the arguments; a named argument carries the metadata key `BY_NAME`. Spark calls `bind`, checks that every parameter has mode `IN`, and rearranges the arguments into parameter order, filling in defaults.<Ref name="analyzer" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala" title="Analyzer.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The `INOUT` and `OUT` modes exist in the API, but Spark 4.3 rejects a bound procedure that declares them.<Ref name="analyzer" />
+
+The arguments must be foldable (constant) expressions. Spark evaluates them, calls the procedure and returns its output as the command result. At the v4.3.0 tag, Spark accepts zero or one result set, and only a `LocalScan`; more than one result set, or a distributed scan, raises an internal error.<Ref name="invoke" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/catalyst/analysis/InvokeProcedures.scala" title="InvokeProcedures.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+In Spark 4.3 the procedure runs during query analysis, from an analyzer rule, so any path that only asks for the schema of a `CALL`, such as a [Spark Connect](/wiki/Spark_Connect) analyze request, also runs it. SPARK-59741, open as of December 2026, proposes moving the call to the execution phase.<Ref name="invoke" /><Ref url="https://issues.apache.org/jira/browse/SPARK-59741" title="SPARK-59741: Run CALL at execution time instead of during analysis" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Iceberg procedures before and after Spark 4
+
+Iceberg's Spark procedures, such as `expire_snapshots` and `rewrite_data_files`, are the best-known users of `CALL`; they are covered in [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures). All of them are in the namespace `system` of an Iceberg catalog.<Ref name="iceproc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Spark 3 had no `CALL` statement, so Iceberg supplied its own: the Iceberg documentation says that for Spark 3.x, procedures are available only with the Iceberg SQL extensions, while for Spark 4.0 they are supported natively without the extensions, and are case-sensitive.<Ref name="iceproc" /> In the Iceberg 1.12.0 source, the Spark 3.5 `BaseCatalog` implements a `ProcedureCatalog` interface from Iceberg's own `org.apache.spark.sql.connector.iceberg.catalog` package, while the Spark 4.2 `BaseCatalog` implements Spark's `org.apache.spark.sql.connector.catalog.ProcedureCatalog`.<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/BaseCatalog.java" title="BaseCatalog.java, spark/v3.5 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.2/spark/src/main/java/org/apache/iceberg/spark/BaseCatalog.java" title="BaseCatalog.java, spark/v4.2 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```sql
+-- Iceberg catalog "lake", Spark 4.x
+SHOW PROCEDURES IN lake.system;
+CALL lake.system.expire_snapshots(table => 'db.events', retain_last => 10);
+```
+
+## What a Spark stored procedure is not
+
+The term "stored procedure" means different things in different systems:
+
+| | Spark SQL `CALL` | SQL scripting block | Stored procedure in a relational database |
+|---|---|---|---|
+| **Who defines it** | The catalog plugin, in Java or Scala code<Ref name="proccat" /> | The user, inline in the query | The user, with `CREATE PROCEDURE` |
+| **Stored where** | In the connector or table format library | Not stored; runs once | In the database catalog |
+| **Spark syntax** | `CALL` (4.0.0) | `BEGIN ... END` | None; the Spark 4.3 grammar has no `CREATE PROCEDURE`<Ref name="grammar" /> |
+
+[SQL scripting](/wiki/Spark_SQL_scripting) gives Spark procedural control flow in a single request, but a script is not saved under a name in a catalog.
+
+## See also
+
+- [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)
+- [Data Source V2](/wiki/Data_Source_V2)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+- [Spark SQL scripting](/wiki/Spark_SQL_scripting)
+- [Table constraints (Spark SQL)](</wiki/Table_constraints_(Spark_SQL)>)
+
+## References
+
+<References />
