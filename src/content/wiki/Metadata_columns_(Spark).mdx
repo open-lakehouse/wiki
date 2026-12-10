@@ -1,0 +1,97 @@
+---
+title: Metadata columns (Spark)
+description: In Apache Spark, a metadata column is a hidden column that a data source exposes next to a table's data, such as the _metadata struct of file sources or the _file and _pos columns of Apache Iceberg; it appears only when a query selects it by name.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (FileFormat.scala, ParquetFileFormat.scala, LogicalPlan.scala, LogicalRelation.scala, SupportsMetadataColumns.java, MetadataColumn.java, Dataset.scala), the Spark 4.0.0 release notes, JIRA SPARK-31255, SPARK-37273, SPARK-37980, SPARK-38323, SPARK-44865, SPARK-45815, SPARK-50820 and SPARK-56371, apache-iceberg-1.12.0 (MetadataColumns.java; BaseSparkTable.java and SparkMetadataColumns.java in spark/v4.1), and the Delta Lake row tracking docs
+infobox:
+  type: concept
+  also_known_as: Hidden columns, _metadata column, file metadata column
+  field: Data sources
+  introduced: Apache Spark 3.1.0 (Data Source V2 metadata columns); 3.3.0 (_metadata for file sources)
+  key_parts: _metadata struct (file_path, file_name, file_size, file_block_start, file_block_length, file_modification_time, row_index), SupportsMetadataColumns, MetadataColumn
+  implementations: "[Apache Spark](/wiki/Apache_Spark) file sources, [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake)"
+  related: "[Data Source V2](/wiki/Data_Source_V2), [Iceberg row lineage](/wiki/Iceberg_row_lineage), [Iceberg metadata tables](/wiki/Iceberg_metadata_tables)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark), a **metadata column** is a hidden column that a data source exposes next to a table's data, such as the `_metadata` struct of file sources or the `_file` and `_pos` columns of [Apache Iceberg](/wiki/Apache_Iceberg); it appears only when a query selects it by name.<Ref name="j37273" url="https://issues.apache.org/jira/browse/SPARK-37273" title="SPARK-37273: Hidden File Metadata Support for Spark SQL" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="smc" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/SupportsMetadataColumns.java" title="SupportsMetadataColumns.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Metadata columns tell a query where each row came from: the file, its position in the file, its partition, or connector-specific values such as a row ID. They are not part of the table schema, so `SELECT *` does not return them.
+
+## What metadata columns are not
+
+Metadata columns are per-row values read together with the data. They are different from **metadata tables**, such as Iceberg's `snapshots` or `files` tables, which are separate read-only tables that describe a table's commits and files, with one row per snapshot or file rather than one value per data row. See [Iceberg metadata tables](/wiki/Iceberg_metadata_tables).
+
+## The _metadata column of file sources
+
+Spark's built-in file sources, such as Parquet, ORC, JSON, CSV, text and XML, expose one hidden struct column named `_metadata`. SPARK-37273 added it in Spark 3.3.0, as "built-in hidden columns" that users see only when they reference them explicitly; SPARK-38323, also in 3.3.0, made it work with streaming reads.<Ref name="j37273" /><Ref name="j38323" url="https://issues.apache.org/jira/browse/SPARK-38323" title="SPARK-38323: Support the hidden file metadata in Streaming" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+At the v4.3.0 tag, every file format defines these non-nullable fields:<Ref name="ff" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FileFormat.scala" title="FileFormat.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Field | Type | Value |
+|---|---|---|
+| `file_path` | string | Path (URI) of the file that holds the row |
+| `file_name` | string | Last segment of that path |
+| `file_size` | long | Size of the file in bytes |
+| `file_block_start` | long | Start offset of the split that was read |
+| `file_block_length` | long | Length of that split |
+| `file_modification_time` | timestamp | Modification time of the file |
+
+The Parquet format adds `row_index`, the position of the row within its file (SPARK-37980, Spark 3.4.0).<Ref name="pq" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/parquet/ParquetFileFormat.scala" title="ParquetFileFormat.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="j37980" url="https://issues.apache.org/jira/browse/SPARK-37980" title="SPARK-37980: Extend METADATA column to support row indices for file based data sources" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The six file fields are constant for a file and come from the file listing; `row_index` is generated by the Parquet reader during the scan.<Ref name="ff" /> As of December 2026, SPARK-56371, which would add `row_index` to the Data Source V2 Parquet reader, is open.<Ref url="https://issues.apache.org/jira/browse/SPARK-56371" title="SPARK-56371: Support _metadata.row_index generated metadata column for V2 Parquet streaming and batch reads" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Metadata columns in Data Source V2
+
+Connectors written against [Data Source V2](/wiki/Data_Source_V2) declare their own metadata columns. A `Table` that implements `SupportsMetadataColumns` returns an array of `MetadataColumn` objects, each with a name, a data type, nullability, an optional comment and an optional partition transform that produced the value. Both interfaces have been in Spark since 3.1.0 (SPARK-31255), whose description gives Kafka offsets and partitions and file names and row positions as examples.<Ref name="smc" /><Ref name="mc" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/MetadataColumn.java" title="MetadataColumn.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="j31255" url="https://issues.apache.org/jira/browse/SPARK-31255" title="SPARK-31255: DataSourceV2: Add metadata columns" publisher="Apache Software Foundation" accessDate="2026-12-10" /> When a query selects a metadata column, Spark passes it to the source in the projection, so a source that supports column pruning must accept metadata fields there.<Ref name="smc" />
+
+Spark 4.0.0 extended metadata columns to streaming: `StreamingRelationV2` supports them (SPARK-44865), and SPARK-45815 added an interface for streaming sources other than the built-in file source to provide `_metadata` columns; its description names the Delta Lake streaming source as the motivating case.<Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="j45815" url="https://issues.apache.org/jira/browse/SPARK-45815" title="SPARK-45815: Provide an interface for Streaming sources to add _metadata columns" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+### Metadata columns in DELETE, UPDATE and MERGE
+
+Row-level operations read metadata columns to find the rows they change, and some table formats also write metadata values back. SPARK-50820, in Spark 4.0.0, added conditional nullification of metadata columns in `DELETE`, `UPDATE` and `MERGE` "to support row lineage in projects like Iceberg and Delta Lake".<Ref name="j50820" url="https://issues.apache.org/jira/browse/SPARK-50820" title="SPARK-50820: Data Source V2: Conditional nullification of metadata columns in DML" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A `MetadataColumn` can set three flags in its column metadata, all since 4.0.0:<Ref name="mc" />
+
+| Flag | Default | Applies to | If false |
+|---|---|---|---|
+| `__preserve_on_delete` | true | Delta-based operations | The value is set to null for deleted rows |
+| `__preserve_on_update` | true | Group-based and delta-based operations | The value is set to null for updated rows |
+| `__preserve_on_reinsert` | false | Delta-based operations that split an update into a delete and an insert | The value is set to null for the reinserted row |
+
+## Name conflicts
+
+A data column can have the same name as a metadata column. For file sources, Spark renames the conflicting metadata column by adding leading underscores, so a file with a data column `_metadata` keeps it, and the hidden struct gets another name.<Ref name="lp" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/LogicalPlan.scala" title="LogicalPlan.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="lr" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/LogicalRelation.scala" title="LogicalRelation.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A Data Source V2 table chooses with `canRenameConflictingMetadataColumns()`: if true, Spark renames the metadata column; if false (the default), the data column hides it.<Ref name="smc" /> `Dataset.metadataColumn(name)`, available since Spark 3.5.0, selects a metadata column by its logical name even when a data column has the same name.<Ref name="ds" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/Dataset.scala" title="Dataset.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Metadata columns from table formats
+
+| Source | Columns | Notes |
+|---|---|---|
+| Spark file sources | `_metadata` struct with the file fields above; `row_index` for Parquet<Ref name="ff" /><Ref name="pq" /> | Built in |
+| [Apache Iceberg](/wiki/Apache_Iceberg) (Spark integration, 1.12.0) | `_spec_id`, `_partition`, `_file`, `_pos`, `_deleted`; `_row_id` and `_last_updated_sequence_number` on tables with row lineage<Ref name="icebase" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/BaseSparkTable.java" title="BaseSparkTable.java (Iceberg 1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="icemc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/MetadataColumns.java" title="MetadataColumns.java (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | `_row_id` is preserved on update and reinsert and nulled on delete; `_last_updated_sequence_number` is nulled in all three cases, so the writer assigns a new value<Ref name="icesmc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkMetadataColumns.java" title="SparkMetadataColumns.java (Iceberg 1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| [Delta Lake](/wiki/Delta_Lake) | `_metadata.row_id` and `_metadata.row_commit_version` on tables with row tracking<Ref name="delta" url="https://docs.delta.io/latest/delta-row-tracking.html" title="Use row tracking for Delta tables" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-10" /> | Fields added to the `_metadata` struct; not returned unless selected<Ref name="delta" /> |
+
+In Iceberg, `_file` is the "path of the file in which a row is stored", `_pos` the "ordinal position of a row in the source data file", `_spec_id` the partition spec ID of the file and `_partition` the partition the row belongs to.<Ref name="icemc" /> See [Iceberg row lineage](/wiki/Iceberg_row_lineage) for the row lineage columns.
+
+## Example
+
+PySpark on Spark 4.3, reading Parquet files and an Iceberg table:<Ref name="ff" /><Ref name="icebase" />
+
+```python
+from pyspark.sql.functions import col
+
+events = spark.read.parquet("/data/events")
+(events
+    .select("*", "_metadata.file_name", "_metadata.row_index")
+    .where(col("file_name").endswith(".parquet"))
+    .show())
+
+spark.sql("SELECT _file, _pos, id FROM lake.db.orders WHERE id = 42").show()
+```
+
+## See also
+
+- [Data Source V2](/wiki/Data_Source_V2)
+- [Iceberg row lineage](/wiki/Iceberg_row_lineage)
+- [Iceberg metadata tables](/wiki/Iceberg_metadata_tables)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+
+## References
+
+<References />
