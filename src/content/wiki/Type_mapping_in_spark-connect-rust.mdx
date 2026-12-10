@@ -1,0 +1,121 @@
+---
+title: Type mapping in spark-connect-rust
+description: In spark-connect-rust, each Spark SQL type has a variant of the Rust DataType enum, an Apache Arrow type in which the Spark Connect server sends its values, and a Value variant that collect() returns in a Row.
+categories: [Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark-connect-rust (docs/types.md, docs/architecture.md, crates/spark-connect/src/row.rs and dataframe.rs); sql/api/src/main/scala/org/apache/spark/sql/util/ArrowUtils.scala at the v4.3.0 tag of apache/spark
+infobox:
+  type: concept
+  field: Data types, client libraries
+  key_parts: "`spark_connect::types::DataType`, Arrow IPC batches, `spark_connect::row::Value`"
+  implementations: "[apache-spark-connect (Rust crate)](</wiki/Apache-spark-connect_(Rust_crate)>), [pyspark-client-rust](/wiki/Pyspark-client-rust)"
+  related: "[Apache Arrow](/wiki/Apache_Arrow), [Logical type](/wiki/Logical_type), [Timestamp types](/wiki/Timestamp_types), [Decimal type](/wiki/Decimal_type), [Variant type](/wiki/Variant_type)"
+navbox: true
+---
+
+In [spark-connect-rust](/wiki/Spark-connect-rust), **type mapping** is the correspondence between a Spark SQL type, the `spark_connect::types::DataType` variant that represents it in Rust, and the `spark_connect::row::Value` variant in which `collect()` returns its values.<Ref name="types" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/types.md" title="docs/types.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Between the two sits [Apache Arrow](/wiki/Apache_Arrow): the [Spark Connect](/wiki/Spark_Connect) server sends results as Arrow IPC batches, and the client decodes each Arrow column into `Value`s, or hands the batches on unchanged.<Ref name="arch" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/architecture.md" title="docs/architecture.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Knowing the mapping matters when Rust code matches on collected values, builds rows for `create_dataframe`, or reads the raw Arrow data.
+
+## Spark SQL types to Rust
+
+The `DataType` enum (also exported as `spark_connect::DataType`) has one variant for each Spark SQL type, and `Value` has one variant for each kind of collected value. A NULL of any type is collected as `Value::Null`.<Ref name="types" /><Ref name="row" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/row.rs" title="crates/spark-connect/src/row.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| Spark type | DDL | `DataType` variant | Collected as |
+|---|---|---|---|
+| BooleanType | `boolean` | `Boolean` | `Value::Bool(bool)` |
+| ByteType | `tinyint` | `Byte` | `Value::Byte(i8)` |
+| ShortType | `smallint` | `Short` | `Value::Short(i16)` |
+| IntegerType | `int` | `Integer` | `Value::Integer(i32)` |
+| LongType | `bigint` | `Long` | `Value::Long(i64)` |
+| FloatType | `float` | `Float` | `Value::Float(f32)` |
+| DoubleType | `double` | `Double` | `Value::Double(f64)` |
+| DecimalType | `decimal(10,2)` | `Decimal { precision, scale }` | `Value::Decimal { value, precision, scale }`, the value as exact text |
+| StringType | `string`, `string collate UTF8_LCASE` | `String { collation }` | `Value::String(String)` |
+| CharType, VarcharType | `char(5)`, `varchar(10)` | `Char { length }`, `Varchar { length }` | `Value::String(String)` |
+| BinaryType | `binary` | `Binary` | `Value::Binary(Vec<u8>)` |
+| DateType | `date` | `Date` | `Value::Date(i32)`, days since 1970-01-01 |
+| TimestampType | `timestamp` | `Timestamp` | `Value::Timestamp(i64)`, microseconds since the epoch (UTC) |
+| TimestampNTZType | `timestamp_ntz` | `TimestampNtz` | `Value::TimestampNtz(i64)`, microseconds of the wall-clock date-time |
+| TimeType | `time(6)` | `Time { precision }` | `Value::Time(i64)`, nanoseconds since midnight |
+| YearMonthIntervalType | `interval year to month` | `YearMonthInterval { start_field, end_field }` | `Value::YearMonthInterval(i32)`, months |
+| DayTimeIntervalType | `interval day to second` | `DayTimeInterval { start_field, end_field }` | `Value::DayTimeInterval(i64)`, microseconds |
+| CalendarIntervalType | `interval` | `CalendarInterval` | `Value::String(String)`, such as `"1 months 2 days 11045500000000 ns"` |
+| ArrayType | `array<int>` | `Array { element_type, contains_null }` | `Value::List(Vec<Value>)` |
+| MapType | `map<string,int>` | `Map { key_type, value_type, value_contains_null }` | `Value::Map(Vec<(Value, Value)>)`, entries in order |
+| StructType | `struct<a:int,b:string>` | `Struct { fields }` | `Value::Struct(StructValue)`, names and values in order |
+| VariantType | `variant` | `Variant` | `Value::Variant { value, metadata }`, two byte vectors |
+| GeometryType, GeographyType | `geometry(4326)`, `geography(4326)` | `Geometry { srid }`, `Geography { srid }` | `Value::Struct` of `srid` and `wkb` (well-known binary) |
+| NullType | `void` | `Null` | `Value::Null` |
+| UserDefinedType | (shown as `udt`) | `Udt { .. }` | the `Value` of its underlying SQL type |
+
+A few rows need care. A [decimal](/wiki/Decimal_type) is kept exact as text, so `CAST(1.5 AS DECIMAL(10,2))` is collected as the value `"1.50"` with precision 10 and scale 2. A calendar interval has no `Value` variant of its own and cannot be passed to `create_dataframe`. A variant is returned as the two binary parts of Spark's [variant](/wiki/Variant_type) encoding, which the crate does not decode; the documentation suggests selecting `to_json` of it on the server instead.<Ref name="types" /> Collations are covered in [Collation (Spark SQL)](</wiki/Collation_(Spark_SQL)>).
+
+## Types behind configuration flags
+
+Some types work only when the server enables them. In Spark 4.3, TIME needs `spark.sql.timeType.enabled` set to `true`, which is not the default; otherwise a query of a TIME fails with `UNSUPPORTED_TIME_TYPE`.<Ref name="types" />
+
+The nanosecond timestamps, `timestamp_ntz(p)` and `timestamp_ltz(p)` with a precision of 7 to 9, are described by the project as a preview in Spark 4.3. They need `spark.sql.timestampNanosTypes.enabled` set to `true`, and otherwise fail with `FEATURE_NOT_ENABLED`. `collect` returns them in the microsecond `Value` variants, rounding the extra digits down, while `DataFrame::to_arrow` keeps the nanoseconds.<Ref name="types" /> See [Timestamp types](/wiki/Timestamp_types) for the general distinction between instants and wall-clock date-times.
+
+## Arrow types on the wire
+
+The server converts each Spark type to an Arrow type with Spark's `ArrowUtils`. In Spark 4.3.0 the default conversions are:<Ref name="arrowutils" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/util/ArrowUtils.scala" title="sql/api/src/main/scala/org/apache/spark/sql/util/ArrowUtils.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| Spark type | Arrow type |
+|---|---|
+| BooleanType | Bool |
+| ByteType, ShortType, IntegerType, LongType | Signed Int of 8, 16, 32 and 64 bits |
+| FloatType, DoubleType | FloatingPoint, single and double precision |
+| StringType | Utf8, or LargeUtf8 when large variable-width types are on |
+| BinaryType | Binary, or LargeBinary when large variable-width types are on |
+| DecimalType | Decimal of 128 bits, with the same precision and scale |
+| DateType | Date in days |
+| TimestampType | Timestamp in microseconds, with the session time zone |
+| TimestampNTZType | Timestamp in microseconds, without a time zone |
+| YearMonthIntervalType | Interval (year-month) |
+| DayTimeIntervalType | Duration in microseconds |
+| CalendarIntervalType | Interval (month-day-nano) |
+| NullType | Null |
+| ArrayType, MapType, StructType | List, Map and Struct of the converted child types |
+| VariantType | Struct of `value` and `metadata` binary fields |
+| GeometryType, GeographyType | Struct of an `srid` integer and a `wkb` binary field |
+
+The Rust decoder uses the time zone of an Arrow timestamp to choose between `Value::Timestamp` and `Value::TimestampNtz`, since Spark declares TIMESTAMP with a time zone and TIMESTAMP_NTZ without one.<Ref name="df" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/dataframe.rs" title="crates/spark-connect/src/dataframe.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The decoder also accepts other Arrow layouts, such as string and binary views and other timestamp and time units. When it knows the Spark schema of the result, struct fields take the names of that schema, and a user-defined type is decoded as its underlying SQL type.<Ref name="df" />
+
+Code that does not need `Value`s can skip the conversion: `collect_record_batches()` returns the arrow-rs `RecordBatch`es, and `to_arrow()` returns Arrow IPC bytes.<Ref name="df" /> The cost of turning Arrow columns into rows is the subject of [Arrow row conversion in Spark Connect clients](/wiki/Arrow_row_conversion_in_Spark_Connect_clients).
+
+## Python drop-in
+
+In [pyspark-client-rust](/wiki/Pyspark-client-rust), `pyspark.sql.types` has PySpark's own type classes (`IntegerType()`, `StructType` and so on), backed by the same Rust `DataType`.<Ref name="types" /> Day-time intervals, for example, are signed 64-bit microseconds in Rust and `datetime.timedelta` values in Python.<Ref name="arch" /> The drop-in is stricter than the Rust crate for spatial types, as PySpark 4.3.0 is: its `GeometryType` accepts SRIDs 0, 3857 and 4326, and its `GeographyType` accepts 4326, so a server schema with another SRID raises `ST_INVALID_SRID_VALUE` wherever the schema is converted.<Ref name="types" />
+
+## Example
+
+Reading nested values from a collected row:<Ref name="types" />
+
+```rust
+use spark_connect::row::Value;
+
+let rows = spark
+    .sql("SELECT named_struct('name', 'a', 'tags', array('x', 'y')) AS s, map('k', 1) AS m")?
+    .collect()?;
+
+if let Some(Value::Struct(s)) = rows[0].get_by_name("s") {
+    assert_eq!(s.get_by_name("name"), Some(&Value::String("a".into())));
+}
+if let Some(Value::Map(entries)) = rows[0].get_by_name("m") {
+    for (key, value) in entries {
+        println!("{key} = {value}");
+    }
+}
+```
+
+## See also
+
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+- [DataFrames in spark-connect-rust](/wiki/DataFrames_in_spark-connect-rust)
+- [Arrow row conversion in Spark Connect clients](/wiki/Arrow_row_conversion_in_Spark_Connect_clients)
+- [Apache Arrow](/wiki/Apache_Arrow)
+- [Logical type](/wiki/Logical_type)
+
+## References
+
+<References />

@@ -1,0 +1,77 @@
+---
+title: spark-connect-core (Rust crate)
+description: apache-spark-connect-core is the transport crate of the Apache Spark Connect Rust client; it parses sc:// connection strings, opens the gRPC channel, retries and reattaches executions, uploads artifacts and maps server errors to PySpark's error classes.
+categories: [Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: crates/spark-connect-core at tag v4.3.0 of apache/spark-connect-rust (Cargo.toml, src/lib.rs, channel.rs, client.rs, retries.rs, reattach.rs, artifact.rs, error.rs, runtime.rs), docs/architecture.md and docs/configuration.md at v4.3.0; the crates.io version lists of apache-spark-connect-core and spark-connect-core
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation) (Apache Spark project)"
+  initial_release: "2026-09-07 (4.2.0)"
+  latest_release: "4.3.0"
+  latest_release_date: "2026-11-16"
+  written_in: Rust
+  type_of: gRPC client transport
+  license: Apache License 2.0
+  repo: "[github.com/apache/spark-connect-rust](https://github.com/apache/spark-connect-rust/tree/v4.3.0/crates/spark-connect-core)"
+  related: "[spark-connect-rust](/wiki/Spark-connect-rust), [spark-connect-proto (Rust crate)](</wiki/Spark-connect-proto_(Rust_crate)>), [apache-spark-connect (Rust crate)](</wiki/Apache-spark-connect_(Rust_crate)>)"
+navbox: true
+---
+
+**apache-spark-connect-core** is the transport crate of the [Apache Spark Connect Rust client](/wiki/Spark-connect-rust). It parses `sc://` connection strings, opens the gRPC channel to a [Spark Connect server](/wiki/Spark_Connect_server), retries failed calls, reattaches broken result streams, uploads artifacts and turns server errors into structured errors with PySpark's error classes.<Ref name="lib" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect-core/src/lib.rs" title="crates/spark-connect-core/src/lib.rs (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Each of its modules mirrors a module of PySpark's `pyspark.sql.connect.client` package. The crate's source is in `crates/spark-connect-core`, it is published as `apache-spark-connect-core`, and its library name is `spark_connect_core`.<Ref name="cargo" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect-core/Cargo.toml" title="crates/spark-connect-core/Cargo.toml (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## What it is not
+
+The crate does not build plans or decode Arrow. In the project's architecture, the plan builder and the Arrow result decoder belong to the DataFrame crate, [apache-spark-connect](</wiki/Apache-spark-connect_(Rust_crate)>); the core crate sends the `ExecutePlan` request and returns the stream of responses, whose Arrow batches the DataFrame crate decodes.<Ref name="arch" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/architecture.md" title="Architecture (docs/architecture.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> At v4.3.0 the core crate has no dependency on the `arrow` crate.<Ref name="cargo" />
+
+The crates.io name `spark-connect-core`, without the `apache-` prefix, belongs to the earlier community project sjrusso8/spark-connect-rs, which published 0.0.1-beta.4 and 0.0.1-beta.5 under it in 2024. It is not the Apache crate.<Ref name="oldcrate" url="https://crates.io/crates/spark-connect-core" title="spark-connect-core" publisher="crates.io" accessDate="2026-12-10" /><Ref name="crate" url="https://crates.io/crates/apache-spark-connect-core" title="apache-spark-connect-core" publisher="crates.io" accessDate="2026-12-10" />
+
+## Modules
+
+| Module | Mirrors (PySpark) | What it does |
+|---|---|---|
+| `channel` | `ChannelBuilder`, `DefaultChannelBuilder` | Parses `sc://host:port/;param=value`; default port 15002; parameters `use_ssl`, `token`, `user_id`, `user_agent`, `session_id` |
+| `client` | `SparkConnectClient` | The gRPC client of the `SparkConnectService`, with per-RPC deadlines and an execute-plan hook |
+| `retries` | `RetryPolicy`, `DefaultPolicy` | Exponential backoff with jitter, and server-requested retry delays |
+| `reattach` | `ExecutePlanResponseReattachableIterator` | Resumes a broken result stream and releases what was read |
+| `artifact` | `ArtifactManager` | Builds `AddArtifactsRequest` streams with CRC32 checks |
+| `error` | `pyspark.errors.exceptions` | `SparkError`, with an error kind, error class and message parameters |
+| `runtime` | none | A shared Tokio runtime and `block_on`, for the synchronous API |
+
+The mirrored PySpark names are those given in each module's documentation at v4.3.0.<Ref name="lib" /><Ref name="channel" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect-core/src/channel.rs" title="crates/spark-connect-core/src/channel.rs (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="retries" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect-core/src/retries.rs" title="crates/spark-connect-core/src/retries.rs (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="reattach" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect-core/src/reattach.rs" title="crates/spark-connect-core/src/reattach.rs (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="artifact" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect-core/src/artifact.rs" title="crates/spark-connect-core/src/artifact.rs (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Connection and TLS
+
+The channel module follows the Spark Connect connection-string format and reproduces Python's `urllib.parse` handling of the parameter segment, so a string is read the same way as by PySpark. The channel uses TLS when `use_ssl` is set or when a token is given, except that a token to `localhost` stays in plaintext for local development; to `127.0.0.1` and `[::1]` a token is sent over TLS.<Ref name="channel" /><Ref name="config" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/configuration.md" title="Configuration and Connection (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The `session_id` parameter must be a UUID, and `user_agent` may not exceed 2,048 characters. gRPC is provided by `tonic` with the `rustls` ring backend and native root certificates.<Ref name="channel" /><Ref name="cargo" />
+
+## Retries
+
+The default `RetryPolicy` uses the values of PySpark's `DefaultPolicy`, which the Scala client shares: up to 15 retries, an initial backoff of 50 ms multiplied by 4 each time up to 60 seconds, and up to 500 ms of random jitter once the backoff reaches 2 seconds. A delay that the server asks for in a `google.rpc.RetryInfo` detail is honored, up to 10 minutes.<Ref name="retries" /> As in PySpark, retryable conditions such as `INVALID_CURSOR.DISCONNECTED` are recognized by their name in the error message rather than by the error's structured details.<Ref name="retries" />
+
+## Reattachable execution
+
+Results of `ExecutePlan` come back as a stream. If the stream breaks, or the server ends it early (as it does after `spark.connect.execute.reattachable.senderMaxStreamDuration` or `senderMaxStreamSize`), the reattachable iterator sends `ReattachExecute` with the operation ID and the last response it saw, and continues from there. It sends `ReleaseExecute` for responses it has read, and for the whole operation once the result is complete, so that the server can free its buffers.<Ref name="reattach" /><Ref name="arch" />
+
+## Artifacts
+
+The artifact module builds the request stream of `AddArtifacts`: small artifacts are batched into one request, and large ones are split into chunks of 32 KiB (`CHUNK_SIZE`), each artifact with a CRC32 checksum. It also supports the `ArtifactStatus` call, which asks the server whether it already has an artifact.<Ref name="artifact" /> The DataFrame crate uses this path to upload large local relations from `createDataFrame` as cached artifacts identified by SHA-256 hashes.<Ref name="arch" />
+
+## Errors
+
+`SparkError` keeps the error class and message parameters that PySpark's exceptions carry, and a `SparkErrorKind` that names the Python exception to raise, such as `Analysis`, `Parse`, `IllegalArgument`, `ConnectGrpc` or `StreamingQuery`. The error-conditions registry is embedded from `error-conditions.json` at build time, so messages are rendered with the same parameter substitution as PySpark's `getMessage()`.<Ref name="error" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect-core/src/error.rs" title="crates/spark-connect-core/src/error.rs (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> This is what lets [pyspark-client-rust](/wiki/Pyspark-client-rust) raise the same Python exception types as the reference client.
+
+## Synchronous calls over an async transport
+
+tonic is asynchronous, while the client's public API is synchronous. The `runtime` module keeps one lazily created, multi-threaded Tokio runtime and a `block_on` helper. Inside a multi-thread runtime the calling thread blocks in place; inside a `current_thread` runtime, which cannot block in place, the future runs on a separate thread while the caller waits.<Ref name="runtime" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect-core/src/runtime.rs" title="crates/spark-connect-core/src/runtime.rs (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## See also
+
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+- [spark-connect-proto (Rust crate)](</wiki/Spark-connect-proto_(Rust_crate)>)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [Arrow row conversion in Spark Connect clients](/wiki/Arrow_row_conversion_in_Spark_Connect_clients)
+
+## References
+
+<References />

@@ -1,0 +1,109 @@
+---
+title: Data sources in spark-connect-rust
+description: The native Rust API of spark-connect-rust reads and writes data through DataFrameReader, DataFrameWriter, DataFrameWriterV2 and MergeIntoWriter, which send format names, options and paths for the Spark Connect server to resolve.
+categories: [Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark-connect-rust (docs/data-sources.md, docs/types.md, crates/spark-connect/src/readwriter.rs, merge.rs, dataframe.rs and session.rs)
+infobox:
+  type: concept
+  field: Data input and output, client libraries
+  key_parts: "`DataFrameReader`, `DataFrameWriter`, `SaveMode`, `DataFrameWriterV2`, `MergeIntoWriter`"
+  implementations: "[apache-spark-connect (Rust crate)](</wiki/Apache-spark-connect_(Rust_crate)>)"
+  related: "[DataFrames in spark-connect-rust](/wiki/DataFrames_in_spark-connect-rust), [Streaming in spark-connect-rust](/wiki/Streaming_in_spark-connect-rust), [Spark Connect](/wiki/Spark_Connect)"
+navbox: true
+---
+
+In [spark-connect-rust](/wiki/Spark-connect-rust), **data sources** are read and written with Rust versions of PySpark's reader and writer classes: `DataFrameReader`, `DataFrameWriter`, `DataFrameWriterV2` and `MergeIntoWriter`.<Ref name="rw" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/readwriter.rs" title="crates/spark-connect/src/readwriter.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The client does not read files itself. It puts the format name, options and paths into the plan, and the [Spark Connect](/wiki/Spark_Connect) server resolves the paths and runs the data source, so the server, not the client, needs access to the storage.<Ref name="doc" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/data-sources.md" title="docs/data-sources.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Reading
+
+`SparkSession::read()` returns a `DataFrameReader`, the equivalent of PySpark's `spark.read`.<Ref name="session" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/session.rs" title="crates/spark-connect/src/session.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Its builder methods are:<Ref name="rw" />
+
+- `format(name)` sets the source; `clear_format()` unsets it, so that the server reads its default source (`spark.sql.sources.default`).
+- `schema(text)` takes a DDL or JSON schema string.
+- `option(key, value)` and `options(map)` set reader options as strings; `unset_option` removes one.
+- `load(Some(path))` or `load(None)` and `load_paths(paths)` return the DataFrame.
+
+Shortcut methods set the format and load in one call: `parquet`, `csv`, `json`, `orc`, `text` and `xml` take a path, `jdbc` takes a URL, a table and optional partition predicates, and `table` reads a named table. `changes(table)` reads the change data of a table, as PySpark's `DataFrameReader.changes` does, and `parse` reads a DataFrame of one string column as JSON, CSV or XML.<Ref name="rw" />
+
+`load` and the shortcuts return a `DataFrame`, not a `Result`: as with other transformations, nothing is sent until an action, so an error in the read, such as a missing path, surfaces only when the plan is first sent to the server.<Ref name="rw" />
+
+## Formats
+
+The project's documentation lists [Apache Parquet](/wiki/Apache_Parquet), CSV, JSON, [Apache ORC](/wiki/Apache_ORC) and [Delta Lake](/wiki/Delta_Lake) as supported formats, and the reader and writer have shortcuts for text and XML and a JDBC reader.<Ref name="doc" /><Ref name="rw" /> The client sends the format only as a name in the plan, so which formats work depends on the data sources available on the server. The documentation's table of common options:<Ref name="doc" />
+
+| Option | Formats | Purpose |
+|---|---|---|
+| `header` | CSV | The first row holds the column names |
+| `delimiter` | CSV | The field separator (comma by default) |
+| `inferSchema` | CSV, JSON | Infer column types from the data |
+| `recursiveFileLookup` | Parquet, CSV, JSON | Search directories recursively |
+| `mode` | All | `PERMISSIVE`, `DROPMALFORMED` or `FAILFAST` handling of malformed records |
+
+A reader's schema cannot use CHAR or VARCHAR: the server rejects them with `UNSUPPORTED_CHAR_OR_VARCHAR_AS_STRING`, and the documentation recommends `string` instead.<Ref name="types" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/types.md" title="docs/types.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+Python data sources (PySpark's `spark.dataSource.register`) need the class to be cloudpickled. The Rust `SparkSession::register_data_source` therefore takes an already serialized data source, which a Python wrapper prepares; Rust code cannot define one.<Ref name="session" />
+
+## Writing with DataFrameWriter
+
+`DataFrame::write()` returns a `DataFrameWriter`, the equivalent of `df.write`. It has `format`, `option`, `options`, `partition_by`, `bucket_by`, `sort_by` and `cluster_by`, and it ends with `save(path)`, `save_as_table(name)` or `insert_into(name)`, or with a format shortcut (`parquet`, `csv`, `json`, `orc`, `text`, `xml`) that saves to a path. These calls run the write and return a `Result<()>`.<Ref name="rw" />
+
+`mode` takes the save mode as a string in any case, and the `SaveMode` enum has the four modes:<Ref name="rw" /><Ref name="doc" />
+
+| `mode` string | `SaveMode` | When the target exists |
+|---|---|---|
+| `append` | `Append` | Add the new data |
+| `overwrite` | `Overwrite` | Replace the existing data |
+| `error` or `errorifexists` | `ErrorIfExists` | Fail; this is the default |
+| `ignore` | `Ignore` | Do nothing |
+
+As in PySpark, any other string makes the write fail with `UNSUPPORTED_OPERATION`.<Ref name="rw" />
+
+```rust
+use spark_connect::{col, lit, SparkSession};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let spark = SparkSession::builder()
+        .remote("sc://localhost:15002")
+        .get_or_create()?;
+
+    let events = spark
+        .read()
+        .format("csv")
+        .option("header", "true")
+        .schema("id bigint, country string, amount double".to_string())
+        .load(Some("/data/events.csv"));
+
+    events
+        .filter(col("id").gt(lit(0)))
+        .write()
+        .format("parquet")
+        .mode("overwrite")
+        .partition_by(["country"])
+        .save(Some("/data/events_parquet"))?;
+    Ok(())
+}
+```
+
+## Writing tables with DataFrameWriterV2 and MERGE
+
+`DataFrame::write_to(table)` returns a `DataFrameWriterV2`, the equivalent of PySpark's `df.writeTo`, for catalog tables. It takes a provider with `using`, options, table properties, partitioning columns (as `Column` expressions) and clustering columns, and ends with `create`, `replace`, `create_or_replace`, `append`, `overwrite(condition)` or `overwrite_partitions` (a dynamic overwrite of the partitions the data touches).<Ref name="rw" /><Ref name="df" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/dataframe.rs" title="crates/spark-connect/src/dataframe.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+`DataFrame::merge_into(table, condition)` returns a `MergeIntoWriter`, which mirrors PySpark's `DataFrame.mergeInto`. Clauses are added with `when_matched`, `when_not_matched` and `when_not_matched_by_source`, with actions such as `update`, `update_all`, `insert`, `insert_all` and `delete`, and `merge()` runs the statement; `with_schema_evolution` turns on schema evolution.<Ref name="df" /><Ref name="merge" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/merge.rs" title="crates/spark-connect/src/merge.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Whether a table supports these writes depends on its format and catalog on the server.
+
+## Streaming sources and sinks
+
+Streaming reads and writes use `read_stream()` and `write_stream()`, which take the same kind of format names and options; see [Streaming in spark-connect-rust](/wiki/Streaming_in_spark-connect-rust).
+
+## See also
+
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+- [DataFrames in spark-connect-rust](/wiki/DataFrames_in_spark-connect-rust)
+- [Type mapping in spark-connect-rust](/wiki/Type_mapping_in_spark-connect-rust)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Delta Lake](/wiki/Delta_Lake)
+
+## References
+
+<References />

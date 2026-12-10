@@ -1,0 +1,97 @@
+---
+title: Streaming in spark-connect-rust
+description: The native Rust API of spark-connect-rust supports Structured Streaming through DataStreamReader, DataStreamWriter, StreamingQuery and a client-side listener bus, mirroring PySpark's Spark Connect streaming API.
+categories: [Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark-connect-rust (docs/streaming.md, crates/spark-connect/src/streaming.rs, session.rs and dataframe.rs)
+infobox:
+  type: concept
+  field: Stream processing, client libraries
+  key_parts: "`DataStreamReader`, `DataStreamWriter`, `Trigger`, `StreamingQuery`, `StreamingQueryManager`, `StreamingQueryListener`"
+  implementations: "[apache-spark-connect (Rust crate)](</wiki/Apache-spark-connect_(Rust_crate)>)"
+  related: "[Structured Streaming](/wiki/Structured_Streaming), [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>), [DataFrames in spark-connect-rust](/wiki/DataFrames_in_spark-connect-rust)"
+navbox: true
+---
+
+In [spark-connect-rust](/wiki/Spark-connect-rust), **streaming** means the [Structured Streaming](/wiki/Structured_Streaming) API of the native Rust crate: a Rust program defines a streaming query with a `DataStreamReader` and a `DataStreamWriter`, and the [Spark Connect](/wiki/Spark_Connect) server runs it.<Ref name="doc" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/streaming.md" title="docs/streaming.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The types mirror PySpark's Spark Connect streaming classes, with snake_case method names, and the client only sends commands and reads status; the micro-batches run on the server.<Ref name="src" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/streaming.rs" title="crates/spark-connect/src/streaming.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Reading a stream
+
+`SparkSession::read_stream()` returns a `DataStreamReader`, the equivalent of PySpark's `spark.readStream`. It takes a source `format`, `option` pairs and an optional `schema`, and `load` returns a streaming DataFrame; it takes `None` for sources without a path, such as `rate`, and `Some(path)` for file sources. Shortcuts such as `csv`, `json`, `parquet`, `orc`, `text` and `table` set the format.<Ref name="doc" /><Ref name="src" /><Ref name="session" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/session.rs" title="crates/spark-connect/src/session.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+A streaming DataFrame is the same `DataFrame` type as a batch one, so the usual transformations apply (see [DataFrames in spark-connect-rust](/wiki/DataFrames_in_spark-connect-rust)). `is_streaming()` tells the two apart, `with_watermark(time_column, delay_threshold)` sets a [watermark](/wiki/Watermark), and `drop_duplicates_within_watermark` removes duplicates within it.<Ref name="df" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/dataframe.rs" title="crates/spark-connect/src/dataframe.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Writing a stream and triggers
+
+`DataFrame::write_stream()` returns a `DataStreamWriter`, the equivalent of PySpark's `df.writeStream`. It sets the sink `format`, the `output_mode` (`append`, `complete` or `update`), options such as `checkpointLocation`, `query_name`, `partition_by` and `cluster_by`, and a trigger. `start(path)` starts the query and `to_table(name)` starts it writing to a table; both return a `StreamingQuery`.<Ref name="doc" /><Ref name="src" />
+
+The trigger is a Rust enum, `spark_connect::streaming::Trigger`, rather than PySpark's keyword arguments. Each variant maps to one trigger field of the protobuf `WriteStreamOperationStart` message:<Ref name="src" />
+
+| `Trigger` variant | PySpark equivalent | Meaning |
+|---|---|---|
+| `ProcessingTime(String)` | `trigger(processingTime="5 seconds")` | Run a micro-batch at a fixed interval |
+| `Once` | `trigger(once=True)` | Run one micro-batch, then stop |
+| `AvailableNow` | `trigger(availableNow=True)` | Process all available data, then stop |
+| `Continuous(String)` | `trigger(continuous="1 second")` | Continuous processing with the given checkpoint interval |
+| `RealTime(String)` | `trigger(realTime="5 seconds")` | [Real-time mode](</wiki/Real-time_mode_(Structured_Streaming)>) with batches of the given duration |
+
+See [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>) for what each trigger does on the server.
+
+## Managing queries
+
+A `StreamingQuery` is a handle to a query on the server. It has `id`, `run_id` and `name`, and methods that send streaming query commands: `is_active`, `status`, `last_progress` and `recent_progress` (which return the server's progress reports as JSON strings), `await_termination` with an optional timeout in seconds, `process_all_available`, `exception`, `explain` and `stop`.<Ref name="src" /> `SparkSession::streams()` returns a `StreamingQueryManager`, whose `active()` lists the running queries of the session, and which also has `get`, `await_any_termination` and `reset_terminated`.<Ref name="session" /><Ref name="src" />
+
+## foreach and foreachBatch
+
+The Rust `DataStreamWriter` has `foreach` and `foreach_batch`, but both take a `PythonUDFPayload`, a serialized Python function, not a Rust closure.<Ref name="src" /> The function runs in a Python worker on the server, as it does for PySpark's `foreach` and `foreachBatch`. In practice these methods serve the Python package, [pyspark-client-rust](/wiki/Pyspark-client-rust), which builds the payload with cloudpickle; plain Rust code has no way to write a per-batch sink function.
+
+## Listeners
+
+The client keeps a listener bus for each session. A Rust type that implements the `StreamingQueryListener` trait (its `on_event` method receives each event) is registered with `StreamingQueryManager::add_listener`, and the bus reads the server's listener events from a response stream as they arrive.<Ref name="src" /> The default `on_stream_error` hook does nothing; a listener overrides it to report failures. When the event stream ends or fails, the bus clears its registrations, and listeners must be added again to open a new subscription. `SparkSession::stop()` and `close()` clear the registrations locally without sending a listener-removal call to the server.<Ref name="doc" />
+
+A listener can also run on the server: `register_python_listener` sends a serialized Python listener with the `AddListener` command, which the server runs in a Python worker. This is separate from the client-side bus.<Ref name="src" />
+
+## Example
+
+A query that reads the built-in `rate` source, keeps even values and prints micro-batches to the console every five seconds:<Ref name="doc" /><Ref name="src" />
+
+```rust
+use spark_connect::streaming::Trigger;
+use spark_connect::{col, lit, SparkSession};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let spark = SparkSession::builder()
+        .remote("sc://localhost:15002")
+        .get_or_create()?;
+
+    let query = spark
+        .read_stream()
+        .format("rate")
+        .option("rowsPerSecond", "10")
+        .load(None)
+        .filter((col("value") % lit(2)).eq(lit(0)))
+        .write_stream()
+        .format("console")
+        .output_mode("append")
+        .trigger(Trigger::ProcessingTime("5 seconds".to_string()))
+        .option("checkpointLocation", "/tmp/checkpoint")
+        .start("")?;
+
+    query.await_termination(Some(30.0))?;
+    query.stop()?;
+    Ok(())
+}
+```
+
+## See also
+
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+- [DataFrames in spark-connect-rust](/wiki/DataFrames_in_spark-connect-rust)
+- [Data sources in spark-connect-rust](/wiki/Data_sources_in_spark-connect-rust)
+
+## References
+
+<References />

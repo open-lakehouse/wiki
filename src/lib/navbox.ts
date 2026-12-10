@@ -442,6 +442,28 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "Spark Connect Rust client",
+    links: [
+      ["Spark-connect-rust", "spark-connect-rust"],
+      ["Apache-spark-connect (Rust crate)", "apache-spark-connect"],
+      ["Spark-connect-proto (Rust crate)", "proto crate"],
+      ["Spark-connect-core (Rust crate)", "core crate"],
+      ["Spark-connect-macros (Rust crate)", "macros crate"],
+      ["Pyspark-client-rust", "pyspark-client-rust"],
+      ["Pyspark-rs", "pyspark-rs"],
+      ["DataFrames in spark-connect-rust", "DataFrames"],
+      ["Streaming in spark-connect-rust", "Streaming"],
+      ["Data sources in spark-connect-rust", "Data sources"],
+      ["Type mapping in spark-connect-rust", "Type mapping"],
+      ["WASM UDFs (spark-connect-rust)", "WASM UDFs"],
+      ["Spark-connect-rust compatibility testing", "Compatibility testing"],
+      ["Spark-connect-server (Rust)", "Rust server frontend"],
+      ["Spark-connect-jni", "spark-connect-jni"],
+      "Choosing a Spark Connect client",
+      "Arrow row conversion in Spark Connect clients",
+    ],
+  },
+  {
     group: "Performance and cost",
     links: [
       "Query performance tuning",
