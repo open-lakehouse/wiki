@@ -1,0 +1,110 @@
+---
+title: Iceberg variant shredding
+description: Variant shredding stores frequently occurring fields of an Iceberg v3 variant column as separate typed Parquet columns next to the encoded value. It gives those fields columnar encoding and statistics, which Iceberg turns into per-path bounds in manifests for file pruning.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-10"
+  against: VariantShredding.md at tag apache-parquet-format-2.14.0, the Iceberg table spec at tag apache-iceberg-1.12.0 (Semi-structured Types, Bounds for Variant, Appendix A), configuration.md and spark-configuration.md at apache-iceberg-1.11.0 and 1.12.0, VariantShreddingAnalyzer.java and ParquetMetrics.java at apache-iceberg-1.12.0, the Iceberg releases page (1.9.0 to 1.12.0) and PRs 12496, 14279 and 14297
+infobox:
+  type: concept
+  also_known_as: Shredded variant
+  field: Table formats
+  introduced: "[Iceberg format version 3](/wiki/Iceberg_format_version_3), using the Apache Parquet shredding spec"
+  key_parts: metadata, value and typed_value Parquet fields; per-path variant bounds; write.parquet.shred-variants
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Java library (Spark writes from 1.11.0; Flink and Kafka Connect writes from 1.12.0)"
+  related: "[Variant type](/wiki/Variant_type), [Apache Parquet](/wiki/Apache_Parquet), [Data skipping](/wiki/Data_skipping)"
+navbox: true
+---
+
+**Variant shredding** is a way of storing a [variant](/wiki/Variant_type) column in Parquet in which selected fields of the semi-structured value are written as their own typed columns, alongside the binary-encoded remainder.<Ref name="shred" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/VariantShredding.md" title="Variant Shredding (VariantShredding.md, parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> [Apache Iceberg](/wiki/Apache_Iceberg) [format version 3](/wiki/Iceberg_format_version_3) adopts the shredding layout defined by the Apache Parquet project and adds its own rules for recording bounds of variant fields in manifests.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Shredding is a storage choice: a reader reconstructs the same variant value whether or not a file was shredded.<Ref name="shred" />
+
+## Where shredding applies
+
+In Iceberg, a variant column in Parquet is a group with `metadata` and `value` fields that have no field IDs and are accessed by name; shredding follows the Parquet shredding spec. The spec states that shredding is not supported in Avro or ORC.<Ref name="spec" />
+
+## Layout
+
+The top-level variant group always has a binary `metadata` column holding the dictionary of field names, shared by all the values in the variant. Next to each `value` field there may be a `typed_value` field that holds the value when it has a given type.<Ref name="shred" /> For an object, `typed_value` is a group with one required sub-group per shredded field, each again with optional `value` and `typed_value`:<Ref name="shred" />
+
+```text
+optional group event (VARIANT(1)) {
+  required binary metadata;
+  optional binary value;                 -- fields that are not shredded
+  optional group typed_value {
+    required group event_type {
+      optional binary value;
+      optional binary typed_value (STRING);
+    }
+    required group event_ts {
+      optional binary value;
+      optional int64 typed_value (TIMESTAMP(true, MICROS));
+    }
+  }
+}
+```
+
+The two fields are read together:<Ref name="shred" />
+
+| `value` | `typed_value` | Meaning |
+|---|---|---|
+| null | null | Missing; only valid for a field of a shredded object |
+| non-null | null | Present, any type (stored encoded) |
+| null | non-null | Present, of the shredded type |
+| non-null | non-null | A partially shredded object: some fields in `typed_value`, the rest in `value` |
+
+A shredded field must never also appear in the `value` of a partially shredded object, and a field that is present but null is written as a variant null in `value`.<Ref name="shred" /> Shredded primitives use fixed Parquet types; for example `int64` is `INT64`, `string` is `BYTE_ARRAY` with the `STRING` annotation, and `timestamptz(6)` is `INT64` with `TIMESTAMP(true, MICROS)`.<Ref name="shred" />
+
+## Why shred
+
+The Parquet spec gives three reasons: shredded fields get columnar encoding, column statistics for skipping data, and partial projection.<Ref name="shred" /> A query that extracts one shredded field reads only that column, and a filter on a shredded field can use its statistics to skip data before the rest of the variant is loaded.<Ref name="shred" />
+
+Different files may shred the same variant differently, with conflicting `typed_value` types for the same path. The spec warns that a single shredded schema that reads every file without reconstructing the variant may not exist, and requires engines that do not write shredded values to still read them or fail.<Ref name="shred" />
+
+## Statistics and pruning
+
+**In the Parquet file.** Statistics of a `typed_value` column can be used to skip files, row groups or pages only when the matching `value` column is always null, because then every value has the shredded type. Comparisons with values of that type are then valid, as are `IS NULL` and `IS NAN` tests; comparisons with other types are not, and casting is left to the engine.<Ref name="shred" />
+
+**In Iceberg manifests.** The Iceberg spec stores bounds for fields inside a variant. A variant column's `lower_bounds` and `upper_bounds` entries are themselves variant objects whose keys are normalized JSON paths, such as `$['event_type']` or `$['location']['latitude']`, and whose values are the bounds for that path; `$` stands for the root when the whole variant is a uniform primitive.<Ref name="spec" /> Bounds are optional per path, must hold for every non-null value of the field (including values inside arrays), and must not be written for a path whose values have mixed variant types other than null.<Ref name="spec" />
+
+The Iceberg Java Parquet writer computes these bounds from the Parquet statistics of shredded columns. It uses the typed bounds only when the field's `value` column holds nothing but nulls, so a single encoded residual value for a path drops that path's bounds.<Ref name="metrics" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/parquet/src/main/java/org/apache/iceberg/parquet/ParquetMetrics.java" title="ParquetMetrics.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A field that is not shredded gets no bounds from this writer.
+
+## Writing shredded variants with the Iceberg Java library
+
+Shredding is off by default. Writers turn it on with table properties or per-write options:<Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sparkconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (docs/docs/spark-configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `write.parquet.shred-variants` (table) | `false` | Write variant columns shredded |
+| `write.parquet.variant-inference-buffer-size` (table) | `100` | Rows buffered to infer the shredded layout |
+| `spark.sql.iceberg.shred-variants` (Spark session) | Table default | Overrides the table property for the session |
+| `shred-variants` (Spark write option) | `false` | Overrides the table property for one write |
+
+The writer does not take a fixed shredding schema. Each data file infers its own layout from the rows it buffers, so files in one snapshot may shred different fields.<Ref name="config" /> The Java analyzer that does the inference admits a field only if all its observed values fall into one type family (integer widths widen into one family, as do decimal widths), prunes fields seen in less than 10% of rows, keeps at most 300 shredded fields, and stops at a nesting depth of 50.<Ref name="analyzer" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/parquet/src/main/java/org/apache/iceberg/parquet/VariantShreddingAnalyzer.java" title="VariantShreddingAnalyzer.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Its source notes that pinning a layout across batches is not yet implemented.<Ref name="analyzer" />
+
+```sql
+-- Spark 4.1 with Iceberg 1.12.0
+CREATE TABLE demo.db.events (id BIGINT, event VARIANT) USING iceberg
+TBLPROPERTIES ('format-version' = '3', 'write.parquet.shred-variants' = 'true');
+```
+
+## History in the Iceberg Java library
+
+| Release | Shredding work in the release notes |
+|---|---|
+| 1.9.0 | Parquet variant readers and writers; variant metrics for Parquet |
+| 1.11.0 | Writing shredded variant from Spark; a fix for data loss in partial shredding; `VARIANT` treated like a nested type for `eq` and `in` in the Parquet row group filter |
+| 1.12.0 | Writing shredded variant from Flink 2.1, 2.2 and 2.3 and from Kafka Connect; type uniformity for shredding; shredded bounds that honor the metrics truncate length; fixes for string and binary bounds and for decimals with precision above 18 |
+
+<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr14297" url="https://github.com/apache/iceberg/pull/14297" title="Spark: Support writing shredded variant in Iceberg-Spark (#14297)" publisher="GitHub" accessDate="2026-12-10" />
+
+## See also
+
+- [Variant type](/wiki/Variant_type)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Data skipping](/wiki/Data_skipping)
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+- [Iceberg v3 engine support](/wiki/Iceberg_v3_engine_support)
+
+## References
+
+<References />
