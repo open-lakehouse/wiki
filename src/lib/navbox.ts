@@ -497,6 +497,22 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "Spark on one machine",
+    links: [
+      ["Project Feather (Apache Spark)", "Project Feather"],
+      "Spark local mode",
+      "Spark on a laptop",
+      ["Single-node vs cluster Spark configuration", "Single-node vs cluster configuration"],
+      "Small-query overhead in Spark",
+      "Spark task scheduling latency",
+      "Shuffle-free single-task execution",
+      ["Local repartition (Spark)", "Local repartition"],
+      ["Arrow cache format (Spark)", "Arrow cache format"],
+      ["In-memory columnar cache (Spark)", "In-memory columnar cache"],
+      "Spark vs DuckDB for small data",
+    ],
+  },
+  {
     group: "Performance and cost",
     links: [
       "Query performance tuning",
