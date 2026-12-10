@@ -229,6 +229,27 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "Spark Declarative Pipelines in depth",
+    links: [
+      ["Flow (Spark Declarative Pipelines)", "Flow"],
+      ["Append flow (Spark Declarative Pipelines)", "Append flow"],
+      ["Materialized view (Spark Declarative Pipelines)", "Materialized view"],
+      ["Temporary view (Spark Declarative Pipelines)", "Temporary view"],
+      ["Sink (Spark Declarative Pipelines)", "Sink"],
+      ["Dataflow graph (Spark Declarative Pipelines)", "Dataflow graph"],
+      ["Pipeline project (Spark Declarative Pipelines)", "Pipeline project"],
+      ["Pipeline spec file (Spark Declarative Pipelines)", "Pipeline spec file"],
+      ["Spark-pipelines CLI", "spark-pipelines CLI"],
+      [
+        "Full refresh and incremental refresh (Spark Declarative Pipelines)",
+        "Full and incremental refresh",
+      ],
+      ["Refresh selection (Spark Declarative Pipelines)", "Refresh selection"],
+      ["Python API (Spark Declarative Pipelines)", "Python API"],
+      ["SQL syntax (Spark Declarative Pipelines)", "SQL syntax"],
+    ],
+  },
+  {
     group: "Orchestration",
     links: [
       "Apache Airflow",
