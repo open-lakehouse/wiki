@@ -1,0 +1,183 @@
+---
+title: Spark Declarative Pipelines quickstart
+description: A step-by-step example that installs Spark Declarative Pipelines, creates a pipeline project with spark-pipelines init, defines a streaming table in Python and a materialized view in SQL, and runs it against a local Spark Connect server.
+categories: [Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: every command and output on this page, run on 2026-12-10 with pyspark[pipelines] 4.3.0 from PyPI, Python 3.12 and OpenJDK 21 against a local Spark Connect server (started on port 15102 because 15002 was taken on the test machine); the Spark 4.3.0 Declarative Pipelines programming guide and Spark Connect overview; and at tag v4.3.0 python/pyspark/pipelines/init_cli.py, cli.py and core/src/main/scala/org/apache/spark/deploy/SparkPipelines.scala
+infobox:
+  type: concept
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: "`spark-pipelines init`, `dry-run` and `run`; a spec file; Python and SQL source files"
+  related: "[Spark Declarative Pipelines on Spark Connect](/wiki/Spark_Declarative_Pipelines_on_Spark_Connect), [Testing Spark Declarative Pipelines](/wiki/Testing_Spark_Declarative_Pipelines)"
+navbox: true
+---
+
+The **Spark Declarative Pipelines quickstart** is an end-to-end example of a [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) project: it installs SDP, generates a project with `spark-pipelines init`, declares a [streaming table](/wiki/Streaming_table) in Python and a [materialized view](/wiki/Materialized_view) in SQL, and runs the pipeline against a local [Spark Connect server](/wiki/Spark_Connect_server). The steps were run with Apache Spark 4.3.0. SDP was added in Spark 4.1.0, so the same commands apply from that version, apart from the session injection noted below.<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Install
+
+SDP ships in the `pyspark` package, and the `pipelines` extra installs its Python dependencies (pandas, PyArrow, NumPy, gRPC, zstandard and PyYAML).<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="setup" url="https://github.com/apache/spark/blob/v4.3.0/python/packaging/classic/setup.py" title="python/packaging/classic/setup.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> PySpark 4.3.0 requires Python 3.11 or later,<Ref name="setup" /> and a Java runtime must be installed for the local Spark server.
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install "pyspark[pipelines]==4.3.0"
+```
+
+The package puts `spark-pipelines`, `spark-submit` and the other Spark scripts on the `PATH` of the environment.
+
+## Start a local Spark Connect server
+
+`spark-pipelines` always runs a pipeline through [Spark Connect](/wiki/Spark_Connect). Without `--remote`, the launcher passes `--remote local` to `spark-submit`, which starts a Connect server inside the same process for the length of one command.<Ref name="launcher" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/SparkPipelines.scala" title="SparkPipelines.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> This quickstart uses a long-running server instead, for two reasons: the Spark Connect guide recommends one persistent local server to avoid paying the JVM and server start-up cost on every run,<Ref name="connect" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> and Spark's default session catalog keeps table metadata only for the life of the session, so a pipeline that should find its tables again on the next run needs a catalog that outlives each command.<Ref name="guide" />
+
+```bash
+SPARK_HOME="$(python -c 'import pyspark, os; print(os.path.dirname(pyspark.__file__))')"
+"$SPARK_HOME/sbin/start-connect-server.sh"
+```
+
+The server listens on port 15002 by default.<Ref name="connect" /> Tables created through it are kept by that server process; a persistent metastore or a catalog such as an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) is needed for tables that survive a server restart. `"$SPARK_HOME/sbin/stop-connect-server.sh"` stops the server.<Ref name="connect" />
+
+## Create a project
+
+`spark-pipelines init --name <name>` creates a directory with a spec file, a `pipeline-storage` directory and a `transformations` directory holding one example materialized view in Python and one in SQL.<Ref name="init" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/init_cli.py" title="python/pyspark/pipelines/init_cli.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+```bash
+spark-pipelines init --name orders
+cd orders
+```
+
+The generated `spark-pipeline.yml` sets the three fields the spec needs, with `storage` as an absolute `file://` URI to the new directory:<Ref name="init" />
+
+```yaml
+name: orders
+storage: file:///home/me/orders/pipeline-storage
+libraries:
+  - glob:
+      include: transformations/**
+```
+
+`storage` is where SDP keeps streaming checkpoints (see [Pipeline storage](</wiki/Pipeline_storage_(Spark_Declarative_Pipelines)>)), and `libraries` lists the source files. A `libraries` entry is either a file path or a folder path ending in `/**`; other glob patterns are rejected.<Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Delete the two example files in `transformations/` before adding the files below, so that only this pipeline's datasets run.
+
+## Define the datasets
+
+The source data is a directory of JSON files. Create it with a first batch of orders:
+
+```bash
+mkdir -p /tmp/orders_data
+cat > /tmp/orders_data/batch1.json <<'EOF'
+{"order_id": 1, "customer": "alice", "amount": 20.0}
+{"order_id": 2, "customer": "bob", "amount": 35.5}
+EOF
+```
+
+`transformations/raw_orders.py` declares a streaming table that reads the directory as a stream. A function decorated with `@dp.table` that returns a streaming DataFrame defines a streaming table named after the function.<Ref name="guide" /> Since Spark 4.2, SDP injects the `spark` session into each pipeline file, so the file does not create one; on Spark 4.1 it must assign `spark = SparkSession.active()` itself.<Ref name="guide" />
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+
+@dp.table
+def raw_orders() -> DataFrame:
+    return (
+        spark.readStream
+        .schema("order_id INT, customer STRING, amount DOUBLE")
+        .json("file:///tmp/orders_data")
+    )
+```
+
+`transformations/customer_totals.sql` declares a materialized view over the streaming table. SDP reads the reference to `raw_orders` as a dependency and runs this view after the table.<Ref name="guide" />
+
+```sql
+CREATE MATERIALIZED VIEW customer_totals AS
+SELECT customer, count(*) AS orders, sum(amount) AS total
+FROM raw_orders
+GROUP BY customer;
+```
+
+## Check and run
+
+A dry run builds and checks the graph without reading or writing data, catching syntax errors, missing tables or columns, and cycles.<Ref name="guide" />
+
+```bash
+spark-pipelines dry-run --remote sc://localhost:15002
+```
+
+It ends with `Run is COMPLETED.` when the graph is valid. A real run is the same command with `run`:
+
+```bash
+spark-pipelines run --remote sc://localhost:15002
+```
+
+The CLI prints the events that the server streams back. In the test run the output, after the lines for loading the spec and registering the two files, was:
+
+```text
+Flow spark_catalog.default.raw_orders is QUEUED.
+Flow spark_catalog.default.customer_totals is QUEUED.
+Flow spark_catalog.default.raw_orders is STARTING.
+Flow spark_catalog.default.raw_orders is RUNNING.
+Flow spark_catalog.default.raw_orders has COMPLETED.
+Flow spark_catalog.default.customer_totals is PLANNING.
+Flow spark_catalog.default.customer_totals is STARTING.
+Flow spark_catalog.default.customer_totals is RUNNING.
+Flow spark_catalog.default.customer_totals has COMPLETED.
+Run is COMPLETED.
+```
+
+With no `catalog` or `database` in the spec, the datasets land in `spark_catalog.default`. Any Spark Connect client can read them:
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+spark.table("customer_totals").show()
+```
+
+```text
++--------+------+-----+
+|customer|orders|total|
++--------+------+-----+
+|   alice|     1| 20.0|
+|     bob|     1| 35.5|
++--------+------+-----+
+```
+
+## Run again with new data
+
+Add a second file and run the pipeline again:
+
+```bash
+cat > /tmp/orders_data/batch2.json <<'EOF'
+{"order_id": 3, "customer": "alice", "amount": 12.5}
+EOF
+spark-pipelines run --remote sc://localhost:15002
+```
+
+The streaming table reads only the new file, because its checkpoint records which files were already processed; `raw_orders` now has three rows. The materialized view is recomputed from all of `raw_orders`, so `alice` now has two orders and a total of 32.5. Without `--refresh` or `--full-refresh` options, `run` performs this default incremental update.<Ref name="guide" />
+
+To rebuild a dataset from scratch, name it in `--full-refresh`. A full refresh clears the dataset's data and checkpoints and recomputes it; `--full-refresh-all` does this for every dataset.<Ref name="guide" />
+
+```bash
+spark-pipelines run --remote sc://localhost:15002 --full-refresh raw_orders
+```
+
+In the test run, this reprocessed all three files into `raw_orders` and reported `customer_totals` as `EXCLUDED`, because only the named dataset was selected.
+
+## Next steps
+
+- [Testing Spark Declarative Pipelines](/wiki/Testing_Spark_Declarative_Pipelines): dry runs, test specs and unit tests.
+- [Error handling in Spark Declarative Pipelines](/wiki/Error_handling_in_Spark_Declarative_Pipelines): what happens when a flow fails.
+- [Spark Declarative Pipelines with Apache Iceberg](/wiki/Spark_Declarative_Pipelines_with_Apache_Iceberg) and [with Delta Lake](/wiki/Spark_Declarative_Pipelines_with_Delta_Lake): writing to an open table format.
+- [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>): applying change data.
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Spark Declarative Pipelines on Spark Connect](/wiki/Spark_Declarative_Pipelines_on_Spark_Connect)
+- [Streaming table](/wiki/Streaming_table)
+- [Materialized view](/wiki/Materialized_view)
+- [Dry run (pipelines)](</wiki/Dry_run_(pipelines)>)
+
+## References
+
+<References />
