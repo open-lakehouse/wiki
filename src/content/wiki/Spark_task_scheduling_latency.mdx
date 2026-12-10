@@ -1,0 +1,89 @@
+---
+title: Spark task scheduling latency
+description: Spark task scheduling latency is the time Apache Spark spends getting work onto and off executors rather than computing, paid per job and stage by the DAGScheduler and per task by the TaskScheduler, the scheduler backend and the executor.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (core scheduler DAGScheduler.scala, TaskSchedulerImpl.scala, TaskSetManager.scala, TaskResultGetter.scala, local/LocalSchedulerBackend.scala, executor/Executor.scala, status/AppStatusUtils.scala, internal/config/package.scala; docs/web-ui.md, docs/configuration.md, docs/job-scheduling.md)
+infobox:
+  type: concept
+  also_known_as: Scheduler delay, task launch overhead
+  field: Distributed data processing
+  key_parts: "DAGScheduler event loop, task binary broadcast, `TaskSchedulerImpl`, `TaskSetManager`, resource offers, locality wait, result fetching"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Job, stage and task](/wiki/Job,_stage_and_task), [Directed acyclic graph (Spark)](</wiki/Directed_acyclic_graph_(Spark)>), [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark), [Spark UI](/wiki/Spark_UI)"
+navbox: true
+---
+
+**Spark task scheduling latency** is the time [Apache Spark](/wiki/Apache_Spark) spends getting work onto and off [executors](/wiki/Executor) rather than computing. The DAGScheduler pays part of it once per job and stage; the TaskScheduler, the scheduler backend and the executor pay the rest once per task. A task that computes for seconds hides these costs. A query made of many tasks that each compute for a few milliseconds, which is common on small data, can spend much of its time on them. The cost is part of [small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark).
+
+## The path of a task
+
+| Step | Where | Cost paid | Source |
+|---|---|---|---|
+| 1. Cut the job into stages at shuffle boundaries | DAGScheduler, on the driver | Per job | <Ref name="dag" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala" title="DAGScheduler.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 2. Serialize the stage's RDD and function (the task binary) and broadcast it | DAGScheduler | Per stage | <Ref name="dag" /> |
+| 3. Submit a task set with one task per partition | DAGScheduler to TaskScheduler | Per stage | <Ref name="dag" /> |
+| 4. Match tasks to free slots in resource offers, respecting locality | `TaskSchedulerImpl`, `TaskSetManager` | Per task | <Ref name="tsi" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala" title="TaskSchedulerImpl.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 5. Serialize each task and send it to an executor | `TaskSetManager`, scheduler backend | Per task | <Ref name="tsm" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala" title="TaskSetManager.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 6. Deserialize the task and its task binary, run it | Executor | Per task | <Ref name="exec" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/executor/Executor.scala" title="Executor.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 7. Serialize the result and send it, directly or through the block manager | Executor | Per task | <Ref name="exec" /> |
+| 8. Receive and deserialize the result, update the stage, offer the freed slot again | Driver | Per task | <Ref name="trg" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/TaskResultGetter.scala" title="TaskResultGetter.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="tsi" /> |
+
+## DAGScheduler costs (per job and stage)
+
+The DAGScheduler handles its events (jobs submitted, tasks completed, executors lost) one at a time on a single thread, `dag-scheduler-event-loop`.<Ref name="dag" /> For each stage it serializes the stage's RDD together with its shuffle dependency (for a shuffle map stage) or the result function (for a result stage), and broadcasts the bytes. Each task then deserializes its own copy, which the source explains as isolation between tasks that might change objects in their closures. Spark logs a warning when the task binary is larger than 1000 KiB.<Ref name="dag" /><Ref name="tsm" />
+
+The number of stages is set by the plan: one more for each [shuffle](/wiki/Shuffle), and sometimes extra jobs, such as the sampling job a global sort runs to choose its ranges. A stage cannot start until the stages it depends on have finished, so each boundary also adds a wait for the slowest task of the previous stage.<Ref name="dag" />
+
+## TaskScheduler costs (per task)
+
+`TaskSchedulerImpl` keeps a `TaskSetManager` for each stage attempt. When the backend reports free cores, it calls `resourceOffers`, and each task set picks tasks for those slots.<Ref name="tsi" /> Between jobs of one application, tasks are queued first-in first-out unless `spark.scheduler.mode` is `FAIR`.<Ref name="config" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Three settings bound how quickly a free slot gets a task:<Ref name="config" />
+
+- **Locality wait.** `spark.locality.wait` (default 3s) is how long the scheduler waits to launch a task where its data is, before trying the next locality level (process-local, node-local, rack-local, then any). It can be set per level.
+- **Revive interval.** `spark.scheduler.revive.interval` (default 1s) is how often the scheduler offers resources again on its own. Offers are also made when a task set is submitted.<Ref name="tsi" />
+- **Speculation.** With `spark.speculation` on, the scheduler checks for slow tasks every `spark.speculation.interval` (default 100ms). Speculation is off by default and never runs in local mode.<Ref name="tsi" />
+
+Each task is serialized for sending; the scheduler warns when one is larger than 1000 KiB.<Ref name="tsm" />
+
+## Executor and result costs (per task)
+
+An executor deserializes the task, fetches the broadcast task binary if it has no copy yet, runs the task and serializes the result. The time before running is recorded as *executor deserialize time*.<Ref name="exec" /> A result up to `spark.task.maxDirectResultSize` (default 1 MiB, and no more than the RPC message limit) goes back in the status message. A larger one is stored in the executor's block manager and fetched by the driver. If the results of an action together exceed `spark.driver.maxResultSize` (default `1g`), the job is aborted.<Ref name="exec" /><Ref name="config" /><Ref name="coreconf" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/package.scala" title="core/src/main/scala/org/apache/spark/internal/config/package.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> On the driver, a pool of four `task-result-getter` threads deserializes the results.<Ref name="trg" />
+
+## Measuring it in the Spark UI
+
+The stage page of the [Spark UI](/wiki/Spark_UI) splits each task's time into parts:<Ref name="webui" url="https://github.com/apache/spark/blob/v4.3.0/docs/web-ui.md" title="Web UI (docs/web-ui.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Metric | Meaning |
+|---|---|
+| Task deserialization time | Deserializing the task closure on the executor before it runs |
+| Duration | The task's run time |
+| Result serialization time | Serializing the result on the executor |
+| Getting result time | The driver fetching the result from the executor |
+| Scheduler delay | Time the task waits to be scheduled |
+
+Scheduler delay is not measured directly. Spark computes it as the task's total duration minus its run time, deserialization time, result serialization time and getting-result time, so it includes time spent sending the task and its status over the network and in queues.<Ref name="statusutils" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/status/AppStatusUtils.scala" title="AppStatusUtils.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## In local mode
+
+In [local mode](/wiki/Spark_local_mode) the same path runs inside one JVM. `LocalSchedulerBackend` keeps one in-process executor, and when a task finishes it frees the task's cores and immediately makes a new resource offer.<Ref name="lsb" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/local/LocalSchedulerBackend.scala" title="LocalSchedulerBackend.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> No bytes cross the network, but tasks are still serialized and deserialized, task binaries are still broadcast, and each stage still waits for the one before it. These per-stage and per-task costs are why [Project Feather](</wiki/Project_Feather_(Apache_Spark)>) removes stages for small queries with [shuffle-free single-task execution](/wiki/Shuffle-free_single-task_execution).
+
+## Reducing scheduling latency
+
+- **Fewer tasks.** Fewer partitions mean fewer tasks to schedule. [Adaptive Query Execution](/wiki/Adaptive_Query_Execution) coalesces small shuffle partitions by default, and `spark.sql.shuffle.partitions` (default 200) sets the starting number.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- **Fewer stages.** Each shuffle removed also removes a stage and its wait; [shuffle-free single-task execution](/wiki/Shuffle-free_single-task_execution) does this for small queries.<Ref name="sqlconf" />
+- **Small closures.** Large objects captured in a closure grow the task binary of every stage. The Spark tuning guide recommends broadcast variables for large read-only data used by tasks.<Ref name="tuning" url="https://github.com/apache/spark/blob/v4.3.0/docs/tuning.md" title="Tuning Spark (docs/tuning.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## See also
+
+- [Job, stage and task](/wiki/Job,_stage_and_task)
+- [Directed acyclic graph (Spark)](</wiki/Directed_acyclic_graph_(Spark)>)
+- [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark)
+- [Spark UI](/wiki/Spark_UI)
+- [Spark local mode](/wiki/Spark_local_mode)
+
+## References
+
+<References />
