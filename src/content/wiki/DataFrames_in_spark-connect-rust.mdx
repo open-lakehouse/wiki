@@ -1,0 +1,100 @@
+---
+title: DataFrames in spark-connect-rust
+description: The native Rust API of spark-connect-rust has a DataFrame type that mirrors PySpark's DataFrame with snake_case methods, a synchronous call style and Rust types for columns, rows and results.
+categories: [Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark-connect-rust (docs/dataframes.md, docs/architecture.md, docs/compatibility.md, docs/quickstart.md, docs/installation.md, crates/spark-connect/Cargo.toml, crates/spark-connect/src/dataframe.rs, session.rs, column.rs, group.rs, plan.rs and row.rs); the apache-spark-connect version list on crates.io
+infobox:
+  type: concept
+  field: Distributed data processing, client libraries
+  introduced: apache-spark-connect 4.2.0 (crates.io, 2026)
+  key_parts: "`SparkSession`, `DataFrame`, `Column`, `functions`, `GroupedData`, `Row` and `Value`"
+  implementations: "[apache-spark-connect (Rust crate)](</wiki/Apache-spark-connect_(Rust_crate)>)"
+  related: "[DataFrame](/wiki/DataFrame), [Spark Connect client](/wiki/Spark_Connect_client), [pyspark-client-rust](/wiki/Pyspark-client-rust)"
+navbox: true
+---
+
+In [spark-connect-rust](/wiki/Spark-connect-rust), the **DataFrame** is the `spark_connect::DataFrame` type of the native Rust crate, a lazily built Spark Connect plan with methods that mirror PySpark's [DataFrame](/wiki/DataFrame) API.<Ref name="arch" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/architecture.md" title="docs/architecture.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The crate is published as `apache-spark-connect` and imported as `spark_connect`.<Ref name="cargo" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/Cargo.toml" title="crates/spark-connect/Cargo.toml (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A Rust program builds a DataFrame with transformations, and the plan goes to a [Spark Connect](/wiki/Spark_Connect) server only when an action asks for a result. This page covers what the Rust API offers and where it differs from PySpark; the Python package of the same project, [pyspark-client-rust](/wiki/Pyspark-client-rust), exposes PySpark's own API instead.
+
+## How the Rust DataFrame works
+
+A DataFrame in spark-connect-rust holds a logical plan and a handle to its session. Transformations such as `select`, `filter` and `with_column` return a new DataFrame with a larger plan and send nothing. An action such as `count()`, `show()` or `collect()` serializes the plan as a `spark.connect` protobuf message and sends it in an `ExecutePlan` call; the results stream back as Arrow batches.<Ref name="arch" /> This is the same [lazy evaluation](/wiki/Lazy_evaluation) that PySpark's Spark Connect client uses.
+
+`SparkSession::sql` is the exception, as it is in the reference client: it sends the statement at once, so a command such as `CREATE VIEW` takes effect at the call, and a statement that does not parse fails there. A query's DataFrame still runs at an action.<Ref name="arch" />
+
+Each plan node gets its plan ID the first time it is sent and keeps it. A DataFrame that runs again therefore sends the same relation, which lets the server's per-session plan cache reuse its earlier resolution.<Ref name="arch" />
+
+## API coverage
+
+The `DataFrame` type has methods for the main groups of PySpark's DataFrame API:<Ref name="dfsrc" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/dataframe.rs" title="crates/spark-connect/src/dataframe.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| Group | Examples of Rust methods |
+|---|---|
+| Projection and filtering | `select`, `select_expr`, `filter`, `where_`, `with_column`, `with_columns`, `with_column_renamed`, `drop` |
+| Sorting, limits and sampling | `sort`, `order_by`, `sort_within_partitions`, `limit`, `offset`, `tail`, `sample`, `random_split` |
+| Joins | `join`, `join_using`, `cross_join`, `lateral_join`, `as_of_join` |
+| Set operations | `union`, `union_by_name`, `union_all`, `intersect`, `intersect_all`, `subtract`, `except_all`, `distinct`, `drop_duplicates` |
+| Aggregation | `group_by`, `agg`, `rollup`, `cube`, `grouping_sets`, `unpivot`, `melt`, `describe`, `summary` |
+| Null handling and statistics | `na`, `fillna`, `dropna`, `replace`, `stat` |
+| Partitioning and caching | `repartition`, `coalesce`, `repartition_by_range`, `cache`, `persist`, `unpersist`, `checkpoint`, `local_checkpoint` |
+| Views and writing | `create_or_replace_temp_view`, `create_global_temp_view`, `write`, `write_to`, `merge_into`, `write_stream` |
+| Actions and results | `count`, `show`, `collect`, `take`, `first`, `head`, `to_local_iterator`, `collect_record_batches`, `to_arrow` |
+| Plans and schemas | `schema`, `columns`, `dtypes`, `print_schema`, `explain`, `semantic_hash`, `same_semantics` |
+
+Streaming DataFrames use the same type; see [Streaming in spark-connect-rust](/wiki/Streaming_in_spark-connect-rust). Readers and writers are covered in [Data sources in spark-connect-rust](/wiki/Data_sources_in_spark-connect-rust).
+
+## Differences from PySpark
+
+**Names and call style.** Method names are PySpark's in snake_case (`withColumn` becomes `with_column`, `groupBy` becomes `group_by`), and `where` becomes `where_` because `where` is a Rust keyword.<Ref name="dfsrc" /> The API is synchronous: a call blocks the thread it runs on until the server answers. It can be called from any thread, including inside a Tokio runtime, but it should be kept out of async tasks that must not block their runtime.<Ref name="quick" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/quickstart.md" title="docs/quickstart.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Methods that can fail, such as actions and `SparkSession::range`, return a `Result`, so Rust code uses `?` where Python code would let an exception propagate.<Ref name="dfsrc" />
+
+**Arguments.** Methods that take a list of columns, such as `select`, `group_by`, `sort`, `agg` and the window `partition_by` and `order_by`, take `impl IntoIterator<Item = impl Into<Column>>`, so an array of columns, column names or expressions can be passed.<Ref name="compat" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/compatibility.md" title="docs/compatibility.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Where PySpark takes loosely typed arguments, Rust uses explicit types: `join` takes the other DataFrame, an `Option<Column>` condition and a `JoinType` enum (`Inner`, `LeftOuter`, `RightOuter`, `FullOuter`, `LeftSemi`, `LeftAnti`, `Cross`).<Ref name="dfsrc" /><Ref name="plan" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/plan.rs" title="crates/spark-connect/src/plan.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Literals are built with typed functions such as `lit` (for an `i64`), `lit_string`, `lit_double` and `lit_boolean`.<Ref name="column" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/column.rs" title="crates/spark-connect/src/column.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+**Results.** `collect()` returns a `Vec<Row>`, and each `Row` holds `Value` variants (`Value::Long`, `Value::String`, `Value::Struct` and so on), described in [Type mapping in spark-connect-rust](/wiki/Type_mapping_in_spark-connect-rust).<Ref name="row" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/row.rs" title="crates/spark-connect/src/row.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> There is no pandas conversion in the Rust API. Instead, `collect_record_batches()` returns arrow-rs `RecordBatch`es, `to_arrow()` returns the result as [Apache Arrow](/wiki/Apache_Arrow) IPC bytes, and two optional Cargo features add `to_datafusion()`, which builds an [Apache DataFusion](/wiki/Apache_DataFusion) DataFrame, and `to_polars()`, which builds a [Polars](/wiki/Polars) DataFrame through Arrow IPC so that Polars' Arrow version need not match the crate's.<Ref name="dfsrc" /><Ref name="cargo" /> The `datafusion` feature needs Rust 1.94 or later; the crate otherwise needs Rust 1.88.<Ref name="install" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/installation.md" title="docs/installation.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+**Python functions.** Methods whose PySpark versions take a Python function, such as `map_in_pandas`, `map_in_arrow` and `foreach`, exist in Rust, but they take an already serialized user-defined function expression, which the Python side builds and cloudpickles.<Ref name="dfsrc" /> Rust code that needs its own function on the executors uses [WASM UDFs](</wiki/WASM_UDFs_(spark-connect-rust)>) instead.
+
+## Example
+
+The following program counts the rows of a range in three buckets and reads the collected values.<Ref name="quick" /><Ref name="dfsrc" />
+
+```rust
+use spark_connect::row::Value;
+use spark_connect::{functions as f, lit, SparkSession};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let spark = SparkSession::builder()
+        .remote("sc://localhost:15002")
+        .get_or_create()?;
+
+    let df = spark
+        .range(100)?
+        .with_column("bucket", f::col("id") % lit(3))
+        .group_by([f::col("bucket")])
+        .agg([f::count(lit(1)).alias("n")])
+        .sort([f::col("bucket")]);
+
+    for row in df.collect()? {
+        if let (Some(Value::Long(bucket)), Some(Value::Long(n))) = (row.get(0), row.get(1)) {
+            println!("{bucket}: {n}");
+        }
+    }
+    Ok(())
+}
+```
+
+## How parity is checked
+
+The project checks the Rust DataFrame API against PySpark with golden-proto tests, which assert that the plans the client builds match the reference client's byte for byte.<Ref name="compat" /> See [spark-connect-rust compatibility testing](/wiki/Spark-connect-rust_compatibility_testing).
+
+## See also
+
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+- [apache-spark-connect (Rust crate)](</wiki/Apache-spark-connect_(Rust_crate)>)
+- [Type mapping in spark-connect-rust](/wiki/Type_mapping_in_spark-connect-rust)
+- [DataFrame](/wiki/DataFrame)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+
+## References
+
+<References />
