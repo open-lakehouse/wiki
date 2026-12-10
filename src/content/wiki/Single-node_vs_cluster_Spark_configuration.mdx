@@ -1,0 +1,88 @@
+---
+title: Single-node vs cluster Spark configuration
+description: Many Apache Spark settings mean something different, or nothing, when Spark runs in local mode on one machine instead of on a cluster; this page compares the memory, core, parallelism, failure-handling and shuffle settings that change meaning between the two.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/configuration.md, docs/submitting-applications.md, docs/sql-performance-tuning.md, SQLConf.scala, core SparkContext.scala, LocalSchedulerBackend.scala, TaskSchedulerImpl.scala, Utils.scala, UnifiedMemoryManager.scala, MarkSingleTaskExecution.scala)
+infobox:
+  type: concept
+  also_known_as: Local mode vs cluster mode configuration
+  field: Distributed data processing
+  key_parts: Driver memory, executor settings, default parallelism, shuffle partitions, task retries, dynamic allocation
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Spark local mode](/wiki/Spark_local_mode), [Spark on a laptop](/wiki/Spark_on_a_laptop), [Executor](/wiki/Executor), [Spark configuration precedence](/wiki/Spark_configuration_precedence)"
+navbox: true
+---
+
+**Single-node vs cluster Spark configuration** is the difference in what [Apache Spark](/wiki/Apache_Spark) settings do when Spark runs in [local mode](/wiki/Spark_local_mode) on one machine and when it runs on a cluster. In local mode the driver and a single executor share one JVM, and tasks run on threads of that JVM.<Ref name="lsb" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/local/LocalSchedulerBackend.scala" title="LocalSchedulerBackend.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> As a result, settings that size executor processes do nothing, the driver's settings decide everything, and several cluster features turn themselves off. A configuration copied from a cluster to a laptop, or the other way round, can therefore behave very differently from what it says.
+
+## Comparison of settings
+
+| Setting (default) | On one machine (local mode) | On a cluster |
+|---|---|---|
+| `spark.master` | `local`, `local[K]` or `local[*]`; the thread count is the number of task slots<Ref name="submit" url="https://github.com/apache/spark/blob/v4.3.0/docs/submitting-applications.md" title="Submitting Applications (docs/submitting-applications.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | `spark://`, `yarn` or `k8s://` URL; slots come from executors |
+| `spark.driver.memory` (`1g`) | The heap for everything: planning, tasks, shuffle buffers, cached data and collected results; set before the JVM starts<Ref name="config" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="umm" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/memory/UnifiedMemoryManager.scala" title="UnifiedMemoryManager.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | The driver only: planning, scheduling, broadcast variables and collected results |
+| `spark.executor.memory` (`1g`), `spark.executor.cores` | No separate executor process is started, so these do not size anything<Ref name="lsb" /> | Heap and task slots of each executor<Ref name="config" /> |
+| `spark.executor.memoryOverhead`, `spark.driver.memoryOverhead` | Not applied; they size containers on YARN and Kubernetes<Ref name="config" /> | Added to the container request<Ref name="config" /> |
+| `spark.memory.offHeap.enabled` (`false`) | Off-heap memory is reserved in the driver, because the driver runs tasks<Ref name="sc" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/SparkContext.scala" title="SparkContext.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Reserved in executors only; the driver of a cluster deployment never reserves it<Ref name="sc" /> |
+| `spark.default.parallelism` | Number of cores on the machine | Total executor cores, or 2 if larger<Ref name="config" /> |
+| `spark.sql.shuffle.partitions` (`200`) | Often far more partitions than cores; Adaptive Query Execution coalesces them<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Usually tuned to the data size and cluster cores |
+| `spark.sql.adaptive.coalescePartitions.parallelismFirst` (`true`) | Coalesces toward the number of cores<Ref name="sqlconf" /> | Coalesces toward the cluster's parallelism; the tuning guide recommends `false` on a busy cluster<Ref name="perf" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-performance-tuning.md" title="Performance Tuning (docs/sql-performance-tuning.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| `spark.task.maxFailures` (`4`) | Ignored: each task gets one attempt, unless the master URL is `local[K,F]`<Ref name="sc" /> | Consecutive failures of one task before the job fails<Ref name="config" /> |
+| `spark.dynamicAllocation.enabled` (`false`) | Ignored, even when true<Ref name="utils" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/util/Utils.scala" title="Utils.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Adds and removes executors; needs a way to keep shuffle files<Ref name="config" /> |
+| `spark.speculation` (`false`) | Ignored, even when true<Ref name="tsi" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala" title="TaskSchedulerImpl.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Relaunches slow tasks<Ref name="config" /> |
+| `spark.local.dir` (`/tmp`) | The directory used for shuffle files and spills | Overridden by the cluster manager's `SPARK_LOCAL_DIRS` (standalone) or `LOCAL_DIRS` (YARN)<Ref name="config" /> |
+| Custom resources (GPUs) | Not supported in local mode<Ref name="config" /> | Scheduled per task and executor |
+| `spark.sql.optimizer.singleTaskExecution.enabled` (`false`, since 4.3.0) | Removes shuffles from small single-file queries | Same rule, not limited to local mode<Ref name="rule" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/MarkSingleTaskExecution.scala" title="MarkSingleTaskExecution.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+
+## Memory: one heap instead of many
+
+On a cluster, a Spark application's memory is spread over several processes: the driver, and executors each sized by `spark.executor.memory` with overhead on top.<Ref name="config" /> In local mode there is one heap. Spark's memory manager sizes its unified region for execution and storage from the heap of the JVM it runs in, which is the driver's.<Ref name="umm" /> The driver's settings therefore cover the work that executors do on a cluster, and `spark.driver.memory` usually needs to be larger than on a cluster for the same data.
+
+The driver heap is fixed when the JVM starts. The configuration reference states that in client mode the value must come from `--driver-memory` or the properties file, because setting it in a `SparkConf` inside the application is too late.<Ref name="config" /> See [Spark configuration precedence](/wiki/Spark_configuration_precedence).
+
+## Parallelism: cores instead of executors
+
+A cluster's parallelism is the sum of executor cores; a laptop's is the thread count of the master URL.<Ref name="config" /> Two consequences follow:
+
+- `spark.sql.shuffle.partitions` (default 200) is the starting number of tasks after each shuffle on both. On a laptop with a handful of cores, 200 tiny tasks would each pay scheduling overhead, which Adaptive Query Execution reduces by coalescing them, by default toward the default parallelism.<Ref name="sqlconf" /> See [Spark task scheduling latency](/wiki/Spark_task_scheduling_latency).
+- File scans split input by `spark.sql.files.maxPartitionBytes` (default 128 MB) on both, so a small table read on a laptop may be a single partition. That is the case [shuffle-free single-task execution](/wiki/Shuffle-free_single-task_execution) uses to remove the shuffle.<Ref name="sqlconf" /><Ref name="rule" />
+
+## Failures and elasticity
+
+A cluster has to survive the loss of an executor or a slow machine, so it retries tasks, relaunches slow tasks and can scale executors up and down. None of this applies inside one JVM. In local mode, Spark gives each task a single attempt unless the master URL asks for more (`local[K,F]`), does not start speculative copies of tasks, and does not use dynamic allocation even when it is enabled.<Ref name="sc" /><Ref name="tsi" /><Ref name="utils" /> A configuration that relies on retries to get past flaky tasks on a cluster will fail at the first error in local mode.
+
+## Example
+
+The same job, configured for a laptop and for a cluster:
+
+```bash
+# Laptop: one JVM with 8 GiB and all cores
+spark-submit --master "local[*]" \
+  --driver-memory 8g \
+  --conf spark.sql.shuffle.partitions=16 \
+  job.py
+
+# Cluster: memory and cores go to executors
+spark-submit --master yarn --deploy-mode cluster \
+  --driver-memory 4g \
+  --executor-memory 16g --executor-cores 4 \
+  --conf spark.dynamicAllocation.enabled=true \
+  --conf spark.sql.shuffle.partitions=400 \
+  job.py
+```
+
+The partition counts are illustrative; the right value depends on the data size and cores.
+
+## See also
+
+- [Spark local mode](/wiki/Spark_local_mode)
+- [Spark on a laptop](/wiki/Spark_on_a_laptop)
+- [Executor](/wiki/Executor)
+- [Spark memory management](/wiki/Spark_memory_management)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+
+## References
+
+<References />
