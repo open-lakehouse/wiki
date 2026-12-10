@@ -1,0 +1,131 @@
+---
+title: Spark Connect relations and expressions
+description: In the Spark Connect protocol of Apache Spark, a Relation is a Protocol Buffers message for one DataFrame operator and an Expression is a message for one column expression; together they encode an unresolved logical plan that the server resolves.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (relations.proto, expressions.proto, commands.proto, common.proto, SparkConnectPlanner.scala, SessionHolder.scala, config/Connect.scala, sql/catalyst ColumnResolutionHelper.scala, python/pyspark/sql/connect/plan.py, dataframe.py, expressions.py and session.py); relations.proto and expressions.proto at tags v3.4.0, v3.5.0 and v4.0.0; plans generated with pyspark-client 4.3.0
+infobox:
+  type: concept
+  also_known_as: Spark Connect plan messages, Relation proto, Expression proto
+  field: Distributed data processing, query planning
+  introduced: Apache Spark 3.4.0
+  key_parts: "`Relation` (`rel_type` oneof, `RelationCommon.plan_id`), `Expression` (`expr_type` oneof), unresolved attributes and functions, `extension` fields"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (`SparkConnectPlanner`)"
+  related: "[Spark Connect protocol](/wiki/Spark_Connect_protocol), [Spark Connect plugin](/wiki/Spark_Connect_plugin), [Spark Connect client](/wiki/Spark_Connect_client)"
+navbox: true
+---
+
+In the [Spark Connect protocol](/wiki/Spark_Connect_protocol) of [Apache Spark](/wiki/Apache_Spark), a **Relation** is a Protocol Buffers message for one DataFrame operator and an **Expression** is a message for one column expression; together they encode an unresolved logical plan that the server resolves.<Ref name="rel" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/relations.proto" title="relations.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="expr" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/expressions.proto" title="expressions.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A client builds a tree of relations, each holding its input relations and its expressions, and sends the tree in a `Plan`. The server's `SparkConnectPlanner` turns the tree into a Catalyst logical plan, and Spark's analyzer then resolves names, types and functions as it would for SQL.<Ref name="planner" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/planner/SparkConnectPlanner.scala" title="SparkConnectPlanner.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## What is a Relation?
+
+`Relation` is defined in `relations.proto`. It has a `common` field of type `RelationCommon` and a `oneof rel_type` that says which operator it is.<Ref name="rel" /> In Spark 4.3.0 the oneof is grouped by field number:
+
+| Field numbers | Group | Examples |
+|---|---|---|
+| 2 to 48 | DataFrame operators | `read`, `project`, `filter`, `join`, `set_op`, `sort`, `limit`, `aggregate`, `sql`, `local_relation`, `range`, `with_columns`, `repartition`, `map_partitions`, `group_map`, `with_watermark`, `as_of_join`, `with_relations`, `transpose`, `lateral_join` |
+| 90 to 92 | Missing-value functions | `fill_na`, `drop_na`, `replace` |
+| 100 to 107 | Statistics functions | `summary`, `crosstab`, `describe`, `cov`, `corr`, `approx_quantile`, `freq_items`, `sample_by` |
+| 200 | Catalog | `catalog` (marked "experimental / unstable" in the source) |
+| 300 | Machine learning | `ml_relation` |
+| 998 | Extension | `extension`, a `google.protobuf.Any` for [Spark Connect plugins](/wiki/Spark_Connect_plugin) |
+| 999 | Unknown | `unknown`, an empty message |
+
+Most operators hold their child in a field called `input`; a join has `left` and `right`. Leaves of the tree are relations that produce data without an input:<Ref name="rel" />
+
+- `Read` reads either a `NamedTable` (an unparsed table identifier with options) or a `DataSource` (an optional format, an optional DDL or JSON schema, options, paths and, for JDBC only, predicates). Its `is_streaming` flag marks a streaming read.
+- `SQL` carries a SQL query string and its parameters.
+- `LocalRelation` carries data from the client, serialized in the Arrow IPC streaming format, and an optional schema. Larger local data can instead be uploaded once as an artifact and referenced with `CachedLocalRelation`; see [Spark Connect result encoding](/wiki/Spark_Connect_result_encoding) and [Spark Connect artifacts](/wiki/Spark_Connect_artifacts).
+- `Range` produces the rows of `spark.range()`.
+- `CachedRemoteRelation` points to a DataFrame that the server already holds under an ID that it assigned, for example a checkpointed DataFrame or the batch DataFrame of a streaming `foreachBatch` function.<Ref name="pyconv" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/conversion.py" title="pyspark/sql/connect/conversion.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="feb" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/planner/StreamingForeachBatchHelper.scala" title="StreamingForeachBatchHelper.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## What does RelationCommon carry?
+
+`RelationCommon` holds metadata shared by all relations. In Spark 4.3.0 it has an optional `plan_id` ("a per-client globally unique id for a given connect plan"), an `origin` that records where in the user's program the operator was created, and a deprecated `source_info` string.<Ref name="rel" /> `Origin`, in `common.proto`, is either a `PythonOrigin` (a fragment name and a call site) or a `JvmOrigin` (line, position and stack information); the protocol describes it as keeping the origin of the operator "such as stacktrace".<Ref name="common" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/common.proto" title="common.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The PySpark client assigns plan IDs from a process-wide counter, one for each client-side plan node.<Ref name="pyplan" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/plan.py" title="pyspark/sql/connect/plan.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> On the server, the planner copies each relation's `plan_id` onto the Catalyst plan node it creates, as the tree node tag `LogicalPlan.PLAN_ID_TAG`.<Ref name="planner" />
+
+## What is an Expression?
+
+`Expression` is defined in `expressions.proto`. It has a `common` field (an `ExpressionCommon` with an `Origin`) and a `oneof expr_type`.<Ref name="expr" /> In Spark 4.3.0 the choices are:
+
+| Kind | Fields |
+|---|---|
+| Values | `literal` (typed constants, including arrays, maps and structs) |
+| Names | `unresolved_attribute`, `unresolved_star`, `unresolved_regex`, `unresolved_extract_value`, `unresolved_named_lambda_variable` |
+| Functions | `unresolved_function`, `call_function`, `lambda_function`, `window`, `common_inline_user_defined_function` (see [UDFs in Spark Connect](/wiki/UDFs_in_Spark_Connect)), `typed_aggregate_expression` |
+| SQL text | `expression_string`, a SQL expression parsed by the Catalyst parser |
+| Shape and type | `alias`, `cast`, `sort_order`, `update_fields`, `named_argument_expression` |
+| Other | `merge_action`, `subquery_expression`, `direct_shuffle_partition_id` |
+| Extension | `extension` (field 999), a `google.protobuf.Any` for plugins |
+
+## How are unresolved plans encoded?
+
+Spark Connect does not send resolved names, types or function implementations. A client does not need the catalog or the schema to build a plan, and the server checks everything at analysis time:<Ref name="expr" />
+
+- **Column names** are sent as `UnresolvedAttribute.unparsed_identifier`, a string that the server parses with the Catalyst parser and that follows Spark SQL identifier syntax, for example `` `order id` `` or `a.b`.
+- **Functions** are sent by name. `UnresolvedFunction` has `function_name`, `arguments`, `is_distinct` and `is_user_defined_function`; for a built-in function the server uses the name as given, and for a user-defined function it parses the name first. Operators are functions too: PySpark sends `col("id") % 2` as the function `%`. `CallFunction` calls a SQL function by its unparsed name.
+- **SQL fragments** such as `df.filter("id > 5")` are sent as `ExpressionString` and parsed on the server; PySpark turns a string condition into `F.expr(...)`, which becomes an `expression_string`.<Ref name="pydf" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/dataframe.py" title="pyspark/sql/connect/dataframe.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="pyexpr" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/expressions.py" title="pyspark/sql/connect/expressions.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- **Types** appear only where the user gives them, such as in a `cast`, a literal or a read schema, as `DataType` messages from `types.proto` or as DDL strings.
+
+Because nothing is resolved on the client, a typo in a column name is not caught when the DataFrame is built, only when the server analyzes the plan, at the next action or [AnalyzePlan](</wiki/AnalyzePlan_(Spark_Connect)>) call.
+
+`spark.sql()` is an exception to laziness. The PySpark client sends the query as a `SqlCommand` whose `input` is a `SQL` relation, and runs it at once. The protocol comment explains that the server evaluates a SQL command, such as DDL, immediately, while a query comes back as a relation that later DataFrame operations build on.<Ref name="cmd" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/commands.proto" title="commands.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="pysession" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py" title="pyspark/sql/connect/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## How do plan IDs resolve DataFrame columns?
+
+A column taken from a specific DataFrame, such as `orders["customer_id"]` in PySpark, carries that DataFrame's plan ID in `UnresolvedAttribute.plan_id`; a plain `col("customer_id")` does not.<Ref name="pydf" /> This lets the server tell apart columns with the same name from two sides of a self-join or a join of two related DataFrames.
+
+The server's planner tags the attribute with the plan ID, and Spark's analyzer resolves such attributes in a separate step. According to the comments in `ColumnResolutionHelper`, it searches the query plan top-down for the node with that plan ID, resolves the name against that node, and keeps only attributes still visible on the path to the root. It fails with `CANNOT_RESOLVE_DATAFRAME_COLUMN` if no node has the plan ID, and with `AMBIGUOUS_COLUMN_REFERENCE` if several candidates remain after its tie-breaking rules.<Ref name="colres" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/ColumnResolutionHelper.scala" title="ColumnResolutionHelper.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Example
+
+The `Relation` that pyspark-client 4.3.0 builds for `orders.join(customers, orders["customer_id"] == customers["id"])`, where both DataFrames come from `spark.read.table()`, looks like this in protobuf text format (plan IDs from a fresh process):
+
+```text
+common { plan_id: 2 }
+join {
+  left {
+    common { plan_id: 0 }
+    read { named_table { unparsed_identifier: "sales.orders" } }
+  }
+  right {
+    common { plan_id: 1 }
+    read { named_table { unparsed_identifier: "sales.customers" } }
+  }
+  join_condition {
+    unresolved_function {
+      function_name: "=="
+      arguments { unresolved_attribute { unparsed_identifier: "customer_id" plan_id: 0 is_metadata_column: false } }
+      arguments { unresolved_attribute { unparsed_identifier: "id" plan_id: 1 is_metadata_column: false } }
+    }
+  }
+  join_type: JOIN_TYPE_INNER
+}
+```
+
+The table names, column names and `==` are all unresolved; the `plan_id` on each attribute names the side of the join it belongs to.
+
+## Subqueries and shared plans
+
+Since Spark 4.0.0, a relation that refers to other DataFrames, for example through a scalar subquery built from a DataFrame, can be wrapped in `WithRelations`. It has a `root` relation and a list of `references`; references may refer to each other as long as they form no cycles.<Ref name="rel" /><Ref name="rel400" url="https://github.com/apache/spark/blob/v4.0.0/sql/connect/common/src/main/protobuf/spark/connect/relations.proto" title="relations.proto (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="rel350" url="https://github.com/apache/spark/blob/v3.5.0/connector/connect/common/src/main/protobuf/spark/connect/relations.proto" title="relations.proto (tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> PySpark builds a `WithRelations` node when an operator's expressions contain a subquery expression.<Ref name="pyplan" />
+
+Because a client sends the whole tree with every request, a DataFrame built in many steps is re-sent, and re-translated, each time. Since Spark 4.0.0, each server-side session keeps a cache of recently resolved logical plans, keyed by the relation message, so that a plan built step by step with several analyses does not have to be translated from scratch each time. Its size is set by `spark.connect.session.planCache.maxSize` (default 32) and it can be turned off with `spark.connect.session.planCache.enabled`; both settings are internal, and the source describes the cache as best-effort.<Ref name="connectconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="holder" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SessionHolder.scala" title="SessionHolder.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## History
+
+The Spark 3.4.0 protocol already had `Relation` with a plan ID in `RelationCommon`, `Expression` with unresolved attributes and functions, and the `extension` fields at numbers 998 (relations) and 999 (expressions).<Ref name="rel340" url="https://github.com/apache/spark/blob/v3.4.0/connector/connect/common/src/main/protobuf/spark/connect/relations.proto" title="relations.proto (tag v3.4.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="expr340" url="https://github.com/apache/spark/blob/v3.4.0/connector/connect/common/src/main/protobuf/spark/connect/expressions.proto" title="expressions.proto (tag v3.4.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Later releases added message types; `WithRelations`, for example, appears first at the v4.0.0 tag.<Ref name="rel400" />
+
+## See also
+
+- [Spark Connect protocol](/wiki/Spark_Connect_protocol)
+- [Spark Connect plugin](/wiki/Spark_Connect_plugin)
+- [AnalyzePlan (Spark Connect)](</wiki/AnalyzePlan_(Spark_Connect)>)
+- [UDFs in Spark Connect](/wiki/UDFs_in_Spark_Connect)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [Dataset (Spark)](</wiki/Dataset_(Spark)>)
+
+## References
+
+<References />
