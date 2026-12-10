@@ -22,6 +22,8 @@ import { visit } from "unist-util-visit";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 
+import { checkHome } from "../src/lib/home.ts";
+
 const ROOT = path.resolve(import.meta.dirname, "..");
 const DIRS: [dir: string, prefix: string][] = [
   ["wiki", ""],
@@ -85,6 +87,17 @@ const frontmatterSchema = z.strictObject({
   redirect: z.string().min(1).optional(),
   sort: z.string().min(1).optional(),
   toc: z.boolean().optional(),
+  // "Did you know …" on the Main Page: plain text that may hold inline links.
+  dyk: z
+    .string()
+    .min(1)
+    .max(300)
+    // A URL with parentheses goes in angle brackets, ](</wiki/A_(B)>); no other "<".
+    .refine(
+      (d) => !/\*\*|\{\{|\[\[|<|\?$/.test(d.replace(/\]\(<[^>]*>\)/g, "]()")),
+      "dyk must be plain text with inline links, without HTML or a final question mark",
+    )
+    .optional(),
 });
 
 const LEFTOVER = ["[[", "{{", "}}", "'''", "<ref", "__TOC__", "__NOTOC__", "#REDIRECT"];
@@ -141,6 +154,8 @@ const linkTo = (href: string, from: string) => {
     (missing.get(target) ?? missing.set(target, new Set()).get(target)!).add(from);
   }
 };
+const redirects = new Set<string>();
+const categoriesInUse = new Set<string>();
 let refCount = 0;
 let linkCount = 0;
 
@@ -158,8 +173,12 @@ for (const { file, key, dir } of files) {
       const parsed = frontmatterSchema.safeParse(parseYaml(fm[1]!));
       if (parsed.success) {
         data = parsed.data;
-        // Links in the infobox and the verified note are inline Markdown too.
-        const inline = [...Object.values(data.infobox ?? {}), data.verified?.against ?? ""];
+        if (data.redirect) redirects.add(key);
+        else for (const name of data.categories ?? []) categoriesInUse.add(pageKey(`Category:${name}`));
+        if (data.dyk && (dir !== "wiki" || data.redirect)) fail("dyk is only for articles");
+        if (data.dyk && !data.verified) fail("an article with dyk needs verified");
+        // Links in the infobox, the verified note and dyk are inline Markdown too.
+        const inline = [...Object.values(data.infobox ?? {}), data.verified?.against ?? "", data.dyk ?? ""];
         for (const value of inline) {
           for (const m of String(value).matchAll(/\]\((?:<(\/wiki\/[^>]+)>|(\/wiki\/[^)\s]+))\)/g)) {
             linkCount++;
@@ -246,6 +265,13 @@ for (const { file, key, dir } of files) {
   }
   if (refs && !hasReferences) warn("citations-without-references", key);
   if (dir === "wiki" && key !== "Main_Page" && data && !data.verified && !data.redirect) warn("article-without-verified", key);
+}
+
+// The Main Page's curated lists (src/lib/home.ts) must name real pages.
+for (const problem of checkHome((key) =>
+  redirects.has(key) ? "redirect" : pages.has(key) || categoriesInUse.has(key) ? "page" : "missing",
+)) {
+  failures.push(`src/lib/home.ts: ${problem}`);
 }
 
 const counts = DIRS.map(([dir]) => `${dir} ${files.filter((f) => f.dir === dir).length}`).join(", ");

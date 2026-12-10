@@ -54,6 +54,7 @@ navbox: true
 | `redirect` | no | The title of another page. The page has no body and sends readers there. |
 | `sort` | no | The key to sort the page by in category lists, such as `Zaharia, Matei`. |
 | `toc` | no | `false` hides the page's table of contents. |
+| `dyk` | no | A fact for the Main Page's "Did you know …", in plain text with inline Markdown links, written to follow "Did you know that" and without the final question mark: `"[Puffin](/wiki/Puffin_file_format) files start with the magic bytes PFA1"`. Only a fact the page itself states and cites. The Main Page shows the five most recently verified pages that have one, so the page needs `verified`. Quote the value. |
 
 Infobox values are inline Markdown, so they can hold links. Quote a value that
 starts with `[` or contains `: `.

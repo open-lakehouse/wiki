@@ -6,6 +6,9 @@
 import { fileURLToPath } from "node:url";
 
 import { defineCollection, defineConfig } from "@content-collections/core";
+import { toString } from "mdast-util-to-string";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 import { z } from "zod";
 
 import { historyFile, lastModified } from "./src/lib/git-dates.ts";
@@ -39,10 +42,34 @@ const pageSchema = z.object({
   redirect: z.string().optional(),
   sort: z.string().optional(),
   toc: z.boolean().optional(),
+  dyk: z.string().optional(),
   content: z.string(),
 });
 
 type PageDoc = z.infer<typeof pageSchema> & { _meta: { path: string; fileName: string } };
+
+const markdownParser = unified().use(remarkParse);
+
+// Fenced code is text, not components.
+const FENCE = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gm;
+
+/** The states of the page's <Status> lines, in order, without duplicates. */
+function statuses(content: string): string[] {
+  const states = [...content.replace(FENCE, "").matchAll(/<Status\b[^>]*\bstate="([^"]+)"/g)].map((m) => m[1]!.toLowerCase());
+  return [...new Set(states)];
+}
+
+/** The infobox's latest release, if its date is a real YYYY-MM-DD date. */
+function latestRelease(doc: PageDoc): { version: string; date: string } | undefined {
+  if (doc.infobox?.type !== "software") return undefined;
+  const raw = doc.infobox.latest_release_date;
+  const date = String(raw ?? "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) return undefined;
+  if (new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date) return undefined; // 2026-02-30
+  // As plain text: the infobox value is inline Markdown.
+  const version = toString(markdownParser.parse(String(doc.infobox.latest_release ?? "").replace(/<Ref\b[\s\S]*?(?:\/>|<\/Ref>)/g, ""))).trim();
+  return version ? { version, date } : undefined;
+}
 
 function infobox(doc: PageDoc): Infobox | undefined {
   if (!doc.infobox) return undefined;
@@ -84,7 +111,11 @@ function pages<Name extends string>(name: Name, directory: string, ns: Exclude<N
         redirect: doc.redirect ? parseTitle(doc.redirect).key : undefined,
         sort: doc.sort,
         toc: doc.toc ?? true,
-        links: outgoingLinks(doc.content, key),
+        /** "Did you know …": the fact as HTML, from inline Markdown. */
+        dykHtml: doc.dyk ? renderInline(doc.dyk) : undefined,
+        statuses: statuses(doc.content),
+        release: latestRelease(doc as PageDoc),
+        links: outgoingLinks([doc.content, doc.dyk ?? ""].join("\n"), key),
         words: wordCount(doc.content),
         /** Path from the repository root, for "Edit this page". */
         file: `src/content/${dir}/${fileName}.mdx`,
