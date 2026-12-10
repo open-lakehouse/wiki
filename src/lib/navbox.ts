@@ -434,6 +434,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["Structured logging (Spark)", "Structured logging"],
       ["Stored procedures (Spark SQL)", "Stored procedures"],
       ["Table constraints (Spark SQL)", "Table constraints"],
+      ["Row-level operations API (Spark)", "Row-level operations API"],
     ],
   },
   {
