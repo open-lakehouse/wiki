@@ -1,0 +1,145 @@
+---
+title: Structured logging (Spark)
+description: In Apache Spark, structured logging writes each log event as one JSON object with a timestamp, level, message, logger, exception and a context map of Mapped Diagnostic Context (MDC) keys, so that logs can be loaded and queried as a table with Spark SQL.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/configuration.md, docs/core-migration-guide.md, core/.../internal/config/package.scala, common/utils/.../util/LogUtils.scala, common/utils/.../internal/Logging.scala, common/utils-java/.../internal/LogKeys.java and MDC.java, SparkLayout.json, conf/log4j2-json-layout.properties.template, core/.../executor/Executor.scala, python/pyspark/logger/logger.py, python/pyspark/sql/tvf.py, SQLConf.scala, FunctionRegistry.scala, pythonLogicalOperators.scala), the default of spark.log.structuredLogging.enabled at v4.0.0-preview1, v4.0.0, v4.1.0 and v4.2.0, the Spark 4.0.0 and 4.1.0 release notes, and SPARK-47240, SPARK-50773, SPARK-48124, SPARK-53975, SPARK-53976 and SPARK-53977 in the ASF JIRA
+infobox:
+  type: concept
+  also_known_as: JSON logging, Structured Logging Framework
+  field: Observability, distributed data processing
+  introduced: Apache Spark 4.0.0 (SPARK-47240)
+  key_parts: "`spark.log.structuredLogging.enabled`, Log4j JSON Template Layout, MDC context map, `LogKeys`, `SPARK_LOG_SCHEMA`, `PySparkLogger`"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Spark event log](/wiki/Spark_event_log), [Spark UI](/wiki/Spark_UI), [Executor](/wiki/Executor)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark), **structured logging** writes each log event as one JSON object, with fields for the timestamp, level, message, logger and exception and a `context` map of Mapped Diagnostic Context (MDC) keys such as an executor or task ID. Spark 4.0.0 added it through the Structured Logging Framework SPIP (SPARK-47240); it is off by default and turned on with `spark.log.structuredLogging.enabled`.<Ref name="j47240" url="https://issues.apache.org/jira/browse/SPARK-47240" title="SPARK-47240: SPIP: Structured Logging Framework for Apache Spark" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="confdoc" url="https://spark.apache.org/docs/4.3.0/configuration.html#structured-logging" title="Spark Configuration: Configuring Logging (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Because every line has the same shape, logs from the driver and executors can be read with Spark's JSON data source and queried with SQL, instead of being searched as free text.
+
+Structured logs are the application's log4j output. They are separate from the [Spark event log](/wiki/Spark_event_log), which records listener events (jobs, stages, tasks) for the [Spark History Server](/wiki/Spark_History_Server).
+
+## How do you turn it on?
+
+`spark.log.structuredLogging.enabled` is a Spark configuration added in 4.0.0, with a default of `false`. When true, Spark logs are JSON lines with MDC; when false, they are plain text without MDC. The setting does not apply to interactive shells: `spark-shell`, `spark-sql` and the PySpark shell.<Ref name="pkg" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/package.scala" title="core/.../internal/config/package.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```bash
+spark-submit --conf spark.log.structuredLogging.enabled=true app.py
+```
+
+Spark ships two log4j templates in `conf/`: `log4j2.properties.template` for plain text and `log4j2-json-layout.properties.template` for structured logs. The JSON template uses Log4j's `JsonTemplateLayout` with Spark's event template `SparkLayout.json`, and can be copied to `conf/log4j2.properties` for further changes.<Ref name="confdoc" /><Ref name="tmpl" url="https://github.com/apache/spark/blob/v4.3.0/conf/log4j2-json-layout.properties.template" title="log4j2-json-layout.properties.template (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+### Why it is off by default
+
+The SPIP proposed changing the default log format from plain text to JSON.<Ref name="j47240" /> The 4.0.0 previews did so: the default was `true` at the v4.0.0-preview1 tag.<Ref name="pkgp1" url="https://github.com/apache/spark/blob/v4.0.0-preview1/core/src/main/scala/org/apache/spark/internal/config/package.scala" title="core/.../internal/config/package.scala (v4.0.0-preview1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Before the 4.0.0 release, SPARK-50773 turned it off again after a discussion on the dev mailing list, giving two reasons: JSON logs are verbose and hard for people to read, and structured logs bring little benefit without a pipeline that collects them from the driver and executors.<Ref name="j50773" url="https://issues.apache.org/jira/browse/SPARK-50773" title="SPARK-50773: Disable structured logging by default" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The default is `false` at the v4.0.0, v4.1.0, v4.2.0 and v4.3.0 tags.<Ref name="pkg" />
+
+## What does a log line contain?
+
+`SparkLayout.json` defines the fields:<Ref name="layout" url="https://github.com/apache/spark/blob/v4.3.0/common/utils-java/src/main/resources/org/apache/spark/SparkLayout.json" title="SparkLayout.json (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Field | Content |
+|---|---|
+| `ts` | Timestamp, `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` in UTC |
+| `level` | Log level name, such as `INFO` or `ERROR` |
+| `msg` | The message text |
+| `context` | The MDC map: key-value pairs attached to the event |
+| `exception` | `class`, `msg` and a `stacktrace` array of `class`, `method`, `file` and `line` |
+| `logger` | The short logger name (the class name without its package) |
+
+A line that an executor writes when a task finishes has this shape (wrapped for reading; the values are illustrative). The executor logs the message with `TASK_NAME` and `NUM_BYTES` as MDC values, so both also appear in `context`:<Ref name="executor" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/executor/Executor.scala" title="Executor.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```json
+{"ts":"2026-12-10T09:15:02.114Z","level":"INFO",
+ "msg":"Finished task 3.0 in stage 7.0 (TID 41). 1834 bytes result sent to driver",
+ "context":{"task_name":"task 3.0 in stage 7.0 (TID 41)","num_bytes":"1834"},
+ "logger":"Executor"}
+```
+
+## MDC keys and LogKeys
+
+Mapped Diagnostic Context is a log4j feature: a map of values attached to log events. In Spark's framework, code passes values to a log message through a `log"..."` string interpolator and wraps each value in `MDC(key, value)`; the key is a member of the `LogKeys` enum, and Spark puts it into the context map under its lower-case name.<Ref name="logging" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/scala/org/apache/spark/internal/Logging.scala" title="common/utils/.../internal/Logging.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="mdc" url="https://github.com/apache/spark/blob/v4.3.0/common/utils-java/src/main/java/org/apache/spark/internal/MDC.java" title="MDC.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> For example, a call in the executor reads:<Ref name="executor" />
+
+```scala
+logInfo(log"Session ${MDC(SESSION_ID, sessionUUID)} un-evicted, " +
+  log"still in use by ${MDC(LogKeys.COUNT, refCount)} task(s)")
+```
+
+The same value then appears in the plain message and as `"session_id"` in the `context` map. At v4.3.0, `LogKeys` defines several hundred keys, among them `APP_ID`, `EXECUTOR_ID`, `STAGE_ID`, `TASK_NAME` and `QUERY_ID`.<Ref name="logkeys" url="https://github.com/apache/spark/blob/v4.3.0/common/utils-java/src/main/java/org/apache/spark/internal/LogKeys.java" title="LogKeys.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Two MDC details are visible in plain text logs too. Since Spark 4.0, the MDC key for the task name is `task_name` instead of `mdc.taskName`; setting `spark.log.legacyTaskNameMdc.enabled` to `true` restores the old key.<Ref name="migration" url="https://spark.apache.org/docs/4.3.0/core-migration-guide.html" title="Migration Guide: Spark Core (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Plain text logs omit MDC unless the `PatternLayout` asks for it, for example with `%X{task_name}`, and applications can add their own MDC values with `spark.sparkContext.setLocalProperty("key", "value")`.<Ref name="confdoc" />
+
+## How do you query logs as a table?
+
+Spark provides the schema of its JSON logs as `SPARK_LOG_SCHEMA`, a DDL string, in Scala (`org.apache.spark.util.LogUtils`, since 4.0.0) and in Python (`pyspark.logger`). In `spark-shell` and the PySpark shell it is already imported.<Ref name="logutils" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/scala/org/apache/spark/util/LogUtils.scala" title="LogUtils.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="confdoc" />
+
+```text
+ts TIMESTAMP, level STRING, msg STRING, context MAP<STRING, STRING>,
+exception STRUCT<class STRING, msg STRING,
+  stacktrace ARRAY<STRUCT<class STRING, method STRING, file STRING, line STRING>>>,
+logger STRING
+```
+
+With the logs collected into one location, a query such as the following counts errors per logger:<Ref name="confdoc" /><Ref name="logutils" />
+
+```python
+from pyspark.logger import SPARK_LOG_SCHEMA
+
+logs = spark.read.schema(SPARK_LOG_SCHEMA).json("path/to/logs")
+logs.createOrReplaceTempView("spark_logs")
+
+spark.sql("""
+  SELECT logger, count(*) AS errors
+  FROM spark_logs
+  WHERE level = 'ERROR'
+  GROUP BY logger
+  ORDER BY errors DESC
+""").show()
+```
+
+Spark itself does not gather the log files of the driver and executors into one place; that is the job of the cluster manager or a log pipeline, which is one of the reasons SPARK-50773 gave for keeping structured logging off by default.<Ref name="j50773" />
+
+## Structured logging in PySpark
+
+`pyspark.logger.PySparkLogger`, added in 4.0.0, is a subclass of Python's `logging.Logger` that writes the same JSON shape: `ts`, `level`, `logger`, `msg`, `context` and, for exceptions, `exception` with a stack trace. Keyword arguments passed to a log call become entries in `context`.<Ref name="pylogger" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/logger/logger.py" title="pyspark/logger/logger.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```python
+import logging
+from pyspark.logger import PySparkLogger
+
+logger = PySparkLogger.getLogger("etl")
+logger.setLevel(logging.INFO)
+logger.info("Loaded batch", table="orders", rows="1200")
+# {"ts": "...", "level": "INFO", "logger": "etl", "msg": "Loaded batch",
+#  "context": {"table": "orders", "rows": "1200"}}
+```
+
+Spark 4.1.0 added logging from Python workers (SPARK-53975), extended to pandas and Arrow UDFs and to UDTFs (SPARK-53976, SPARK-53977).<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> With the SQL configuration `spark.sql.pyspark.worker.logging.enabled` (default `false`, since 4.1.0), messages that UDF code writes with Python's `logging` module are collected, and the table function `python_worker_logs()` returns them with the columns of `SPARK_LOG_SCHEMA`; the context includes the UDF's `func_name`.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pyops" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala" title="pythonLogicalOperators.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="tvf" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/tvf.py" title="pyspark/sql/tvf.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```python
+import logging
+import pyspark.sql.functions as sf
+
+@sf.udf("string")
+def my_udf(x):
+    logging.getLogger("my_custom_logger").warning("This is a warning")
+    return str(x)
+
+spark.conf.set("spark.sql.pyspark.worker.logging.enabled", "true")
+spark.range(1).select(my_udf("id")).collect()
+spark.tvf.python_worker_logs().select("level", "msg", "context", "logger").show(truncate=False)
+```
+
+The example follows the `python_worker_logs` docstring at v4.3.0.<Ref name="tvf" />
+
+## See also
+
+- [Spark event log](/wiki/Spark_event_log)
+- [Spark UI](/wiki/Spark_UI)
+- [Spark History Server](/wiki/Spark_History_Server)
+- [Spark listener](/wiki/Spark_listener)
+- [Python UDF profiling (Spark)](</wiki/Python_UDF_profiling_(Spark)>)
+
+## References
+
+<References />
