@@ -1,0 +1,152 @@
+---
+title: Python API (Spark Declarative Pipelines)
+description: The Python API of Spark Declarative Pipelines is the pyspark.pipelines module, whose decorators and functions declare a pipeline's streaming tables, materialized views, temporary views, flows and sinks.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; python/pyspark/pipelines/__init__.py at tags v4.1.0, v4.2.0 and v4.3.0 of apache/spark, and api.py, cli.py and block_session_mutations.py at v4.3.0; SPARK-52851, SPARK-53802, SPARK-54020 and SPARK-56651
+infobox:
+  type: concept
+  also_known_as: pyspark.pipelines, dp
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: "@dp.table, @dp.materialized_view, @dp.temporary_view, @dp.append_flow, dp.create_streaming_table, dp.create_sink, dp.create_auto_cdc_flow"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (PySpark)"
+  related: "[SQL syntax (Spark Declarative Pipelines)](</wiki/SQL_syntax_(Spark_Declarative_Pipelines)>), [Flow (Spark Declarative Pipelines)](</wiki/Flow_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+The **Python API** of [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) is the `pyspark.pipelines` module of [PySpark](/wiki/PySpark), whose decorators and functions declare a pipeline's [streaming tables](/wiki/Streaming_table), [materialized views](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>), [temporary views](</wiki/Temporary_view_(Spark_Declarative_Pipelines)>), [flows](</wiki/Flow_(Spark_Declarative_Pipelines)>) and [sinks](</wiki/Sink_(Spark_Declarative_Pipelines)>).<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The guide recommends importing it as `dp`, with `from pyspark import pipelines as dp`.<Ref name="guide" /> The functions only register definitions; the [spark-pipelines CLI](/wiki/Spark-pipelines_CLI) imports the files that call them and then runs the resulting pipeline.<Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## What the module exports
+
+At the v4.3.0 tag, `pyspark.pipelines` exports seven names:<Ref name="init" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/__init__.py" title="python/pyspark/pipelines/__init__.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Name | Kind | Declares | Since |
+|---|---|---|---|
+| `table` | Decorator | A streaming table and its flow | 4.1.0 |
+| `materialized_view` | Decorator | A materialized view and its flow | 4.1.0 |
+| `temporary_view` | Decorator | A temporary view and its flow | 4.1.0 |
+| `append_flow` | Decorator | A flow into an existing streaming table or sink | 4.1.0 |
+| `create_streaming_table` | Function | A streaming table without a query | 4.1.0 |
+| `create_sink` | Function | A sink | 4.1.0 |
+| `create_auto_cdc_flow` | Function | An AUTO CDC flow into a streaming table | 4.2.0 |
+
+The first six are exported at the v4.1.0 tag; `create_auto_cdc_flow` first appears at the v4.2.0 tag, added in SPARK-56651.<Ref name="init410" url="https://github.com/apache/spark/blob/v4.1.0/python/pyspark/pipelines/__init__.py" title="python/pyspark/pipelines/__init__.py (Apache Spark v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="init420" url="https://github.com/apache/spark/blob/v4.2.0/python/pyspark/pipelines/__init__.py" title="python/pyspark/pipelines/__init__.py (Apache Spark v4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://issues.apache.org/jira/browse/SPARK-56651" title="SPARK-56651: Add AutoCDC Python API" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The module has no data quality API; [expectations](</wiki/Expectations_(Spark_Declarative_Pipelines)>) are a feature of a vendor product built on SDP, not of Apache Spark.<Ref name="init" />
+
+## Dataset decorators
+
+`table`, `materialized_view` and `temporary_view` decorate a function that returns a DataFrame. Each works with or without parentheses: `@dp.table` and `@dp.table(name="t")` are both valid. The dataset, and its flow, take the function's name unless `name` is given.<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> All arguments are keyword-only. The signatures at the v4.3.0 tag, with every argument defaulting to `None`, are:<Ref name="api" />
+
+```python
+table(query_function=None, *, name=None, comment=None, spark_conf=None,
+      table_properties=None, partition_cols=None, cluster_by=None,
+      schema=None, format=None)
+
+materialized_view(query_function=None, *, name=None, comment=None, spark_conf=None,
+                  table_properties=None, partition_cols=None, cluster_by=None,
+                  schema=None, format=None)
+
+temporary_view(query_function=None, *, name=None, comment=None, spark_conf=None)
+```
+
+| Argument | Type | Meaning |
+|---|---|---|
+| `name` | `str` | Dataset name; defaults to the function's name |
+| `comment` | `str` | Description of the dataset |
+| `spark_conf` | `dict[str, str]` | Spark settings while the dataset's query runs; override pipeline and cluster settings |
+| `table_properties` | `dict[str, str]` | Properties set on the table |
+| `partition_cols` | `list[str]` | Partition columns |
+| `cluster_by` | `list[str]` | Clustering columns |
+| `schema` | `StructType` or `str` | Explicit schema, as a `StructType` or a DDL string such as `"a INT, b STRING"` |
+| `format` | `str` | Table format, for example `"parquet"` |
+
+`query_function` is passed by Python when the decorator is used without parentheses and is not meant to be passed by hand.<Ref name="api" /> In the v4.3.0 source, the typed overloads of `table` and `materialized_view` do not list `format`, although the functions accept it, so a static type checker may flag the argument.<Ref name="api" /> Support for a DDL string as `schema` was added in SPARK-53802 for Spark 4.1.0.<Ref url="https://issues.apache.org/jira/browse/SPARK-53802" title="SPARK-53802: Support string values for user-specified schema in SDP tables" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+`@dp.table` expects a streaming DataFrame (from `spark.readStream`), `@dp.materialized_view` a batch DataFrame, and `@dp.temporary_view` either.<Ref name="guide" />
+
+## Flows and sinks
+
+```python
+append_flow(*, target, name=None, spark_conf=None)
+
+create_streaming_table(name, *, comment=None, table_properties=None,
+                       partition_cols=None, cluster_by=None, schema=None, format=None)
+
+create_sink(name, format, options=None)
+
+create_auto_cdc_flow(target, source, keys, sequence_by, apply_as_deletes=None,
+                     column_list=None, except_column_list=None,
+                     stored_as_scd_type=None, name=None, *,
+                     track_history_column_list=None,
+                     track_history_except_column_list=None, spark_conf=None)
+```
+
+Source: `api.py` at tag v4.3.0.<Ref name="api" />
+
+- **`append_flow`** decorates a function returning a streaming DataFrame; `target` is required and the flow's name defaults to the function's name. See [Append flow](</wiki/Append_flow_(Spark_Declarative_Pipelines)>).
+- **`create_streaming_table`** declares a streaming table with no query, for append or AUTO CDC flows to write to.
+- **`create_sink`** declares a sink with a Structured Streaming `format` and its `options`. See [Sink](</wiki/Sink_(Spark_Declarative_Pipelines)>).
+- **`create_auto_cdc_flow`** declares an AUTO CDC flow. `keys` and the column lists take unqualified column names or `Column` objects; `sequence_by` and `apply_as_deletes` take a SQL expression string or a `Column`; `stored_as_scd_type` is `1`, `2`, `"1"` or `"2"`, and the track-history lists require type 2. See [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>).
+
+An earlier `once` argument of `append_flow` was removed before Spark 4.1.0, because the server did not implement it.<Ref url="https://issues.apache.org/jira/browse/SPARK-52851" title="SPARK-52851: Remove public APIs for append once flows" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Rules for pipeline files
+
+**The session.** Since Spark 4.2, SDP injects `spark` into each pipeline file. In Spark 4.1 each file had to assign `spark = SparkSession.active()`, which still works; another way to obtain a session, such as `SparkSession.builder.config(...).getOrCreate()`, is blocked because it changes session configuration. A module-level annotation `spark: SparkSession` gives editors the type without assigning it.<Ref name="guide" />
+
+**No session mutations.** While a pipeline file is imported, these session methods raise `SESSION_MUTATION_IN_DECLARATIVE_PIPELINE`: `spark.conf.set`, `spark.catalog.setCurrentCatalog` and `setCurrentDatabase`, the methods that create or drop temporary and global temporary views, and UDF registration through `spark.udf.register`, `registerJavaFunction` and `registerJavaUDAF`.<Ref name="block" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/block_session_mutations.py" title="python/pyspark/pipelines/block_session_mutations.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+**Only definitions in dataset functions.** SDP evaluates the code that defines a pipeline several times during planning and runs. A dataset function must return a `pyspark.sql.DataFrame` and should contain only the code that defines it; it must not save or write data. The guide lists `collect()`, `count()`, `pivot()`, `toPandas()`, `save()`, `saveAsTable()`, `start()` and `toTable()` as operations never to use in SDP code.<Ref name="guide" /> Queries written with `spark.sql("SELECT ...")` are allowed inside query functions since SPARK-54020, in Spark 4.1.0.<Ref url="https://issues.apache.org/jira/browse/SPARK-54020" title="SPARK-54020: Support spark.sql('SELECT ...') inside Pipelines query functions" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+**Loops.** Datasets can be declared in a Python `for` loop, for example one table per region. The guide advises that the list the loop iterates over only ever grows.<Ref name="guide" />
+
+**Reading datasets.** A function reads another dataset of the pipeline by name, with `spark.table("name")` for a batch read or `spark.readStream.table("name")` for a streaming read, the same way it reads a table outside the pipeline.<Ref name="guide" />
+
+## Example
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+from pyspark.sql.functions import col
+
+@dp.table(comment="Raw orders from Kafka")
+def orders() -> DataFrame:
+    return (
+        spark.readStream.format("kafka")
+        .option("kafka.bootstrap.servers", "localhost:9092")
+        .option("subscribe", "orders")
+        .load()
+    )
+
+@dp.temporary_view
+def parsed_orders() -> DataFrame:
+    return spark.readStream.table("orders").select(
+        col("key").cast("string").alias("order_id"),
+        col("value").cast("string").alias("payload"),
+        col("timestamp"),
+    )
+
+@dp.table
+def orders_clean() -> DataFrame:
+    return spark.readStream.table("parsed_orders").where(col("order_id").isNotNull())
+
+@dp.materialized_view(name="orders_per_day", cluster_by=["day"])
+def orders_per_day_mv() -> DataFrame:
+    return (
+        spark.table("orders_clean")
+        .groupBy(col("timestamp").cast("date").alias("day"))
+        .count()
+    )
+```
+
+## See also
+
+- [SQL syntax (Spark Declarative Pipelines)](</wiki/SQL_syntax_(Spark_Declarative_Pipelines)>)
+- [Flow (Spark Declarative Pipelines)](</wiki/Flow_(Spark_Declarative_Pipelines)>)
+- [Pipeline project (Spark Declarative Pipelines)](</wiki/Pipeline_project_(Spark_Declarative_Pipelines)>)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+
+## References
+
+<References />
