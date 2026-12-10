@@ -1,0 +1,95 @@
+---
+title: Spark Connect sessions
+description: "A Spark Connect session is the server-side state that a Spark Connect server keeps for one client session, identified by a user ID and a client-chosen session UUID: an isolated Spark session with its own SQL configuration, temporary views, functions, artifacts and running operations."
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (base.proto, SparkConnectSessionManager.scala, SessionHolder.scala, SparkConnectReleaseSessionHandler.scala, config/Connect.scala, classic SparkSession.scala, BaseSessionStateBuilder.scala, ArtifactManager.scala, the PySpark client core.py and session.py, the Scala client SparkSession.scala, sql/connect/docs/client-connection-string.md, docs/spark-connect-overview.md and docs/monitoring.md), and base.proto at tags v3.4.0, v3.5.0, v4.0.0, v4.1.0 and v4.2.0
+infobox:
+  type: concept
+  also_known_as: Spark Connect session, server-side session
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 3.4.0
+  key_parts: "`session_id` (UUID), `user_context.user_id`, server-side session ID, `SessionHolder`, `ReleaseSession` and `CloneSession` RPCs, inactivity timeout"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (`SparkConnectSessionManager`)"
+  related: "[Spark Connect server](/wiki/Spark_Connect_server), [SparkSession](/wiki/SparkSession), [Spark Connect artifacts](/wiki/Spark_Connect_artifacts), [Spark Connect protocol](/wiki/Spark_Connect_protocol)"
+navbox: true
+---
+
+A **Spark Connect session** is the server-side state that a [Spark Connect server](/wiki/Spark_Connect_server) keeps for one client session, identified by a user ID and a client-chosen session UUID: an isolated Spark session with its own SQL configuration, temporary views, functions, artifacts and running operations.<Ref name="mgr" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectSessionManager.scala" title="SparkConnectSessionManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Every request of the [Spark Connect protocol](/wiki/Spark_Connect_protocol) names its session, and the server creates the session on the first request that uses a new ID. Many clients can therefore share one Spark driver without seeing each other's temporary state, while they still share its cluster, catalog and cache.<Ref name="overview" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## How is a session identified?
+
+Each request message carries a `session_id` and a `user_context` with a `user_id`. The protocol asks for the session ID to be a UUID string, and the server keys its sessions by the pair (user ID, session ID).<Ref name="base" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="holder" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SessionHolder.scala" title="SessionHolder.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A session ID that is not a valid UUID is rejected with the error `INVALID_HANDLE.FORMAT`.<Ref name="mgr" />
+
+The client chooses both values. The PySpark client generates a random UUID for each new client unless the connection string has a `session_id` parameter, and it takes the user ID from the connection string, from the builder, or from the `SPARK_USER` or `USER` environment variable.<Ref name="pycore" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/core.py" title="pyspark/sql/connect/client/core.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="connstr" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/docs/client-connection-string.md" title="Connecting to Spark Connect using Clients (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The open source server does not check the user ID against an identity, so the user ID scopes sessions but is not by itself an authentication mechanism; see [Spark Connect authentication](/wiki/Spark_Connect_authentication).
+
+### Server-side session ID
+
+Because a client picks its own session ID, it cannot tell from the ID alone whether the server still holds the same session, for example after a server restart. Since Spark 4.0.0, every response carries a `server_side_session_id`, and requests may carry the last value the client saw as `client_observed_server_side_session_id`.<Ref name="base" /><Ref name="base400" url="https://github.com/apache/spark/blob/v4.0.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The server-side value is the UUID of the underlying Spark session, which is always different from the client's session ID. If the two values do not match, the server fails the request with `INVALID_HANDLE.SESSION_CHANGED`.<Ref name="holder" /><Ref name="mgr" /> The PySpark client also checks each response and, on a mismatch, marks itself closed and asks the user to create a new session, so that a query is not run in a fresh session that has lost its temporary views and settings.<Ref name="pycore" />
+
+## What state does a session hold?
+
+On the server, each session is a `SessionHolder` that wraps a Spark session created with `newSession()` from the server's base session.<Ref name="mgr" /> The Spark session holds the session state proper, and the holder adds Spark Connect bookkeeping:<Ref name="holder" />
+
+- runtime SQL configuration, temporary views, temporary functions and the current catalog and database, as in any [SparkSession](/wiki/SparkSession);
+- uploaded artifacts and the class loader built from them (see [Spark Connect artifacts](/wiki/Spark_Connect_artifacts));
+- the IDs of active and recently finished operations, used by [ExecutePlan](</wiki/ExecutePlan_(Spark_Connect)>), interrupts and [reattachable execution](</wiki/Reattachable_execution_(Spark_Connect)>);
+- a cache of recent errors for `FetchErrorDetails`, a cache of resolved plans for [AnalyzePlan](</wiki/AnalyzePlan_(Spark_Connect)>), and DataFrames cached by ID;
+- streaming query listeners, `foreachBatch` workers, machine learning objects and [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) graphs and executions started from the session.
+
+State backed by the shared `SparkContext` is not per session. The Spark Connect overview lists the persistent catalog and warehouse, global temporary views and cached datasets as shared by all sessions, while temporary views, runtime SQL configurations and session artifacts are per session.<Ref name="overview" /> All sessions also run on the same driver and executors. The configuration table and deployment details are on the [Spark Connect server](/wiki/Spark_Connect_server) page.
+
+## How long does a session live?
+
+A session ends in one of two ways.<Ref name="mgr" /><Ref name="conf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+- **Release.** The client calls the `ReleaseSession` RPC, added at the v4.0.0 tag. The server closes the session: it removes artifacts, stops the session's streaming queries and listeners, removes its executions and ML cache, and stops its pipelines. Releasing a session that does not exist is a no-op.<Ref name="base" /><Ref name="release" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectReleaseSessionHandler.scala" title="SparkConnectReleaseSessionHandler.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> `spark.stop()` in PySpark and `close()` in the Scala client call it; PySpark's `stop()` releases only this session and does not stop the server, which may serve other clients.<Ref name="pysession" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py" title="pyspark/sql/connect/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="scalasession" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/SparkSession.scala" title="SparkSession.scala (Spark Connect Scala client, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- **Inactivity timeout.** A maintenance thread, run every `spark.connect.session.manager.maintenanceInterval` (default 30 seconds), closes sessions that have received no RPC for `spark.connect.session.manager.defaultSessionTimeout` (default 60 minutes; `-1` never expires). Both are internal static settings added in Spark 4.0.0.<Ref name="conf" /><Ref name="mgr" />
+
+A closed session is remembered as a tombstone, so a later request with the same user and session ID fails with `INVALID_HANDLE.SESSION_CLOSED` instead of silently creating an empty session. The tombstone cache holds `spark.connect.session.manager.closedSessionsTombstonesSize` entries (default 1000, internal).<Ref name="mgr" /><Ref name="conf" /> `ReleaseSessionRequest` has an `allow_reconnect` flag that skips the tombstone; the protocol warns that a reconnected session may have lost its temporary views, temporary functions and current catalog.<Ref name="base" /><Ref name="release" />
+
+## Cloning a session
+
+The `CloneSession` RPC, first present at the v4.1.0 tag, creates a new server-side session with a copy of the source session's state: SQL configuration, temporary views, registered functions and catalog state. After the clone, changes in either session do not affect the other. The request may name the new session's UUID; otherwise the server generates one.<Ref name="base" /><Ref name="base410" url="https://github.com/apache/spark/blob/v4.1.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.1.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The server uses the Spark session's internal `cloneSession()`, which also copies the artifact manager, so uploaded JARs and files are copied to the new session.<Ref name="classic" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/classic/SparkSession.scala" title="SparkSession.scala (classic, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="artifactmgr" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/artifact/ArtifactManager.scala" title="ArtifactManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A target ID that already exists or was already closed is rejected with an `INVALID_CLONE_SESSION_REQUEST` error.<Ref name="mgr" /> Both clients expose it as a developer API: `spark.cloneSession(new_session_id=None)` in PySpark and `spark.cloneSession()` or `spark.cloneSession(sessionId)` in Scala.<Ref name="pysession" /><Ref name="scalasession" />
+
+## Sharing a session between clients
+
+Two clients that send the same user ID and session ID use the same server-side session. The connection string reference describes this as a way to share a session, even between clients in different languages.<Ref name="connstr" /> Both then see the same temporary views and configuration, and a release by one client ends the session for both.
+
+## Inspecting sessions
+
+Since Spark 4.3.0 the driver's REST API lists Spark Connect sessions at `/applications/[app-id]/connect/sessions` and shows one at `/applications/[app-id]/connect/sessions/[session-id]?userId=[user-id]`, where the user ID is passed as unpadded base64url. Matching endpoints list and describe operations.<Ref name="monitoring" url="https://github.com/apache/spark/blob/v4.3.0/docs/monitoring.md" title="Monitoring and Instrumentation (docs/monitoring.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Example
+
+Two PySpark clients share one session by fixing its ID in the connection string; a temporary view created by the first is visible to the second:
+
+```python
+import uuid
+from pyspark.sql import SparkSession
+
+sid = str(uuid.uuid4())
+url = f"sc://localhost:15002/;user_id=alice;session_id={sid}"
+
+a = SparkSession.builder.remote(url).create()
+a.range(3).createOrReplaceTempView("t")
+
+b = SparkSession.builder.remote(url).create()
+b.sql("SELECT count(*) FROM t").show()   # same server-side session
+
+c = a.cloneSession()                     # independent copy (Spark 4.1+)
+a.stop()                                 # releases the shared session
+```
+
+## See also
+
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [SparkSession](/wiki/SparkSession)
+- [Spark Connect artifacts](/wiki/Spark_Connect_artifacts)
+- [Reattachable execution (Spark Connect)](</wiki/Reattachable_execution_(Spark_Connect)>)
+- [Spark Connect authentication](/wiki/Spark_Connect_authentication)
+
+## References
+
+<References />
