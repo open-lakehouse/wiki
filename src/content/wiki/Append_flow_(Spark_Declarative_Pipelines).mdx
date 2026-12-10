@@ -1,0 +1,108 @@
+---
+title: Append flow (Spark Declarative Pipelines)
+description: In Spark Declarative Pipelines, an append flow is a streaming flow declared separately from its target, which appends the result of its query to a streaming table or sink. Several append flows can write to one streaming table.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/api.py, SqlBaseParser.g4, SparkSqlParser.scala and AstBuilder.scala, and in sql/pipelines SqlGraphRegistrationContext.scala, CoreDataflowNodeProcessor.scala, GraphValidations.scala, SystemMetadata.scala and the SQL pipeline test suites; SPARK-52851 and SPARK-62473
+infobox:
+  type: concept
+  also_known_as: append_flow, CREATE FLOW ... INSERT INTO
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: Target streaming table or sink, streaming query, flow name, checkpoint
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Flow (Spark Declarative Pipelines)](</wiki/Flow_(Spark_Declarative_Pipelines)>), [Streaming table](/wiki/Streaming_table), [Sink (Spark Declarative Pipelines)](</wiki/Sink_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), an **append flow** is a streaming [flow](</wiki/Flow_(Spark_Declarative_Pipelines)>) declared separately from its target, which appends the result of its query to a [streaming table](/wiki/Streaming_table) or a [sink](</wiki/Sink_(Spark_Declarative_Pipelines)>).<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It is written with `@dp.append_flow` in Python or `CREATE FLOW ... AS INSERT INTO` in SQL. Its main use is fan-in: several append flows can write to one streaming table, for example to merge regional feeds into one table.<Ref name="guide" />
+
+## Python: append_flow
+
+At the v4.3.0 tag, the decorator's signature is:<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```python
+append_flow(*, target: str, name: str | None = None, spark_conf: dict[str, str] | None = None)
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `target` | (required) | Name of the dataset or sink the flow writes to |
+| `name` | The decorated function's name | Name of the flow |
+| `spark_conf` | None | Spark settings applied while the flow runs; they override settings for the destination, the pipeline or the cluster |
+
+All parameters are keyword-only, and the decorated function must return a streaming DataFrame.<Ref name="api" /><Ref name="guide" /> An earlier `once` argument, for a flow that runs a single time, was removed before Spark 4.1.0 because the server did not implement it.<Ref name="jira52851" url="https://issues.apache.org/jira/browse/SPARK-52851" title="SPARK-52851: Remove public APIs for append once flows" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## SQL: CREATE FLOW ... INSERT INTO
+
+The SQL grammar at the v4.3.0 tag defines the statement as `CREATE FLOW name [COMMENT 'text'] AS` followed by an `INSERT INTO` clause and a query.<Ref name="grammar" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The pipeline's SQL registrar restricts the `INSERT INTO` part:<Ref name="sqlreg" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SqlGraphRegistrationContext.scala" title="SqlGraphRegistrationContext.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+- It must be `INSERT INTO ... BY NAME`; otherwise registration fails with "Only INSERT INTO by name flows supported."
+- `INSERT OVERWRITE`, a partition spec, a column list and `IF NOT EXISTS` are rejected.
+- The flow name must be a single identifier (`MULTIPART_FLOW_NAME_NOT_SUPPORTED`).
+
+The programming guide's example writes `CREATE FLOW append_customers_us_west AS INSERT INTO customers_us SELECT * FROM STREAM(customers_us_west);`, without `BY NAME`.<Ref name="guide" /> In the v4.3.0 source, the parser sets the by-name flag only when `BY NAME` is written, and the pipeline SQL tests all use `INSERT INTO ... BY NAME`.<Ref name="astbuilder" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/parser/AstBuilder.scala" title="AstBuilder.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sqltests" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/test/scala/org/apache/spark/sql/pipelines/graph/SqlPipelineSuite.scala" title="SqlPipelineSuite.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Multiple flows to one target
+
+A streaming table that several append flows feed is declared without a query, with `dp.create_streaming_table("name")` or `CREATE STREAMING TABLE name;`, and each flow names it as its target.<Ref name="guide" /> Definition order does not matter, because SDP resolves the graph after every definition is registered.<Ref name="guide" />
+
+When more than one flow writes to the same destination, SDP plans every streaming flow into it in append output mode, so that no flow overwrites the others' results.<Ref name="processor" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/CoreDataflowNodeProcessor.scala" title="CoreDataflowNodeProcessor.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The target's schema is inferred by merging the schemas of all its flows; if the table declares a schema, the merged schema must equal it.<Ref name="validations" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphValidations.scala" title="GraphValidations.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Each append flow is a separate [Structured Streaming](/wiki/Structured_Streaming) query with its own checkpoint, under `_checkpoints/<target>/<flow name>` in the pipeline's storage directory.<Ref name="sysmeta" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SystemMetadata.scala" title="SystemMetadata.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Each flow therefore tracks its own progress through its own source, and a flow added later starts with no checkpoint, from its source's configured starting position.
+
+## Where append flows are not allowed
+
+- **Materialized views.** A materialized view has exactly one batch flow; a second flow fails with `MATERIALIZED_VIEW_WITH_MULTIPLE_QUERIES`.<Ref name="validations" />
+- **AUTO CDC targets.** A table fed by an [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) flow must have no other flow, so it cannot also take append flows (`AUTOCDC_MULTIPLE_FLOWS_TO_TARGET`).<Ref name="validations" /><Ref name="guide" />
+- **Batch queries.** An append flow into a streaming table whose query is a batch read fails with `INVALID_FLOW_QUERY_TYPE.BATCH_RELATION_FOR_STREAMING_TABLE`.<Ref name="validations" />
+
+## Known issue: file-format targets
+
+SPARK-62473, open as of December 2026 and reported against Spark 4.3.0, describes rows lost without an error when two append flows write to one streaming table stored in a file format such as Parquet, the default of `spark.sql.sources.default`. The file sink keeps one commit log per table directory, keyed by batch number, so the second flow's first batch is skipped as already committed; the run still completes. The report states that a table written through a connector that supports streaming writes keeps the rows of both flows.<Ref name="jira62473" url="https://issues.apache.org/jira/browse/SPARK-62473" title="SPARK-62473: Rows are lost without an error when two append flows write to one streaming table stored in a file format such as parquet" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Example
+
+The guide's fan-in example, in Python:<Ref name="guide" />
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+
+dp.create_streaming_table("customers_us")
+
+@dp.append_flow(target="customers_us")
+def append_customers_us_west() -> DataFrame:
+    return spark.readStream.table("customers_us_west")
+
+@dp.append_flow(target="customers_us")
+def append_customers_us_east() -> DataFrame:
+    return spark.readStream.table("customers_us_east")
+```
+
+The same in SQL, with `BY NAME` as the v4.3.0 registrar requires:
+
+```sql
+CREATE STREAMING TABLE customers_us;
+
+CREATE FLOW append_customers_us_west
+AS INSERT INTO customers_us BY NAME
+SELECT * FROM STREAM(customers_us_west);
+
+CREATE FLOW append_customers_us_east
+AS INSERT INTO customers_us BY NAME
+SELECT * FROM STREAM(customers_us_east);
+```
+
+## See also
+
+- [Flow (Spark Declarative Pipelines)](</wiki/Flow_(Spark_Declarative_Pipelines)>)
+- [Streaming table](/wiki/Streaming_table)
+- [Sink (Spark Declarative Pipelines)](</wiki/Sink_(Spark_Declarative_Pipelines)>)
+- [SQL syntax (Spark Declarative Pipelines)](</wiki/SQL_syntax_(Spark_Declarative_Pipelines)>)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+
+## References
+
+<References />
