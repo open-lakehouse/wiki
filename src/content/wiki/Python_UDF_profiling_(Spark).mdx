@@ -1,0 +1,108 @@
+---
+title: Python UDF profiling (Spark)
+description: In Apache Spark, Python UDF profiling measures where the Python code of a user-defined function spends time or memory on the executors, enabled with spark.sql.pyspark.udf.profiler and read with spark.profile.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (python/pyspark/sql/profiler.py, python/pyspark/worker.py, python/pyspark/sql/udf.py, python/pyspark/sql/connect/session.py, SQLConf.scala, docs/configuration.md, python/docs/source/development/debugging.rst, python/docs/source/getting_started/install.rst), the Spark 4.0.0 and 4.1.0 release notes, and SPARK-46685, SPARK-47069, SPARK-47276, SPARK-48798 and SPARK-54153 in the ASF JIRA
+infobox:
+  type: concept
+  also_known_as: UDF profiler, SparkSession-based profiler, unified UDF profiling
+  field: Distributed data processing, Python performance
+  introduced: Apache Spark 4.0.0 (SparkSession-based profilers)
+  key_parts: "`spark.sql.pyspark.udf.profiler` (`perf` or `memory`), `spark.profile.show`, `dump`, `render` and `clear`, UDF IDs from the query plan"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (PySpark, classic and [Spark Connect](/wiki/Spark_Connect))"
+  related: "[User-defined function (Spark)](</wiki/User-defined_function_(Spark)>), [Pandas UDF](/wiki/Pandas_UDF), [Spark UI](/wiki/Spark_UI)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark), **Python UDF profiling** measures where the Python code of a [user-defined function](</wiki/User-defined_function_(Spark)>) spends time or memory while it runs in the Python workers on the executors. Since Spark 4.0.0 it is turned on with the SQL configuration `spark.sql.pyspark.udf.profiler`, set to `perf` or `memory`, and the results are read on the driver through `spark.profile`.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="debug" url="https://spark.apache.org/docs/4.3.0/api/python/development/debugging.html" title="Debugging PySpark (PySpark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The profiler answers a question the [Spark UI](/wiki/Spark_UI) cannot: the UI shows that a stage running a Python UDF is slow, while the profiler shows which Python functions and lines inside the UDF cost the time or memory.
+
+## Why a separate profiler?
+
+A Python UDF does not run in the driver process. Each executor starts Python worker processes, sends them batches of rows and receives the results, so profiling the driver script with `cProfile` or `memory_profiler` does not see the UDF's work.<Ref name="debug" /> PySpark therefore wraps the UDF in a profiler inside the worker, and sends the collected statistics back to the driver through an accumulator.<Ref name="worker" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/worker.py" title="worker.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## SparkSession-based profilers (Spark 4.0 and later)
+
+Before Spark 4.0, UDF profiling was tied to `SparkContext`, which [Spark Connect](/wiki/Spark_Connect) clients do not have. SPARK-46685 ("PySpark UDF Unified Profiling") introduced profilers based on `SparkSession` so that they also work over Spark Connect, and shipped in Spark 4.0.0 together with `spark.profile.show`, `dump`, `clear` and `render`.<Ref name="j46685" url="https://issues.apache.org/jira/browse/SPARK-46685" title="SPARK-46685: PySpark UDF Unified Profiling" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Spark Connect `SparkSession` exposes the same `Profile` object as classic PySpark.<Ref name="connectsession" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py" title="pyspark/sql/connect/session.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+`spark.sql.pyspark.udf.profiler` is a runtime SQL configuration, added in 4.0.0, with no default value: unset means off, and the accepted values are `perf` and `memory`.<Ref name="sqlconf" /> It applies to Python UDFs, pandas UDFs and Arrow UDFs.<Ref name="debug" /> Spark 4.1.0 extended both profilers to iterator-based UDFs (SPARK-54153); the worker then profiles each call that produces the next item of the iterator.<Ref name="j54153" url="https://issues.apache.org/jira/browse/SPARK-54153" title="SPARK-54153: Support python profiler for iterator based UDFs" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="worker" /> Spark 4.2.0 added a matching setting for the [Python data source API](</wiki/Python_data_source_API_(Spark)>), `spark.sql.pyspark.dataSource.profiler`.<Ref name="sqlconf" />
+
+| Profiler | Value | Based on | Extra package |
+|---|---|---|---|
+| Performance | `perf` | Python's built-in `cProfile` profilers, collected as `pstats.Stats`<Ref name="debug" /><Ref name="profiler" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/profiler.py" title="pyspark/sql/profiler.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | None; `flameprof` (0.4 or later) only for the default `render` output<Ref name="profiler" /><Ref name="install" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/getting_started/install.rst" title="Installation (PySpark 4.3.0 docs source)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| Memory | `memory` | The `memory_profiler` library, line by line<Ref name="debug" /> | `memory-profiler`, installed on the cluster; PySpark does not ship it<Ref name="install" /> |
+
+If `memory-profiler` is missing on the workers, the worker runs the UDF without the memory profiler, and the driver raises an error asking to install the library when the results are shown or dumped.<Ref name="worker" /><Ref name="profiler" />
+
+## The spark.profile API
+
+| Call | What it does |
+|---|---|
+| `spark.profile.show(id=None, type=None)` | Prints the results. With no `id`, all UDFs; with no `type`, both perf and memory results |
+| `spark.profile.dump(path, id=None, type=None)` | Writes `udf_<id>_perf.pstats` (loadable with `pstats.Stats`) or `udf_<id>_memory.txt` into the directory `path` |
+| `spark.profile.render(id, type=None, renderer=None)` | Renders one UDF's result. For `perf` the default renderer is `flameprof` (a flame graph); for `memory` there is no default, so a callable must be passed |
+| `spark.profile.clear(id=None, type=None)` | Drops collected results |
+
+All four calls are from Spark 4.0.0.<Ref name="profiler" /> The results add up over all Python executions: the source notes that if 8 tasks each process 1,000 rows, the output covers 8,000 rows.<Ref name="profiler" />
+
+## Example
+
+A pandas UDF profiled for time on Spark 4.3, following the PySpark debugging guide:<Ref name="debug" />
+
+```python
+from pyspark.sql.functions import pandas_udf
+
+@pandas_udf("long")
+def add1(x):
+    return x + 1
+
+spark.conf.set("spark.sql.pyspark.udf.profiler", "perf")
+added = spark.range(10).select(add1("id"))
+added.show()
+
+spark.profile.show(type="perf")      # print the cProfile table
+added.explain()                      # find the UDF ID, e.g. add1(id#0L)#2L
+spark.profile.dump("/tmp/udf_profiles", type="perf")
+spark.conf.unset("spark.sql.pyspark.udf.profiler")
+```
+
+## How to read the output
+
+Each result starts with a header `Profile of UDF<id=N>`. `N` is the ID of the UDF expression in the query plan, so `explain()` connects a profile to a UDF: in the guide's example, the physical plan shows `ArrowEvalPython [add1(id#0L)#2L]`, and `#2` is the ID in the profile header.<Ref name="debug" /><Ref name="profiler" />
+
+The **perf** result is a standard `pstats` table, sorted by internal time and then cumulative time.<Ref name="profiler" /> The columns have their usual meaning in Python's profiler:<Ref name="pyprof" url="https://docs.python.org/3.12/library/profile.html" title="The Python Profilers (Python 3.12)" publisher="Python Software Foundation" accessDate="2026-12-10" />
+
+| Column | Meaning |
+|---|---|
+| `ncalls` | Number of calls; `a/b` means `a` calls of which `b` were primitive (not recursive) |
+| `tottime` | Time spent in the function itself, excluding the functions it called |
+| `percall` | `tottime` divided by `ncalls` (first column), or `cumtime` divided by primitive calls (second) |
+| `cumtime` | Time in the function and everything it called |
+| `filename:lineno(function)` | Where the function is defined |
+
+In practice, rows with a high `tottime` are the hot code; rows with a high `cumtime` but low `tottime` are callers that spend their time in something else. For a pandas UDF, much of the time is usually inside pandas and NumPy functions rather than in the UDF's own lines, as in the guide's example, where the top rows are pandas `series.py` methods.<Ref name="debug" />
+
+The **memory** result is a `memory_profiler` line table for the UDF's source: `Line #`, `Mem usage` (process memory after the line), `Increment` (change caused by the line), `Occurrences` (how many times the line ran, summed over all calls) and `Line Contents`.<Ref name="debug" /> Because it needs the UDF's source lines, the debugging guide says it is meant for editors with line numbers, such as Jupyter notebooks.<Ref name="debug" />
+
+## Legacy SparkContext profilers
+
+The older profilers are still in Spark 4.3. `spark.python.profile` (default false, since 1.2.0) turns on a `cProfile`-based profiler in the Python workers; the results are shown with `sc.show_profiles()` or written with `sc.dump_profiles(path)`, or dumped at exit to the directory set by `spark.python.profile.dump`.<Ref name="config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> For UDFs, PySpark also reads `spark.python.profile.memory`; it refuses to run with both legacy profilers on at once, and the legacy path skips iterator-based pandas and Arrow UDFs with a warning.<Ref name="udfpy" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/udf.py" title="pyspark/sql/udf.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> These settings need a `SparkContext`, which is the gap the SparkSession-based profilers were built to close.<Ref name="j46685" />
+
+## Limitations
+
+- Python's profilers add overhead to Python code but not to C-level functions, so the Python documentation describes them as tools for finding where time goes, not for benchmarking. Profiled timings are therefore higher than unprofiled ones, and native code inside libraries such as NumPy looks relatively cheaper.<Ref name="pyprof" />
+- Results accumulate on the driver until `spark.profile.clear` is called, so a second run of the same query adds to the first.<Ref name="profiler" />
+- The profilers cover Python code only. Time in the JVM, in shuffles, or in moving data between the JVM and Python is outside them; for that side, see [Arrow-optimized Python UDF](/wiki/Arrow-optimized_Python_UDF) and the Spark UI.
+
+## See also
+
+- [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>)
+- [Pandas UDF](/wiki/Pandas_UDF)
+- [Arrow-optimized Python UDF](/wiki/Arrow-optimized_Python_UDF)
+- [Python UDTF](/wiki/Python_UDTF)
+- [Spark UI](/wiki/Spark_UI)
+
+## References
+
+<References />

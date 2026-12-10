@@ -1,0 +1,105 @@
+---
+title: XML data source (Spark)
+description: In Apache Spark, the XML data source is the built-in file format, added in Spark 4.0.0, that reads XML files into DataFrames and writes DataFrames as XML, with one row per element named by the rowTag option.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/sql-data-sources-xml.md, XmlFileFormat.scala, XmlInferSchema.scala, xmlExpressions.scala, FunctionRegistry.scala, DataStreamReader.scala, the xml_dataset example in datasource.py), the Spark 4.0.0, 4.1.0, 4.2.0 and 4.3.0 release notes, JIRA SPARK-44265, SPARK-44753, SPARK-44788, SPARK-51503, SPARK-52917, SPARK-54461, SPARK-56254, SPARK-57479, SPARK-57705 and SPARK-57802, and the databricks/spark-xml repository (README, license, archived status)
+infobox:
+  type: concept
+  also_known_as: Spark XML reader and writer, format("xml")
+  field: Data sources
+  introduced: Apache Spark 4.0.0 (SPARK-44265)
+  key_parts: rowTag, rootTag, attributePrefix, valueTag, schema inference, from_xml, schema_of_xml, to_xml
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Variant type](/wiki/Variant_type), [Data Source V2](/wiki/Data_Source_V2), [Schema-on-read and schema-on-write](/wiki/Schema-on-read_and_schema-on-write)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark), the **XML data source** is the built-in file format, added in Spark 4.0.0, that reads XML files into DataFrames and writes DataFrames as XML, with one row per element named by the `rowTag` option.<Ref name="doc" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-xml.html" title="XML Files (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It is used like the JSON and CSV sources, through `spark.read.xml`, `format("xml")` or `CREATE TABLE ... USING xml`, and it can infer a schema from the data. Before Spark 4.0, XML support came from a separate package, spark-xml, whose code was brought into Spark.<Ref name="jira44265" url="https://issues.apache.org/jira/browse/SPARK-44265" title="SPARK-44265: Built-in XML data source support" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## History: from spark-xml to a built-in source
+
+**spark-xml** was a library for reading and writing XML with Spark SQL and DataFrames, published by Databricks in the `databricks/spark-xml` GitHub repository under the Apache License 2.0. Its README says that its structure and test tools were mostly copied from the earlier spark-csv package, and that it was compatible with Spark 3.0 and later; the last version listed there is 0.18.0.<Ref name="sparkxml" url="https://github.com/databricks/spark-xml" title="databricks/spark-xml" publisher="GitHub" accessDate="2026-12-10" />
+
+SPARK-44265, opened in June 2023, proposed making XML a built-in source "to inline code from spark-xml package", backed by a SPIP document. It was resolved with fix version 4.0.0, and the Spark 4.0.0 release notes list "Built-in XML data source support" among the new features.<Ref name="jira44265" /><Ref name="r400" /> Python and SparkR bindings, including Spark Connect (SPARK-44753), and the `from_xml`, `schema_of_xml` and `to_xml` functions in PySpark (SPARK-44788) were also in 4.0.0.<Ref name="jira44753" url="https://issues.apache.org/jira/browse/SPARK-44753" title="SPARK-44753: XML: Add Python and sparkR binding including Spark Connect" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="jira44788" url="https://issues.apache.org/jira/browse/SPARK-44788" title="SPARK-44788: XML: Add pyspark.sql.functions" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The spark-xml README states that the library would become part of Apache Spark 4.0 and remain in maintenance mode for Spark 3.x. The GitHub repository is archived (read-only).<Ref name="sparkxml" />
+
+## How rows and columns are mapped
+
+The `rowTag` option names the XML element that becomes one row; it is required for both reading and writing. In `<books><book>...</book></books>`, the row tag is `book`. On write, `rootTag` (default `ROWS`) names the element that encloses all rows.<Ref name="doc" />
+
+Inside a row element, child elements become columns, and nested elements become structs. XML attributes become columns whose names start with `attributePrefix` (default `_`), so `id="bk101"` becomes a column `_id`; `excludeAttribute=true` drops them. When an element has attributes but no child elements, its text goes in a field named by `valueTag` (default `_VALUE`).<Ref name="doc" /> A child element that repeats within one row is inferred as an array: `schema_of_xml('<p><a attr="2">1</a><a>3</a></p>', map('excludeAttribute', 'true'))` returns `STRUCT<a: ARRAY<BIGINT>>`.<Ref name="expr" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/xmlExpressions.scala" title="xmlExpressions.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## How schema inference works
+
+With `inferSchema` (default `true`), Spark reads the rows sampled by `samplingRatio` (default `1.0`, all rows) and infers a type for each field; with `inferSchema=false` every column is a string.<Ref name="doc" /> For each value, the inference code tries numeric types first (long, then decimal, then double), then time and date types, then boolean, and falls back to string; types seen in different rows are merged into a common type.<Ref name="infer" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/xml/XmlInferSchema.scala" title="XmlInferSchema.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> `prefersDecimal` (default `false`) infers decimals instead of doubles when they fit, and `preferDate` (default `true`) infers dates from strings that match `dateFormat`.<Ref name="doc" />
+
+Supplying a schema avoids the inference pass. `rowValidationXSDPath` validates each row against an XSD file; rows that fail are handled like parse errors, and the XSD does not change the schema.<Ref name="doc" /> Malformed records follow `mode` (default `PERMISSIVE`, which puts the raw record in the `columnNameOfCorruptRecord` column), as in the JSON and CSV sources.<Ref name="doc" />
+
+## Main options
+
+| Option | Default | Scope | Meaning |
+|---|---|---|---|
+| `rowTag` | none (required) | read, write | Element that maps to one row |
+| `rootTag` | `ROWS` | write | Element that encloses all rows |
+| `attributePrefix` | `_` | read, write | Prefix for column names made from attributes |
+| `valueTag` | `_VALUE` | read, write | Field for the text of an element that has attributes |
+| `excludeAttribute` | `false` | read | Drop attributes |
+| `samplingRatio` | `1.0` | read | Fraction of rows used for schema inference |
+| `ignoreNamespace` | `false` | read | Ignore namespace prefixes on elements and attributes (not on the row tag element) |
+| `wildcardColName` | `xs_any` | read | Column that collects child elements not matched by the schema, as XML strings |
+| `singleVariantColumn` | none | read, write | Load each record into one `VARIANT` column of this name |
+| `arrayElementName` | `item` | write | Element that wraps each item of an array column |
+| `compression` | `none` | write | Codec: `bzip2`, `gzip`, `lz4`, `snappy`, `deflate` |
+
+All values are from the Spark 4.3.0 documentation, which also lists date, timestamp, encoding and indentation options.<Ref name="doc" /> The options can be set on `DataFrameReader`, `DataFrameWriter`, `DataStreamReader` and `DataStreamWriter`, in the `from_xml`, `to_xml` and `schema_of_xml` functions, and in the `OPTIONS` clause of `CREATE TABLE ... USING`.<Ref name="doc" />
+
+## Example
+
+Reading and writing in PySpark (Spark 4.3), for a file of `<book id="...">` elements:<Ref name="doc" />
+
+```python
+books = (spark.read
+         .option("rowTag", "book")
+         .xml("/data/books.xml"))
+books.printSchema()   # attribute id becomes column _id
+
+(books.write
+      .option("rootTag", "books")
+      .option("rowTag", "book")
+      .mode("overwrite")
+      .xml("/data/books_out"))
+```
+
+The SQL functions parse and produce XML strings in a column. This query, from the function's documentation, returns `{"a":1,"b":0.8}`:<Ref name="expr" /><Ref name="fn" url="https://spark.apache.org/docs/4.3.0/api/sql/xml-functions/" title="XML Functions (Spark SQL, Built-in Functions, 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```sql
+SELECT from_xml('<p><a>1</a><b>0.8</b></p>', 'a INT, b DOUBLE');
+```
+
+## Changes after Spark 4.0
+
+| Version | Change |
+|---|---|
+| 4.1.0 | Variant support in the XML scan (SPARK-51503); read support for binary values, for round-trips (SPARK-52917)<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 4.2.0 | `TIME` type in XML reading and writing, including `from_xml` and `to_xml` (SPARK-54461); `spark.read.xml` accepts a DataFrame as input (SPARK-56254)<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 4.3.0 | Reading XML from tar (SPARK-57479) and zip (SPARK-57705) archives; incremental schema inference, aligned with CSV (SPARK-57802); `TIME` in XML schema inference; nanosecond-precision timestamps<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+
+## Limitations
+
+- The row tag cannot be inferred; every read and write must set `rowTag`.<Ref name="doc" />
+- Namespace prefixes can be ignored on child elements and attributes, but not on the row tag element.<Ref name="doc" />
+- XML element names are stricter than SQL column names. With `validateName` (default `true`), a write fails if a column name, such as one containing a space, is not a valid XML element name.<Ref name="doc" />
+
+## See also
+
+- [Variant type](/wiki/Variant_type)
+- [Schema-on-read and schema-on-write](/wiki/Schema-on-read_and_schema-on-write)
+- [Data Source V2](/wiki/Data_Source_V2)
+- [Apache Spark](/wiki/Apache_Spark)
+
+## References
+
+<References />
