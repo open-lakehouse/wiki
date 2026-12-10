@@ -1,0 +1,76 @@
+---
+title: Upgrading Iceberg tables to v4
+description: What upgrading an Apache Iceberg table to format version 4, which is in development, would do according to the spec. Existing data, delete files and manifests stay in place, identifier fields become an unenforced primary key, and no released tool performs a spec-conformant upgrade.
+categories: [Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: 'the Iceberg table spec at main commit 7c62568c67c8 (Writer requirements, Paths in Metadata, Identifier Field IDs, Constraints, Manifest Schema and tracked file requirements, Snapshots, Delete Formats, Equality Delete Files, Appendix E) and at tag apache-iceberg-1.12.0, TableMetadata.java at apache-iceberg-1.9.2, 1.10.0 and 1.12.0, Iceberg pull requests 13123, 19008, 19012, 19021, 19030 and 19105, pyiceberg/table/metadata.py at iceberg-python main commit 843b79e8b26c, crates/iceberg/src/spec/table_metadata.rs at iceberg-rust main commit 42a7980d831a, and the dev@iceberg.apache.org threads "[VOTE] Deprecate equality deletes in Iceberg V4 (forbid new writes)" and "[DISCUSS] V3 to V4 upgrade expectations and migration practices" (August 2026)'
+infobox:
+  type: concept
+  also_known_as: v3 to v4 upgrade; format-version 4 upgrade
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development)"
+  key_parts: Metadata-only upgrade, carried-over pre-v4 manifests, identifier fields to primary-key constraint
+  implementations: "No released implementation of the v4 spec"
+  related: "[Iceberg table spec versions](/wiki/Iceberg_table_spec_versions), [Iceberg format version 4](/wiki/Iceberg_format_version_4), [Iceberg table constraints](/wiki/Iceberg_table_constraints)"
+navbox: true
+---
+
+<Status state="experimental">Format version 4 is under active development and not formally adopted, so the upgrade rules below can still change. No Iceberg release implements a v4 upgrade as the current spec describes it.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr19021" url="https://github.com/apache/iceberg/pull/19021" title="Core: Remove unused v4 implementation, disable tests (#19021)" publisher="GitHub" accessDate="2026-12-10" /></Status>
+
+**Upgrading an Iceberg table to v4** means raising an [Apache Iceberg](/wiki/Apache_Iceberg) table's `format-version` from 1, 2 or 3 to [4](/wiki/Iceberg_format_version_4). The spec's rules keep data files, delete files and existing manifests valid in the upgraded table, and v4 readers must keep reading them.<Ref name="spec" /> The dev list vote that set the direction for equality deletes describes the upgrade as metadata-only.<Ref name="eqvote" url="https://lists.apache.org/thread/5x8ovvz3ppf4krqs543sqjcy3dqdhthm" title="[VOTE] Deprecate equality deletes in Iceberg V4 (forbid new writes)" publisher="dev@iceberg.apache.org" date="2026-08-13" accessDate="2026-12-10" /> This page sets out what the spec says an upgrade does, what it leaves for later maintenance, and what tools can do today. For upgrades between adopted versions, see [Iceberg table spec versions](/wiki/Iceberg_table_spec_versions#Choosing_and_upgrading_a_version).
+
+## What the spec says an upgrade does
+
+The spec's rules for a table upgraded to v4 are spread over several sections:<Ref name="spec" />
+
+| Area | Rule for an upgraded table |
+|---|---|
+| Existing manifests | The [root manifest](/wiki/Iceberg_root_manifest) may reference manifests from any format version, but writers create only v4 leaf manifests. Delete manifests written before the upgrade stay valid. |
+| Delete files | Deletion vectors and delete files in pre-upgrade delete manifests remain valid. Equality deletes in them must still be applied when reading, but no new ones may be written. |
+| Paths | Locations in v3 and earlier metadata are fully qualified and read as absolute; a scheme is added to any location that lacks one. New metadata may use [relative paths](/wiki/Iceberg_relative_paths). |
+| Identifier fields | The current schema's `identifier-field-ids` become one `primary-key` [constraint](/wiki/Iceberg_table_constraints) that is not enforced, with the upgrade time as its `timestamp-ms`. If a field cannot be in a primary key, such as a `geometry` field, no constraint is created and the upgrade continues. |
+| Snapshot timestamps | Snapshots committed after the upgrade must have a `timestamp-ms` greater than their parent's on the same branch; snapshots from before it are not constrained. |
+| Row lineage | Data manifests and data files in the root manifest must have a `first_row_id`, including manifests carried over from before the upgrade. |
+
+Appendix E of the spec also covers an upgrade from version 2, not only from version 3. It says that upgrading "a v2 or v3 table to v4" rewrites the identifier fields as a `primary-key` constraint.<Ref name="spec" />
+
+The August 2026 vote on equality deletes stated the intent behind these rules: an upgrade to v4 is "metadata-only (no synchronous rewrite of data or delete files)". Converting old equality deletes to deletion vectors is "a separate, optional maintenance action".<Ref name="eqvote" />
+
+## What an upgraded table looks like
+
+After an upgrade, a table can have a mixed metadata tree. Its first v4 snapshot points to a root manifest, which references the old Avro manifests from before the upgrade as well as new v4 entries:
+
+```text
+snapshot (v4) -> root manifest (Parquet)
+                   -> data files added after the upgrade
+                   -> v4 leaf manifests (Parquet)
+                   -> data manifests written before the upgrade (Avro)
+                   -> delete manifests written before the upgrade (Avro)
+```
+
+<Ref name="spec" />
+
+The spec does not say when, or whether, the old manifests must be rewritten. An August 2026 dev list thread raised this as an open question. It asked whether an upgraded table may keep pre-v4 manifests indefinitely until a user runs a manifest rewrite, and whether the spec or general guidance should define what happens to them.<Ref name="upgrade" url="https://lists.apache.org/thread/wy7j0prj8b2fgzggprnl8t21hoqfv61y" title="[DISCUSS] V3 to V4 upgrade expectations and migration practices" publisher="dev@iceberg.apache.org" date="2026-08-12" accessDate="2026-12-10" />
+
+## Tooling status
+
+In the Iceberg Java library, the format version is raised by setting the `format-version` table property, for example with `ALTER TABLE ... SET TBLPROPERTIES ('format-version' = '4')` in Spark. A version can be raised but not lowered.<Ref name="tm112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+<Warning>Iceberg releases 1.10.0 to 1.12.0 accept `format-version` 4; release 1.9.2 accepts at most 3. The v4 code in those releases came from pull request #13123 (June 2025). A later pull request, #19021, describes that code as a copy of the v3 implementation that is "not an implementation of adaptive metadata using the unified v4 manifests". A table set to version 4 with these releases therefore does not have the metadata structure that the current v4 spec defines.<Ref name="tm1100" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.10.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="tm192" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.9.2/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.9.2)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr19021" /></Warning>
+
+On `main`, unreleased, an upgrade from v3 to v4 now keeps the v3 manifests. #19030 tests that "v3 to v4 upgrade succeeds and preserves v3 manifests", and #19105 assigns `first_row_id` values to pre-v3 manifests carried into a v4 root.<Ref name="pr19030" url="https://github.com/apache/iceberg/pull/19030" title="Core: Implement minimal v4 writes in MergingSnapshotProducer (#19030)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr19105" url="https://github.com/apache/iceberg/pull/19105" title="Core: Assign first-row-id to pre-v3 manifests carried into v4 root (#19105)" publisher="GitHub" accessDate="2026-12-10" /> After an upgrade, `main` supports only simple appends to the table. Metadata tables that read manifests, and the Spark `ExpireSnapshots` action, reject tables that have a root manifest.<Ref name="pr19030" /><Ref name="pr19008" url="https://github.com/apache/iceberg/pull/19008" title="Core: Reject manifest-reading metadata tables for tables with root manifest (#19008)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr19012" url="https://github.com/apache/iceberg/pull/19012" title="Spark 4.2: Reject ExpireSnapshots action only for tables with root manifests (#19012)" publisher="GitHub" accessDate="2026-12-10" /> The conversion of identifier fields to a constraint depends on constraint support in table metadata, which is still an open pull request (see [Iceberg table constraints](/wiki/Iceberg_table_constraints#History_and_status)).
+
+Other implementations do not yet model v4 metadata. On their `main` branches as of December 2026, [PyIceberg](/wiki/PyIceberg) defines table metadata classes for versions 1 to 3, and [iceberg-rust](/wiki/Iceberg-rust)'s `FormatVersion` enum has the values V1 to V3.<Ref name="pyiceberg" url="https://github.com/apache/iceberg-python/blob/843b79e8b26c/pyiceberg/table/metadata.py" title="pyiceberg/table/metadata.py (iceberg-python main, commit 843b79e8b26c)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="rust" url="https://github.com/apache/iceberg-rust/blob/42a7980d831a/crates/iceberg/src/spec/table_metadata.rs" title="crates/iceberg/src/spec/table_metadata.rs (iceberg-rust main, commit 42a7980d831a)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## See also
+
+- [Iceberg format version 4](/wiki/Iceberg_format_version_4)
+- [Iceberg table spec versions](/wiki/Iceberg_table_spec_versions)
+- [Equality deletes in Iceberg v4](/wiki/Equality_deletes_in_Iceberg_v4)
+- [Iceberg v4 in Spark](/wiki/Iceberg_v4_in_Spark)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+
+## References
+
+<References />
