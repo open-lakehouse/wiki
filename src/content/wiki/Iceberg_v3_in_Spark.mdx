@@ -1,0 +1,103 @@
+---
+title: Iceberg v3 in Spark
+description: Apache Spark supports Apache Iceberg format version 3 through the Iceberg Spark runtime. Deletion vectors and row lineage work on Spark 3.5, 4.0 and 4.1; variant needs Spark 4.0; geospatial types need Spark 4.1; nanosecond timestamps are not supported.
+categories: [Concepts, Table formats, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg Spark source at tag apache-iceberg-1.12.0 for Spark 3.5, 4.0 and 4.1 (TypeToSparkType.java, SparkParquetWriters.java, SparkWriteConf.java, Spark3Util.java, SparkMetadataColumns.java, SparkCopyOnWriteOperation.java, RewritePositionDeleteFilesSparkAction.java), SparkParquetWriters.java and SparkWriteConf.java for Spark 4.0 at apache-iceberg-1.10.0 and 1.11.0, TableMetadata.java at apache-iceberg-1.6.0, 1.7.0 and 1.12.0, spark-getting-started.md, spark-configuration.md, spark-procedures.md, configuration.md and encryption.md at apache-iceberg-1.12.0, the Iceberg releases page and site/docs/releases.md (1.8.0 to 1.12.0, including the 1.12.0 download list), and apache/iceberg PRs 11561, 12250, 12596, 12736, 13219, 13310, 13445, 13464, 14297, 14407, 16851 and 17073 (first release checked against tags)
+infobox:
+  type: concept
+  also_known_as: Spark support for Iceberg v3
+  field: Table formats
+  introduced: Iceberg 1.7.0 (accepts format version 3); 1.8.0 (first v3 features)
+  key_parts: iceberg-spark-runtime for Spark 3.5, 4.0 and 4.1; format-version 3
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark runtime"
+  related: "[Iceberg format version 3](/wiki/Iceberg_format_version_3), [Iceberg v3 engine support](/wiki/Iceberg_v3_engine_support), [Iceberg row lineage in Spark](/wiki/Iceberg_row_lineage_in_Spark)"
+navbox: true
+---
+
+[Apache Spark](/wiki/Apache_Spark) reads and writes [Apache Iceberg](/wiki/Apache_Iceberg) tables through the Iceberg Spark runtime, a separate artifact published by the Iceberg project for each supported Spark version. Support for **Iceberg format version 3** in Spark therefore depends on two versions, the Iceberg release and the Spark version, and arrived feature by feature: Iceberg 1.7.0 was the first release to accept format version 3, and most v3 features followed in 1.8.0 to 1.12.0.<Ref name="tm170" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.7.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.7.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Iceberg 1.12.0 downloads list runtimes for Spark 3.5, 4.0 and 4.1, and the release removed Spark 3.4.<Ref name="releases" /> This page lists, for each [v3](/wiki/Iceberg_format_version_3) feature, the first Iceberg release that supports it in Spark and the Spark versions that support it with Iceberg 1.12.0.
+
+## Feature matrix
+
+"First Iceberg release" is the first release with the feature for any Spark version. The Spark columns describe the Iceberg 1.12.0 runtime.
+
+| v3 feature | First Iceberg release | Spark 3.5 | Spark 4.0 | Spark 4.1 |
+|---|---|---|---|---|
+| Create or upgrade a v3 table (`format-version` = 3) | 1.7.0 | Yes | Yes | Yes |
+| Write [deletion vectors](/wiki/Iceberg_deletion_vectors) (merge-on-read) | 1.8.0 | Yes | Yes | Yes |
+| Convert v2 position deletes to DVs (`rewrite_position_delete_files`) | 1.9.0 | Yes | Yes | Yes |
+| Read `_row_id` and `_last_updated_sequence_number` | 1.9.0 | Yes | Yes | Yes |
+| Keep row lineage through `UPDATE`, `MERGE` and compaction | 1.10.0 | Yes (needs SQL extensions) | Yes | Yes |
+| `unknown` type | 1.10.0 | Yes (Spark null type) | Yes | Yes |
+| `variant` type, unshredded | 1.10.0 | No (no Spark variant type) | Yes | Yes |
+| Write shredded variant | 1.11.0 | No | Yes | Yes |
+| Read default values from data files | 1.8.0 | Yes | Yes | Yes |
+| Expose defaults as Spark column defaults | 1.11.0 | No | Yes | Yes |
+| `ALTER TABLE ... ADD COLUMN ... DEFAULT` | Not supported | No | No | No |
+| `geometry` and `geography` types | 1.12.0 | No | No | Yes |
+| `timestamp_ns` and `timestamptz_ns` | Not supported | No | No | No |
+| Table encryption | 1.11.0 (documented) | Through the catalog | Through the catalog | Through the catalog |
+| Multi-argument transforms | Not defined in the spec | No | No | No |
+
+The sources for each row are given in the sections below.
+
+## Tables and deletes
+
+A v3 table is created or upgraded with the `format-version` table property, whose default is 2. The Java library accepts format version 3 from 1.7.0, and does not allow a format version to be lowered.<Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="tm170" /><Ref name="tm112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> On a v3 table, the Spark write configuration always uses Puffin deletion vectors for row-level deletes, whatever `write.delete.format.default` says; DV writes for merge-on-read tables first shipped in 1.8.0.<Ref name="writeconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkWriteConf.java" title="SparkWriteConf.java, Spark 4.1 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr11561" url="https://github.com/apache/iceberg/pull/11561" title="Spark: Write DVs for V3 MoR tables (#11561)" publisher="GitHub" accessDate="2026-12-10" /> On a v3 table, `rewrite_position_delete_files` rewrites any remaining v2 position delete files into deletion vectors, and does nothing when none remain; this shipped in 1.9.0.<Ref name="rpd" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/actions/RewritePositionDeleteFilesSparkAction.java" title="RewritePositionDeleteFilesSparkAction.java, Spark 4.1 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr12250" url="https://github.com/apache/iceberg/pull/12250" title="Spark: Rewrite V2 deletes to V3 DVs (#12250)" publisher="GitHub" accessDate="2026-12-10" />
+
+## Row lineage
+
+<Main to={["Iceberg row lineage in Spark"]} />
+
+The row lineage metadata columns were surfaced in Spark in 1.9.0. In 1.10.0, `UPDATE` and `MERGE` began keeping row IDs, on Spark 3.5 through analyzer rules in the Iceberg SQL extensions and on Spark 4.0 through Spark's own metadata column flags, and compaction began keeping both lineage fields.<Ref name="pr12596" url="https://github.com/apache/iceberg/pull/12596" title="Core, Spark: Add row lineage metadata columns, and surface them in SparkTable metadata columns (#12596)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr12736" url="https://github.com/apache/iceberg/pull/12736" title="Spark 3.5: Update MERGE and UPDATE for row lineage (#12736)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr13310" url="https://github.com/apache/iceberg/pull/13310" title="Spark 4.0: Row Lineage support (#13310)" publisher="GitHub" accessDate="2026-12-10" />
+
+## Types
+
+The Iceberg-to-Spark type conversion at 1.12.0 decides which v3 types Spark can use:<Ref name="t2s35" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/TypeToSparkType.java" title="TypeToSparkType.java, Spark 3.5 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="t2s41" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/TypeToSparkType.java" title="TypeToSparkType.java, Spark 4.1 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+- **`unknown`** maps to Spark's null type in all three Spark versions. Reading and writing it was added in 1.10.0.<Ref name="pr13445" url="https://github.com/apache/iceberg/pull/13445" title="Spark: Read/Write UnknownType (#13445)" publisher="GitHub" accessDate="2026-12-10" /> The type table in the Iceberg Spark documentation labels this mapping "Spark 4.0+".<Ref name="gs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-getting-started.md" title="Spark Getting Started (docs/docs/spark-getting-started.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- **`variant`** maps to Spark's `VARIANT` type, which exists from Spark 4.0. Iceberg 1.10.0 lists variant read support for Spark, and the Spark 4.0 Parquet writer handles variant in the 1.10.0 source.<Ref name="pr13219" url="https://github.com/apache/iceberg/pull/13219" title="Spark: Add Variant read support for Spark Iceberg tables (#13219)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="w110" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/data/SparkParquetWriters.java" title="SparkParquetWriters.java, Spark 4.0 (apache-iceberg-1.10.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Shredded writes came in 1.11.0, controlled by `write.parquet.shred-variants`, the session setting `spark.sql.iceberg.shred-variants` or the write option `shred-variants`; 1.12.0 added vectorized Parquet reads of unshredded variant for Spark 4.0 and 4.1.<Ref name="pr14297" url="https://github.com/apache/iceberg/pull/14297" title="Spark: Support writing shredded variant in Iceberg-Spark (#14297)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="sparkconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (docs/docs/spark-configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="releases" /> See [Iceberg variant shredding](/wiki/Iceberg_variant_shredding).
+- **`geometry` and `geography`** map to Spark's geospatial types only in the Spark 4.1 integration, from 1.12.0, with reads and writes in Parquet. Only the `spherical` edge algorithm converts; others raise an error.<Ref name="pr16851" url="https://github.com/apache/iceberg/pull/16851" title="Spark 4.1: Map geo Spark types (#16851)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr17073" url="https://github.com/apache/iceberg/pull/17073" title="Spark 4.1: Read and write geometry and geography values in Parquet (#17073)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="t2s41" /> See [Geospatial types](/wiki/Geospatial_types).
+- **`timestamp_ns` and `timestamptz_ns`** have no Spark mapping; the conversion raises "Cannot convert unsupported type to Spark", and the documentation lists them as not supported.<Ref name="t2s41" /><Ref name="gs" />
+
+## Default values
+
+<Main to={["Default column values"]} />
+
+Spark reads Iceberg `initial-default` values from Parquet data files from 1.8.0, so a column added with a default reads correctly for old rows.<Ref name="releases" /> From 1.11.0, the Spark 4.0 and 4.1 integrations expose an Iceberg field's `write-default` and `initial-default` as Spark's current and existence default values on the column.<Ref name="pr14407" url="https://github.com/apache/iceberg/pull/14407" title="Spark 4.0: Add schema conversion support for default values (#14407)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="t2s41" /> Spark cannot set defaults through Iceberg DDL: `ALTER TABLE ... ADD COLUMN` with a `DEFAULT` fails with "setting default values in Spark is currently unsupported" in all three Spark versions, a check added in 1.10.0.<Ref name="s3util" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/Spark3Util.java" title="Spark3Util.java, Spark 4.1 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr13464" url="https://github.com/apache/iceberg/pull/13464" title="Spark: Throw unsupported for ADD COLUMN with default value (#13464)" publisher="GitHub" accessDate="2026-12-10" />
+
+## Encryption
+
+Table encryption is configured on the Iceberg catalog that Spark uses (`encryption.kms-type` or `encryption.kms-impl`) and on the table (`encryption.key-id`); the Iceberg documentation's example is a Spark SQL session. It is supported with the Hive and REST catalogs.<Ref name="enc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/encryption.md" title="Encryption (docs/docs/encryption.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> See [Iceberg table encryption](/wiki/Iceberg_table_encryption).
+
+## Example
+
+```sql
+-- spark-sql with iceberg-spark-runtime-4.1_2.13:1.12.0 and the Iceberg SQL extensions
+CREATE TABLE demo.db.events (
+  id      BIGINT,
+  payload VARIANT,
+  ts      TIMESTAMP
+) USING iceberg
+TBLPROPERTIES (
+  'format-version'               = '3',
+  'write.delete.mode'            = 'merge-on-read',
+  'write.parquet.shred-variants' = 'true'
+);
+
+DELETE FROM demo.db.events WHERE id = 42;               -- writes a deletion vector
+SELECT id, _row_id, _last_updated_sequence_number FROM demo.db.events;
+```
+
+## See also
+
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+- [Iceberg v3 engine support](/wiki/Iceberg_v3_engine_support)
+- [Iceberg row lineage in Spark](/wiki/Iceberg_row_lineage_in_Spark)
+- [Upgrading Iceberg tables to v3](/wiki/Upgrading_Iceberg_tables_to_v3)
+- [Apache Spark](/wiki/Apache_Spark)
+
+## References
+
+<References />

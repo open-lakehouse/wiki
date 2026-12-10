@@ -1,0 +1,126 @@
+---
+title: Iceberg Spark configuration
+description: Iceberg Spark configuration is the set of settings that control how Apache Spark reads and writes Apache Iceberg tables, at four levels in order of precedence, read and write options, Spark session settings, table properties and built-in defaults.
+categories: [Concepts, Glossary terms, Apache Spark, Table formats]
+verified:
+  date: "2026-12-10"
+  against: SparkReadOptions.java, SparkWriteOptions.java, SparkSQLProperties.java, SparkReadConf.java, SparkWriteConf.java and Spark3Util.java (spark/v4.1) and TableProperties.java and TableMetadata.java at apache-iceberg-1.12.0, docs/docs/spark-configuration.md, docs/docs/configuration.md and docs/docs/spark-writes.md at apache-iceberg-1.12.0, and apache/iceberg PR 15240
+infobox:
+  type: concept
+  also_known_as: Iceberg read options, Iceberg write options, spark.sql.iceberg settings
+  field: Table formats; Apache Spark
+  key_parts: Read options, write options, spark.sql.iceberg.* session settings, table properties
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark runtime"
+  related: "[Spark configuration precedence](/wiki/Spark_configuration_precedence), [SparkCatalog and SparkSessionCatalog (Iceberg)](</wiki/SparkCatalog_and_SparkSessionCatalog_(Iceberg)>), [Iceberg write distribution modes](/wiki/Iceberg_write_distribution_modes)"
+navbox: true
+---
+
+**Iceberg Spark configuration** is the set of settings that control how [Apache Spark](/wiki/Apache_Spark) reads and writes [Apache Iceberg](/wiki/Apache_Iceberg) tables. A setting can come from four places, in this order of precedence: an option passed to one read or write, a Spark session setting, a table property stored in the table's metadata, and the built-in default.<Ref name="sparkconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (docs/docs/spark-configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Catalog settings (`spark.sql.catalog.<name>.*`) are a separate layer that decides where tables live; they are covered in [SparkCatalog and SparkSessionCatalog (Iceberg)](</wiki/SparkCatalog_and_SparkSessionCatalog_(Iceberg)>). This page compares the settings that matter most, with their defaults in Iceberg 1.12.0.
+
+## Order of precedence
+
+For each setting, Iceberg's Spark integration looks at the levels in turn and uses the first one that is set:<Ref name="sparkconf" />
+
+1. A read or write option, passed with `.option(...)` on a DataFrame read or write.
+2. A Spark session setting, from `spark.conf.set(...)`, `spark-defaults.conf` or `--conf`.
+3. A table property, set with `ALTER TABLE ... SET TBLPROPERTIES`.
+4. The default value.
+
+The source code follows this order. For example, whether Parquet reads are vectorized is resolved from the `vectorization-enabled` option, then the `spark.sql.iceberg.vectorization.enabled` session setting, then the `read.parquet.vectorization.enabled` table property, and finally the default of `true`.<Ref name="readconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkReadConf.java" title="SparkReadConf.java (spark/v4.1 at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Not every setting exists at every level: some are only table properties, and some only options.
+
+Table properties are shared by every engine that writes the table, while options and session settings affect only one Spark job. A table property is therefore the place for a setting that should hold for all writers, such as the file format; an option is the place for a one-off change, such as a larger target file size for one backfill.
+
+## Settings compared across levels
+
+| What it controls | Read or write option | Session setting | Table property | Default |
+|---|---|---|---|---|
+| Vectorized Parquet reads | `vectorization-enabled` | `spark.sql.iceberg.vectorization.enabled` | `read.parquet.vectorization.enabled` | `true` |
+| Vectorized ORC reads | `vectorization-enabled` | `spark.sql.iceberg.vectorization.enabled` | `read.orc.vectorization.enabled` | `false` |
+| Rows per vectorized Parquet batch | `batch-size` | | `read.parquet.vectorization.batch-size` | 5000 |
+| Target split size for reads | `split-size` | `spark.sql.iceberg.read.split-size` | `read.split.target-size` | 128 MB |
+| File format of new data files | `write-format` | | `write.format.default` | `parquet` |
+| Target size of data files | `target-file-size-bytes` | | `write.target-file-size-bytes` | 512 MB |
+| Compression codec | `compression-codec` | `spark.sql.iceberg.compression-codec` | `write.parquet.compression-codec` (Parquet) | `zstd` for tables created since 1.4.0 |
+| Shuffle before writing | `distribution-mode` | `spark.sql.iceberg.distribution-mode` | `write.distribution-mode` | Depends on the table, see below |
+| Fanout writer (no clustering needed) | `fanout-enabled` | | `write.spark.fanout.enabled` | `false` |
+| Delete file granularity | `delete-granularity` | | `write.delete.granularity` | `file` in Spark |
+| Schema merge on write | `merge-schema` or `mergeSchema` | `spark.sql.iceberg.merge-schema` | `write.spark.accept-any-schema` must also be `true` | `false` |
+
+<Ref name="readopts" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkReadOptions.java" title="SparkReadOptions.java (spark/v4.1 at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="writeopts" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkWriteOptions.java" title="SparkWriteOptions.java (spark/v4.1 at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sqlprops" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkSQLProperties.java" title="SparkSQLProperties.java (spark/v4.1 at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="tableprops" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableProperties.java" title="TableProperties.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sparkconf" />
+
+Some defaults need explaining:
+
+- **Compression.** The `write.parquet.compression-codec` constant still defaults to `gzip`, but since Iceberg 1.4.0 every new table is created with the property set to `zstd`. A table created by an older release, without the property, keeps writing gzip.<Ref name="tablemeta" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="tableprops" />
+- **Distribution mode.** When no level sets it, Spark uses `range` for a table with a sort order, `hash` for a partitioned table and `none` otherwise. A requested `hash` on an unpartitioned table, or `range` on a table that is neither partitioned nor sorted, is treated as `none`.<Ref name="writeconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkWriteConf.java" title="SparkWriteConf.java (spark/v4.1 at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> See [Iceberg write distribution modes](/wiki/Iceberg_write_distribution_modes).
+- **Delete granularity.** The table property's documented default is `partition`, but Spark's write configuration falls back to `file` when neither the option nor the property is set.<Ref name="icecfg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="writeconf" />
+- **Schema merge.** A DataFrame write adds missing columns only when the table has `write.spark.accept-any-schema=true` and the write sets `mergeSchema`.<Ref name="writes" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-writes.md" title="Spark Writes (docs/docs/spark-writes.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Table properties for row-level changes and retention
+
+These settings exist only as table properties, so every engine that writes the table follows them.
+
+| Table property | Default | What it controls |
+|---|---|---|
+| `format-version` | 2 | Table format version for new tables |
+| `write.delete.mode`, `write.update.mode`, `write.merge.mode` | `copy-on-write` | Strategy for `DELETE`, `UPDATE` and `MERGE`; `merge-on-read` needs format version 2 or later |
+| `write.delete.isolation-level`, `write.update.isolation-level`, `write.merge.isolation-level` | `serializable` | Conflict checks for those commands |
+| `commit.retry.num-retries` | 4 | Times a commit is retried before it fails |
+| `history.expire.max-snapshot-age-ms` | 5 days | Default age limit used by snapshot expiration |
+| `history.expire.min-snapshots-to-keep` | 1 | Snapshots that expiration always keeps |
+| `write.metadata.delete-after-commit.enabled` | `false` | Whether the oldest tracked metadata files are deleted after each commit |
+| `write.metadata.previous-versions-max` | 100 | How many previous metadata files the table tracks |
+
+<Ref name="tableprops" /><Ref name="icecfg" /> The row-level properties are explained in [Iceberg row-level operations in Spark](/wiki/Iceberg_row-level_operations_in_Spark) and [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read).
+
+## Session-only and option-only settings
+
+Some session settings have no table property behind them:
+
+| Session setting | Default | What it does |
+|---|---|---|
+| `spark.sql.iceberg.check-nullability` | `true` | Checks that the write schema's nullability matches the table |
+| `spark.sql.iceberg.check-ordering` | `true` | Checks that the write schema's column order matches the table |
+| `spark.sql.iceberg.planning.preserve-data-grouping` | `false` | Keeps scan tasks of one partition together, for [storage-partitioned joins](/wiki/Storage-partitioned_join) |
+| `spark.sql.iceberg.aggregate-push-down.enabled` | `true` | Answers `MIN`, `MAX` and `COUNT` from metadata when possible |
+| `spark.sql.iceberg.report-column-stats` | `true` | Reports Puffin column statistics to Spark's cost-based optimizer |
+| `spark.sql.iceberg.executor-cache.enabled` | `true` | Caches delete files on executors |
+| `spark.wap.id`, `spark.wap.branch` | not set | Stage writes for write-audit-publish |
+
+<Ref name="sqlprops" /><Ref name="sparkconf" />
+
+Common write options without a session or table equivalent are `snapshot-property.<key>`, which adds an entry to the commit's snapshot summary, `isolation-level` and `validate-from-snapshot-id`, which add conflict checks to a DataFrame overwrite, and `branch`, which writes to a branch instead of `main`.<Ref name="writeopts" /><Ref name="sparkconf" />
+
+## Time travel options by Spark version
+
+The read options for time travel changed in Iceberg's Spark 4.1 module. In the Spark 3.5 and 4.0 modules, a read selects an old state with the Iceberg options `snapshot-id`, `as-of-timestamp` (in milliseconds), `tag` or `branch`.<Ref name="readopts40" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/SparkReadOptions.java" title="SparkReadOptions.java (spark/v4.0 at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> In the Spark 4.1 module, first released in Iceberg 1.11.0, `snapshot-id`, `as-of-timestamp` and `tag` are rejected with an error that points to Spark's built-in `versionAsOf` and `timestampAsOf` options; `branch` remains.<Ref name="readopts" /><Ref name="util" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/Spark3Util.java" title="Spark3Util.java (spark/v4.1 at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The change came with the move to Spark's table version framework, so that Spark knows a query is a time travel query and can pin the table state during analysis.<Ref name="pr15240" url="https://github.com/apache/iceberg/pull/15240" title="Spark 4.1: Migrate to new version framework in DSv2 (apache/iceberg#15240)" publisher="GitHub" accessDate="2026-12-10" /> See [Time travel (SQL)](</wiki/Time_travel_(SQL)>).
+
+## Example
+
+The same write tuned at each level, in PySpark:<Ref name="sparkconf" /><Ref name="writeopts" />
+
+```python
+# table property: applies to every writer of the table
+spark.sql("ALTER TABLE lake.db.events SET TBLPROPERTIES ('write.target-file-size-bytes' = '268435456')")
+
+# session setting: applies to every Iceberg write in this session
+spark.conf.set("spark.sql.iceberg.distribution-mode", "hash")
+
+# write option: applies to this write only, and wins over both
+(df.writeTo("lake.db.events")
+   .option("target-file-size-bytes", str(1024 * 1024 * 1024))
+   .option("snapshot-property.job", "backfill-2026-12")
+   .append())
+```
+
+## See also
+
+- [Spark configuration precedence](/wiki/Spark_configuration_precedence)
+- [SparkCatalog and SparkSessionCatalog (Iceberg)](</wiki/SparkCatalog_and_SparkSessionCatalog_(Iceberg)>)
+- [Iceberg write distribution modes](/wiki/Iceberg_write_distribution_modes)
+- [Iceberg vectorized reads in Spark](/wiki/Iceberg_vectorized_reads_in_Spark)
+- [Iceberg row-level operations in Spark](/wiki/Iceberg_row-level_operations_in_Spark)
+- [Iceberg Spark procedures](/wiki/Iceberg_Spark_procedures)
+
+## References
+
+<References />

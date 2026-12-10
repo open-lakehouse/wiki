@@ -1,0 +1,95 @@
+---
+title: Iceberg write distribution modes
+description: In Apache Iceberg's Spark integration, the write distribution mode (none, hash or range) decides whether Spark shuffles rows before writing them, and so how many data files each write produces and how large they are.
+categories: [Concepts, Glossary terms, Apache Spark, Table formats]
+verified:
+  date: "2026-12-10"
+  against: the apache-iceberg-1.12.0 tag of apache/iceberg (TableProperties.java, SparkTableProperties.java, SparkSQLProperties.java, SparkWriteOptions.java, SparkWriteConf.java and SparkWriteUtil.java in spark/v4.1, docs/spark-writes.md, docs/configuration.md, docs/spark-configuration.md), SparkWriteConf.java at the apache-iceberg-1.4.0 tag, apache/iceberg PRs 8621, 8660 and 8667, SQLConf.scala at Spark v4.1.0, and SPARK-42779
+infobox:
+  type: concept
+  also_known_as: write.distribution-mode
+  field: Data layout; Spark writes
+  key_parts: "Modes none, hash and range; per-operation overrides for DELETE, UPDATE and MERGE; fanout writer; advisory partition size"
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark runtime"
+  related: "[Shuffle](/wiki/Shuffle), [Adaptive Query Execution](/wiki/Adaptive_Query_Execution), [File sizing](/wiki/File_sizing), [Iceberg sort order](/wiki/Iceberg_sort_order), [Small files problem](/wiki/Small_files_problem)"
+navbox: true
+---
+
+In [Apache Iceberg](/wiki/Apache_Iceberg)'s [Apache Spark](/wiki/Apache_Spark) integration, the **write distribution mode** decides how rows are spread across Spark tasks before they are written: `none` asks for no [shuffle](/wiki/Shuffle), `hash` clusters rows by partition value, and `range` sorts rows globally by partition and sort columns.<Ref name="writes" url="https://iceberg.apache.org/docs/latest/spark-writes/" title="Spark Writes (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The mode is set with the table property `write.distribution-mode`. Because Spark cannot write a file larger than one task's data, and a file never spans two partitions, the mode largely decides how many data files a write produces and how big they are.<Ref name="writes" />
+
+## The three modes
+
+Iceberg's Spark writers expect the rows in each task to be grouped by partition, so that only one file per partition needs to be open at a time.<Ref name="writes" /> The modes differ in who does that grouping:
+
+| Mode | What Iceberg asks Spark for | Effect on files and cost |
+|---|---|---|
+| `none` | Nothing: no shuffle and no sort | Cheapest plan. Each task may write a file for every partition it sees, so many small files are likely unless the data was already clustered or the writer uses fanout<Ref name="writes" /> |
+| `hash` | A hash exchange on the partition values, so all rows of one partition go to the same task | One shuffle; tasks usually write one or a few files per partition<Ref name="writes" /> |
+| `range` | A range exchange on the partition and sort columns; Spark first samples the data, then shuffles it so each task gets an exclusive range | Two stages, more expensive than `hash`; the output is globally sorted, which can help later reads that filter on the sort columns<Ref name="writes" /> |
+
+In the source, `hash` becomes a Spark `ClusteredDistribution` on the table's partition transforms and `range` an `OrderedDistribution` on an ordering built from both the partition spec and the table's sort order.<Ref name="util" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkWriteUtil.java" title="SparkWriteUtil.java (apache-iceberg-1.12.0, Spark 4.1 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg passes these to Spark through the [Data Source V2](/wiki/Data_Source_V2) `RequiresDistributionAndOrdering` interface, and Spark inserts the exchange into the plan.
+
+## Defaults
+
+`write.distribution-mode` has no fixed default; the Iceberg configuration page says that engines choose their own.<Ref name="conf" url="https://iceberg.apache.org/docs/latest/configuration/" title="Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> In Spark, when the mode is not set, Iceberg 1.12.0 picks it from the table layout:<Ref name="conf-src" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkWriteConf.java" title="SparkWriteConf.java (apache-iceberg-1.12.0, Spark 4.1 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+- `range` if the table has a [sort order](/wiki/Iceberg_sort_order);
+- `hash` if the table is partitioned but unsorted;
+- `none` if the table is unpartitioned and unsorted.
+
+An explicit setting is also adjusted: `hash` on an unpartitioned table, and `range` on a table that is neither partitioned nor sorted, fall back to `none`, since there is nothing to cluster by.<Ref name="conf-src" /> The `hash` default for partitioned tables dates from Iceberg 1.2.0; before that the default was `none` and writers had to sort data by partition themselves. Spark honors the distribution mode for `CREATE TABLE AS SELECT` and `REPLACE TABLE AS SELECT` only from Spark 3.5.0.<Ref name="writes" />
+
+## DELETE, UPDATE and MERGE
+
+Row-level commands have their own properties: `write.delete.distribution-mode`, `write.update.distribution-mode` and `write.merge.distribution-mode`, none of which is set by default.<Ref name="conf" /> When they are unset, Iceberg 1.12.0 uses `hash` for DELETE and UPDATE, `hash` for merge-on-read MERGE, and, for copy-on-write MERGE, `hash` on a partitioned table or else the table's ordinary write mode.<Ref name="conf-src" />
+
+What `hash` clusters by also depends on the command. A copy-on-write DELETE or UPDATE on an unpartitioned table clusters rows by the `_file` metadata column, so each rewritten file is produced by one task; a merge-on-read UPDATE or MERGE clusters by partition (the `_spec_id` and `_partition` metadata columns) and, on an unpartitioned table, also by `_file`.<Ref name="util" /> See [Iceberg row-level operations in Spark](/wiki/Iceberg_row-level_operations_in_Spark) for the two write modes.
+
+## Where the mode can be set
+
+From highest to lowest precedence, Spark reads the mode from:<Ref name="conf-src" /><Ref name="sparkconf" url="https://iceberg.apache.org/docs/latest/spark-configuration/" title="Spark Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+1. the write option `distribution-mode` on one DataFrame write;
+2. the session configuration `spark.sql.iceberg.distribution-mode`;
+3. the table property (`write.distribution-mode`, or the per-command property for DELETE, UPDATE and MERGE).
+
+The write option `use-table-distribution-and-ordering` (default `true`) can be set to `false` to skip Iceberg's distribution and ordering requirements for one write.<Ref name="conf-src" />
+
+```sql
+ALTER TABLE lake.db.events SET TBLPROPERTIES (
+  'write.distribution-mode' = 'hash',
+  'write.merge.distribution-mode' = 'range'
+);
+```
+
+```python
+# Override the table's mode for one append
+df.writeTo("lake.db.events").option("distribution-mode", "none").append()
+```
+
+## Fanout writers
+
+A fanout writer keeps one open file per partition in each task, so it does not need rows to arrive grouped by partition. It avoids the sort but holds every file handle, and its memory, open until the task ends.<Ref name="writes" /><Ref name="conf" /> The table property is `write.spark.fanout.enabled` and the write option `fanout-enabled`; the documented default of the property is `false`.<Ref name="conf" />
+
+The effective default is more nuanced. Since Iceberg 1.4.0 (Spark 3.5 module, PR 8621), when neither setting is present, Iceberg treats fanout as enabled while building its requirements: for a table without a sort order it asks Spark for the distribution only, with no local sort, and then writes with a fanout writer because the input carries no ordering.<Ref name="pr8621" url="https://github.com/apache/iceberg/pull/8621" title="Spark 3.5: Use fanout writers for unsorted tables by default (#8621)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /><Ref name="conf-src" /><Ref name="util" /> Setting `write.spark.fanout.enabled` to `false` restores the local sort by partition.
+
+## Controlling file size with AQE
+
+With any mode other than `none`, Spark's [Adaptive Query Execution](/wiki/Adaptive_Query_Execution) can coalesce or split the tasks of the write exchange.<Ref name="writes" /> Spark 3.5.0 let a Data Source V2 writer request an advisory partition size for that exchange (SPARK-42779).<Ref name="spark42779" url="https://issues.apache.org/jira/browse/SPARK-42779" title="SPARK-42779: Allow V2 writes to indicate advisory partition size" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg 1.4.0 began using it in the Spark 3.5 module (PRs 8660 and 8667).<Ref name="pr8660" url="https://github.com/apache/iceberg/pull/8660" title="Spark 3.5: Increase default advisory partition size for writes (#8660)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /><Ref name="pr8667" url="https://github.com/apache/iceberg/pull/8667" title="Spark 3.5: Requested advisory partition size must respect Spark config (#8667)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" />
+
+By default Iceberg estimates the size from the expected file size and a shuffle compression ratio for the output format and codec, and never requests less than Spark's `spark.sql.adaptive.advisoryPartitionSizeInBytes`.<Ref name="conf-src" /> That Spark setting falls back to `spark.sql.adaptive.shuffle.targetPostShuffleInputSize`, default 64 MB.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.1.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The estimate can be replaced with the write option `advisory-partition-size`, the session setting `spark.sql.iceberg.advisory-partition-size` or the table property `write.spark.advisory-partition-size-bytes`.<Ref name="conf-src" /><Ref name="sparkconf" />
+
+Shuffle data is row-based and less compressed than columnar files, so a task of a given shuffle size writes a much smaller file. `write.target-file-size-bytes` only rolls a file over within a task; it cannot make a file bigger than the task's data.<Ref name="writes" />
+
+## See also
+
+- [Iceberg row-level operations in Spark](/wiki/Iceberg_row-level_operations_in_Spark)
+- [Iceberg sort order](/wiki/Iceberg_sort_order)
+- [Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning)
+- [Small files problem](/wiki/Small_files_problem)
+- [Shuffle](/wiki/Shuffle)
+- [Iceberg Spark configuration](/wiki/Iceberg_Spark_configuration)
+
+## References
+
+<References />

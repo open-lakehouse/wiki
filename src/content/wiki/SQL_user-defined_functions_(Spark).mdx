@@ -1,0 +1,87 @@
+---
+title: SQL user-defined functions (Spark)
+description: In Apache Spark, a SQL user-defined function is a function whose body is a SQL expression or query, created with CREATE FUNCTION and expanded into the calling query during analysis.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/sql-ref-syntax-ddl-create-sql-function.md; sql/catalyst analysis/Analyzer.scala, analysis/SQLFunctionExpression.scala, analysis/SQLFunctionNode.scala, catalog/SQLFunction.scala, catalog/SessionCatalog.scala; common/utils error-conditions.json), the CREATE FUNCTION (SQL) page at v4.1.0 and v4.2.0, the CREATE FUNCTION page at v4.0.0, the Spark 4.0.0 and 4.2.0 release notes, and JIRA SPARK-46057 with the subtasks SPARK-48479, SPARK-48730, SPARK-50762, SPARK-50763, SPARK-51439, SPARK-55528, SPARK-56520 and SPARK-56883
+infobox:
+  type: concept
+  also_known_as: SQL UDF, SQL function
+  field: Query languages
+  introduced: Spark 4.0.0 (SPARK-46057)
+  key_parts: Parameter list with optional defaults, scalar or RETURNS TABLE result, body as an expression or a query, characteristics (DETERMINISTIC, COMMENT, CONTAINS SQL)
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[User-defined function (Spark)](</wiki/User-defined_function_(Spark)>), [Table-valued functions (Spark SQL)](</wiki/Table-valued_functions_(Spark_SQL)>), [Session variables (Spark SQL)](</wiki/Session_variables_(Spark_SQL)>), [Named arguments (Spark SQL)](</wiki/Named_arguments_(Spark_SQL)>)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark), a **SQL user-defined function** is a function whose body is a SQL expression or query. It is created with `CREATE FUNCTION` and called like a built-in function. Spark substitutes the body into the calling query during analysis, so the body is optimized together with the rest of the query.<Ref name="createdoc" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-ddl-create-sql-function.html" title="CREATE FUNCTION (SQL) (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The feature first appeared in Spark 4.0.0.<Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+For the other kinds of user-defined function, see [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>). A SQL function is written in SQL and needs no Python or JVM code.
+
+## Scalar and table SQL functions
+
+A scalar SQL function returns one value. Its return type comes from `RETURNS` or, when `RETURNS` is omitted, from the body.<Ref name="createdoc" /> A table SQL function is declared with `RETURNS TABLE`. The clause may list the output columns, or leave them to be derived from the body. A scalar body can be an expression or a query; a table body must be a query.<Ref name="createdoc" />
+
+```sql
+CREATE OR REPLACE FUNCTION area(width DOUBLE, height DOUBLE DEFAULT 1.0)
+  RETURNS DOUBLE
+  RETURN width * height;
+
+CREATE OR REPLACE FUNCTION scores_above(min_score INT)
+  RETURNS TABLE (player STRING, score INT)
+  RETURN SELECT t.player, t.score
+         FROM VALUES ('ana', 72), ('ben', 41) AS t(player, score)
+         WHERE t.score >= min_score;
+
+SELECT area(3.0, 2.0), area(4.0);
+SELECT * FROM scores_above(60);
+```
+
+A scalar function can appear in a select list, a `WHERE` clause or a join condition. A table function is called in a `FROM` clause, as in the last line above.<Ref name="createdoc" />
+
+## How the body is expanded during analysis
+
+A call to a scalar SQL function starts as a `SQLFunctionExpression`. It holds the function metadata and the argument expressions.<Ref name="sqlfexpr" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/SQLFunctionExpression.scala" title="SQLFunctionExpression.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The analyzer rule `ResolveSQLFunctions` moves the argument expressions into a projection below the operator that holds the call. It parses the stored body, binds the parameters to those arguments, and replaces the call with the body expression.<Ref name="analyzer" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala" title="Analyzer.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sessioncat" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/catalog/SessionCatalog.scala" title="SessionCatalog.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The replacement is wrapped in a `SQLScalarFunction` node. The node keeps the function name and the inputs for display, and its child is the body.<Ref name="analyzer" />
+
+Table functions take a separate path. The rule `ResolveSQLTableFunctions` expands the body as a plan that produces a relation, and checks that plan before analysis continues. An invalid call therefore fails during analysis.<Ref name="analyzer" />
+
+The rewrite covers calls in projections, filters, joins and aggregates. A call in any other kind of operator fails with `UNSUPPORTED_SQL_UDF_USAGE`.<Ref name="analyzer" /><Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Temporary and persistent functions
+
+A `TEMPORARY` function is visible only in the current session. It lives in the per-session `system.session` namespace and is dropped when the session ends. No entry is written to the catalog.<Ref name="createdoc" /> A temporary function may be qualified only as `session.` or `system.session.`. Any other qualifier fails with `INVALID_TEMP_OBJ_QUALIFIER`.<Ref name="createdoc" />
+
+A persistent function is written to the catalog and is visible to every session that can see its schema. Spark stores it as a catalog function whose class name is a SQL function marker, with the parameter list, return type, body text and characteristics kept as properties.<Ref name="sqlfunction" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/catalog/SQLFunction.scala" title="SQLFunction.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> If a persistent function name is not qualified, the function is created in the current schema.<Ref name="createdoc" />
+
+## Parameters and default values
+
+Each parameter has a name and a type. A parameter may have a `DEFAULT` expression, which must be castable to the parameter type. The default cannot refer to another parameter or contain a subquery. Once one parameter has a default, every parameter after it must also have one.<Ref name="createdoc" /> Spark 4.0.0 added defaults (SPARK-51439).<Ref name="jira51439" url="https://issues.apache.org/jira/browse/SPARK-51439" title="SPARK-51439: Support default arguments in SQL UDFs" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+In the body, a parameter is named either without a prefix or with the function name as a qualifier, as in `area.width`.<Ref name="createdoc" /> A call that omits a parameter with no default fails with a wrong-number-of-arguments error.<Ref name="sqlfunction" />
+
+## Limitations
+
+- The body of a scalar function cannot contain aggregate functions, window functions, ranking functions or row-producing functions such as `explode`.<Ref name="createdoc" />
+- A persistent function cannot refer to a temporary view, a temporary function or a session variable.<Ref name="createdoc" />
+- An argument cannot contain an aggregate function when the call itself sits inside an aggregate, as in `sum(f(sum(c1)))`. An argument also cannot be a lambda variable. Spark rejects both during analysis.<Ref name="analyzer" /><Ref name="sessioncat" />
+- A SQL function cannot be called with a table argument. The analyzer reports that this is not yet implemented.<Ref name="sqlnode" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/SQLFunctionNode.scala" title="SQLFunctionNode.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Version history
+
+- **Spark 4.0.0.** The umbrella ticket SPARK-46057 is in the 4.0.0 release notes.<Ref name="r400" /> Its subtasks added temporary SQL functions in the parser (SPARK-48479), the command that creates scalar and table functions (SPARK-48730), a catalog API (SPARK-50734), the analyzer rules for scalar and table functions (SPARK-50762 and SPARK-50763), and default parameter values (SPARK-51439).<Ref name="jira46057" url="https://issues.apache.org/jira/browse/SPARK-46057" title="SPARK-46057: Support SQL user-defined functions" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="jira48479" url="https://issues.apache.org/jira/browse/SPARK-48479" title="SPARK-48479: Support creating temp SQL functions in parser" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The CREATE FUNCTION reference at v4.0.0 covers only class-based functions. The SQL form is documented from v4.1.0 onward.<Ref name="createdoc40" url="https://spark.apache.org/docs/4.0.0/sql-ref-syntax-ddl-create-function.html" title="CREATE FUNCTION (Spark 4.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- **Spark 4.2.0.** SQL functions get default collation (SPARK-55528). A function stores the SQL path that was in effect when it was created, and its body resolves names against that path (SPARK-56520). `DESCRIBE FUNCTION` shows SQL functions (SPARK-56883).<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="jira56520" url="https://issues.apache.org/jira/browse/SPARK-56520" title="SPARK-56520: Persist PATH for VIEWs, FUNCTIONS, expose with DESCRIBE" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## See also
+
+- [Apache Spark](/wiki/Apache_Spark)
+- [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>)
+- [Table-valued functions (Spark SQL)](</wiki/Table-valued_functions_(Spark_SQL)>)
+- [Named arguments (Spark SQL)](</wiki/Named_arguments_(Spark_SQL)>)
+- [Session variables (Spark SQL)](</wiki/Session_variables_(Spark_SQL)>)
+- [Python UDTF](/wiki/Python_UDTF)
+
+## References
+
+<References />

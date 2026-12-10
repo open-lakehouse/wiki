@@ -1,0 +1,98 @@
+---
+title: Spark Connect Scala client
+description: The Spark Connect Scala client is the JVM client library for Spark Connect in Apache Spark, published as spark-connect-client-jvm, which implements the Scala SparkSession, Dataset and DataFrame API by sending plans to a remote Spark Connect server over gRPC.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (sql/connect/client/jvm/pom.xml, the root pom.xml, sql/api SparkSession.scala, sql/connect/common SparkSession.scala, SparkConnectClient.scala, ArtifactManager.scala, ClassFinder.scala, UdfToProtoUtils.scala, ConnectClientUnsupportedErrors.scala, sql/connect/shims, ConnectRepl.scala, bin/spark-shell, launcher SparkSubmitCommandBuilder.java, docs/spark-connect-overview.md, common/utils error-conditions.json); sql/api SparkSession.scala at v4.0.0; the Spark 3.4.0, 3.5.0 and 4.0.0 release notes; the Maven Central search index; SPARK-42554 and SPARK-49700
+infobox:
+  type: concept
+  also_known_as: Spark Connect JVM client, spark-connect-client-jvm
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 3.4.0 (basic client); introduced as a Spark Connect client in 3.5.0
+  key_parts: "`org.apache.spark.sql.connect.SparkSession`, `SparkConnectClient`, artifact manager, `ClassFinder`, Ammonite-based shell"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (Maven `org.apache.spark:spark-connect-client-jvm_2.13`)"
+  related: "[Spark Connect client](/wiki/Spark_Connect_client), [Spark Connect](/wiki/Spark_Connect), [UDFs in Spark Connect](/wiki/UDFs_in_Spark_Connect), [Dataset (Spark)](</wiki/Dataset_(Spark)>)"
+navbox: true
+---
+
+The **Spark Connect Scala client** is the JVM client library for [Spark Connect](/wiki/Spark_Connect) in [Apache Spark](/wiki/Apache_Spark), published as `spark-connect-client-jvm`, which implements the Scala `SparkSession`, `Dataset` and `DataFrame` API by sending plans to a remote [Spark Connect server](/wiki/Spark_Connect_server) over gRPC.<Ref name="overview" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md, tag v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A Scala or Java application that uses it needs no Spark driver in its own process: it builds [Spark Connect protocol](/wiki/Spark_Connect_protocol) messages and decodes Arrow results, while the server plans and runs the queries. Since Spark 4.0, the client implements the same abstract `org.apache.spark.sql.SparkSession` API as classic Spark, so most code compiles against either. The overview of all clients is in [Spark Connect client](/wiki/Spark_Connect_client).
+
+## History
+
+The Spark 3.4.0 release notes list a "basic Scala Client" among the Spark Connect changes (SPARK-41534 and related issues), and the `spark-connect-client-jvm_2.12` and `_2.13` artifacts were first published to Maven Central with 3.4.0 on 7 April 2023.<Ref name="r340" url="https://spark.apache.org/releases/spark-release-3-4-0.html" title="Spark Release 3.4.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="maven" url="https://search.maven.org/artifact/org.apache.spark/spark-connect-client-jvm_2.13" title="org.apache.spark:spark-connect-client-jvm_2.13" publisher="Maven Central" accessDate="2026-12-10" /> Spark 3.5.0 introduced it as a supported client under the umbrella issue SPARK-42554, "Spark Connect Scala Client", and the Spark documentation dates support for "most Scala APIs" from 3.5.<Ref name="r350" url="https://spark.apache.org/releases/spark-release-3-5-0.html" title="Spark Release 3.5.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="overview" />
+
+Spark 4.0.0 reorganized the Scala API around it. The release notes list "Create a unified SQL Scala interface shared by regular SQL and Connect" (SPARK-48918) and parent classes for `Column`, `DataFrame` and other types shared by Spark Connect and Spark Classic.<Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> SPARK-49700, "Switch interface and implementations", was resolved in January 2025.<Ref name="jira49700" url="https://issues.apache.org/jira/browse/SPARK-49700" title="SPARK-49700: Switch interface and implementations" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> In 3.5.0 the client's own class was named `org.apache.spark.sql.SparkSession`; from 4.0.0 that name is an abstract class in the `sql/api` module, with the implementations `org.apache.spark.sql.classic.SparkSession` and `org.apache.spark.sql.connect.SparkSession`.<Ref name="ss350" url="https://github.com/apache/spark/blob/v3.5.0/connector/connect/client/jvm/src/main/scala/org/apache/spark/sql/SparkSession.scala" title="SparkSession.scala (Connect JVM client, tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="ss400" url="https://github.com/apache/spark/blob/v4.0.0/sql/api/src/main/scala/org/apache/spark/sql/SparkSession.scala" title="sql/api SparkSession.scala (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## How is the client packaged?
+
+The Maven coordinates at 4.3.0 are `org.apache.spark:spark-connect-client-jvm_2.13`. The module depends on `spark-connect-common` and `spark-sql-api` and is built as a shaded JAR: gRPC, Netty, protobuf, Guava and other dependencies are relocated under `org.sparkproject`, so they do not clash with the application's own versions.<Ref name="pom" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/client/jvm/pom.xml" title="sql/connect/client/jvm/pom.xml (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="rootpom" url="https://github.com/apache/spark/blob/v4.3.0/pom.xml" title="pom.xml (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+Because the shared API refers to classes such as `SparkContext` and `RDD` that live in Spark core, the client ships a small `spark-connect-shims` module that defines empty placeholder classes with those names, so the API compiles without Spark core on the classpath.<Ref name="shims" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/shims/src/main/scala/org/apache/spark/shims.scala" title="sql/connect/shims shims.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## How is it used?
+
+In an sbt build, the dependency is `"org.apache.spark" %% "spark-connect-client-jvm" % "4.3.0"`, and a session is created with `SparkSession.builder().remote("sc://host:port")`.<Ref name="overview" /> The connection string format, with parameters such as `token` and `use_ssl`, is shared with the other clients; the `SPARK_REMOTE` environment variable sets it without code.<Ref name="overview" />
+
+In the shared builder, `remote()` sets the connection string, and `connect()` and `classic()` choose the implementation explicitly. Without a choice, the builder uses the classic implementation if it is on the classpath and the Connect one otherwise; `spark.api.mode` set to `connect` or `classic` also selects it.<Ref name="ssapi" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/SparkSession.scala" title="sql/api SparkSession.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Builder methods marked `@ClassicOnly`, such as `master`, `appName`, `enableHiveSupport` and `withExtensions`, apply only to classic sessions.<Ref name="ssapi" />
+
+The interactive shell is `bin/spark-shell --remote "sc://localhost"`. The Spark documentation describes it as an Ammonite-based REPL; with a remote address the launcher replaces the classic REPL main class with `org.apache.spark.sql.application.ConnectRepl`.<Ref name="overview" /><Ref name="launcher" url="https://github.com/apache/spark/blob/v4.3.0/launcher/src/main/java/org/apache/spark/launcher/SparkSubmitCommandBuilder.java" title="SparkSubmitCommandBuilder.java (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="repl" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/client/jvm/src/main/scala/org/apache/spark/sql/application/ConnectRepl.scala" title="ConnectRepl.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The source tree also has `sql/connect/bin/spark-connect-scala-client`, a developer script that builds and starts the client from a Spark checkout.<Ref name="devscript" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/bin/spark-connect-scala-client" title="sql/connect/bin/spark-connect-scala-client (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## What API does it cover?
+
+The Spark documentation lists `Dataset`, `functions`, `Column`, `Catalog` and `KeyValueGroupedDataset` as supported, together with most of the Structured Streaming API (`DataStreamReader`, `DataStreamWriter`, `StreamingQuery` and `StreamingQueryListener`).<Ref name="overview" /> Typed operations work: `Dataset.mapPartitions` and the `KeyValueGroupedDataset` functions send the Scala function as a serialized UDF inside `MapPartitions` and `GroupMap` relations.<Ref name="connds" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/Dataset.scala" title="Dataset.scala (Spark Connect, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="kvgd" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/KeyValueGroupedDataset.scala" title="KeyValueGroupedDataset.scala (Spark Connect, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The client also has methods that classic Spark lacks. `registerClassFinder` registers a source of class files to upload, and `cloneSession` creates a copy of the server-side session with its configuration, temporary views and functions (see [Spark Connect sessions](/wiki/Spark_Connect_sessions)).<Ref name="connss" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/SparkSession.scala" title="SparkSession.scala (Spark Connect, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The developer APIs `newDataFrame` and `execute` send custom protobuf relations and commands for a [Spark Connect plugin](/wiki/Spark_Connect_plugin).<Ref name="connss" />
+
+## Differences from classic Spark
+
+The Connect implementation throws `UNSUPPORTED_CONNECT_FEATURE` for APIs that need the driver's internals. The subclasses in 4.3.0 cover the `SparkContext`, RDDs, `Dataset.queryExecution`, and the session's `sessionState`, `sharedState`, `listenerManager`, `experimental` methods and `baseRelationToDataFrame`, most of which the error text calls "server side developer API".<Ref name="unsupported" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/ConnectClientUnsupportedErrors.scala" title="ConnectClientUnsupportedErrors.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| | Spark Connect Scala client | Classic Scala Spark |
+|---|---|---|
+| **Session class** | `org.apache.spark.sql.connect.SparkSession`<Ref name="ssapi" /> | `org.apache.spark.sql.classic.SparkSession`<Ref name="ssapi" /> |
+| **`SparkContext`, RDDs** | Not supported<Ref name="unsupported" /> | Supported |
+| **Driver** | Remote; reached over gRPC | In the application's JVM |
+| **User code (UDFs, `map`, `filter` lambdas)** | Class files and JARs must be uploaded as artifacts<Ref name="overview" /> | Already on the driver's classpath |
+| **Dependencies** | One shaded client JAR | Spark core, SQL and their dependencies |
+
+## How do UDFs and lambdas reach the server?
+
+Any operation that references user code, such as a UDF or a lambda passed to `filter` or `map`, needs the compiled class files on the server. The client serializes the function into a `UdfPacket` and sends it in a `ScalarScalaUDF` message (see [UDFs in Spark Connect](/wiki/UDFs_in_Spark_Connect)), and the documentation requires a `ClassFinder` to be registered so that the classes are uploaded; JAR dependencies are uploaded with `addArtifact`.<Ref name="overview" /><Ref name="udftoproto" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/UdfToProtoUtils.scala" title="UdfToProtoUtils.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The client uploads the classes found by every registered finder before each `ExecutePlan` and `AnalyzePlan` call.<Ref name="client" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/SparkConnectClient.scala" title="SparkConnectClient.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The shell does this automatically: `ConnectRepl` registers an `AmmoniteClassFinder` for the classes that the REPL compiles.<Ref name="repl" /> A standalone application registers `REPLClassDirMonitor`, which walks a build output directory for `.class` files.<Ref name="classfinder" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/ClassFinder.scala" title="ClassFinder.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The `addArtifact` methods, marked experimental, accept local `.jar` and `.class` files, and the URI form also accepts Apache Ivy URIs.<Ref name="ssapi" /> How the server stores and isolates these files is described in [Spark Connect artifacts](/wiki/Spark_Connect_artifacts).
+
+## Example
+
+A standalone application compiled to `target/scala-2.13/classes` that uses a lambda and a UDF. It imports the Connect `SparkSession` directly, because `registerClassFinder` is defined there and not in the shared API:<Ref name="overview" /><Ref name="connss" /><Ref name="udfsuite" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/client/jvm/src/test/scala/org/apache/spark/sql/connect/UserDefinedFunctionE2ETestSuite.scala" title="UserDefinedFunctionE2ETestSuite.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+```scala
+import org.apache.spark.sql.connect.SparkSession
+import org.apache.spark.sql.connect.client.REPLClassDirMonitor
+import org.apache.spark.sql.functions.{col, udf}
+
+object App {
+  def main(args: Array[String]): Unit = {
+    val spark = SparkSession.builder().remote("sc://localhost:15002").getOrCreate()
+    // Upload the application's compiled classes before each query.
+    spark.registerClassFinder(new REPLClassDirMonitor("/abs/path/target/scala-2.13/classes"))
+
+    val square = udf((x: Long) => x * x)
+    spark.range(10).filter(n => n % 2 == 0).select(square(col("id"))).show()
+  }
+}
+```
+
+## See also
+
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect protocol](/wiki/Spark_Connect_protocol)
+- [UDFs in Spark Connect](/wiki/UDFs_in_Spark_Connect)
+- [Spark Connect artifacts](/wiki/Spark_Connect_artifacts)
+- [Dataset (Spark)](</wiki/Dataset_(Spark)>)
+- [Scala 2.12 and 2.13 in Spark](/wiki/Scala_2.12_and_2.13_in_Spark)
+
+## References
+
+<References />

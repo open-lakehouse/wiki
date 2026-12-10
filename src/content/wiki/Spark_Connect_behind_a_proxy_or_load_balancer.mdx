@@ -1,0 +1,112 @@
+---
+title: Spark Connect behind a proxy or load balancer
+description: Running Spark Connect behind a proxy or load balancer means placing a gRPC-aware network layer between Spark Connect clients and one or more Spark Connect servers, which must keep each client session on the server that holds it.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (SparkConnectSessionManager.scala, SparkConnectReattachExecuteHandler.scala, the RPC handlers in sql/connect/server/.../service, SparkConnectService.scala, Connect.scala, SparkConnectClient.scala, python/pyspark/sql/connect/client/core.py and retries.py, sql/connect/docs/client-connection-string.md), the Spark 4.3.0 Spark Connect overview and configuration pages, SPARK-58094, the gRPC load balancing and keepalive guides, the Kubernetes Service and virtual IP documentation, the Gateway API GRPCRoute reference and the Ingress NGINX documentation
+infobox:
+  type: concept
+  also_known_as: Load-balanced Spark Connect, Spark Connect gateway
+  field: Distributed data processing, networking
+  key_parts: Session affinity, HTTP/2 and gRPC proxying, TLS termination, keepalive, client retries
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (Spark Connect server and clients)"
+  related: "[Spark Connect server](/wiki/Spark_Connect_server), [Spark Connect server configuration](/wiki/Spark_Connect_server_configuration), [Spark on Kubernetes](/wiki/Spark_on_Kubernetes)"
+navbox: true
+---
+
+Running **Spark Connect behind a proxy or load balancer** means placing a gRPC-aware network layer between [Spark Connect](/wiki/Spark_Connect) clients and one or more [Spark Connect servers](/wiki/Spark_Connect_server), which must keep each client session on the server that holds it. A Spark Connect server keeps every client session, its running operations and their buffered results in the memory of one Spark driver, so a request sent to a different server does not find them.<Ref name="sessmgr" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectSessionManager.scala" title="SparkConnectSessionManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Spark itself ships no load balancer, and the Spark documentation states that Spark Connect is designed to be used with authenticating proxies in front of its gRPC interface.<Ref name="overview" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> This page covers what such a layer has to do: session affinity, HTTP/2 handling, TLS, and keeping long-lived calls alive.
+
+## Why Spark Connect needs session affinity
+
+The Spark Connect server identifies a session by the pair of user ID and session ID that the client sends in each request body. Each server also gives its own session object a server-side session ID, which it returns to the client; the client sends that value back in later requests as `client_observed_server_side_session_id`.<Ref name="sessmgr" /><Ref name="pycore" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/core.py" title="pyspark/sql/connect/client/core.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> When a request reaches a server that does not hold the session, the result depends on the call:
+
+| Call reaching another server | What the 4.3.0 server does |
+|---|---|
+| `ExecutePlan`, `AnalyzePlan`, `Config`, `AddArtifacts`, `Interrupt` | Creates a new session for the same IDs; because its server-side session ID differs from the one the client observed, the call fails with `INVALID_HANDLE.SESSION_CHANGED` |
+| `ReattachExecute`, `ReleaseExecute`, `CloneSession` | Looks the session up without creating it and fails with `INVALID_HANDLE.SESSION_NOT_FOUND` (or `SESSION_CLOSED` for a session it closed itself) |
+| `ReattachExecute` for an operation the server never ran | Fails with `INVALID_HANDLE.OPERATION_NOT_FOUND` |
+
+Sources: the session lookup methods in the session manager and the RPC handlers that call them.<Ref name="sessmgr" /><Ref name="handlers" url="https://github.com/apache/spark/tree/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service" title="sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="reattach" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectReattachExecuteHandler.scala" title="SparkConnectReattachExecuteHandler.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The PySpark client marks itself closed after `SESSION_CHANGED`, and asks the user to create a new Spark session when it sees a server-side session ID that differs from the one it recorded.<Ref name="pycore" /> Temporary views, session configuration and uploaded artifacts live in the server-side session, so they are lost on the other server.<Ref name="overview" />
+
+Every call of one session must therefore reach the same server for the life of the session. A deployment with one Spark Connect server behind a proxy has no affinity problem; a deployment with several servers needs a routing rule that keeps a session on one of them.
+
+## Connection-level and request-level balancing
+
+gRPC runs over HTTP/2, which multiplexes many calls on one long-lived connection. The gRPC project describes two kinds of proxy load balancing. A transport-level (L3/L4) balancer picks a backend per TCP connection and copies the HTTP/2 frames, so every call on that connection reaches the same backend. An application-level (L7) balancer terminates HTTP/2 and can send the calls of one client connection to different backends; where affinity matters, the gRPC guide recommends an L7 balancer with cookies or a similar routing key.<Ref name="grpclb" url="https://grpc.io/blog/grpc-load-balancing/" title="gRPC Load Balancing" publisher="gRPC Authors" date="2017-06-15" accessDate="2026-12-10" />
+
+For Spark Connect, the two kinds behave differently:
+
+| Balancer | Session affinity | Caveat |
+|---|---|---|
+| Transport level (TCP) | Holds while the client's connection stays up, because all calls share it | A new connection after a failure is balanced again and can reach another server |
+| Application level (HTTP/2 or gRPC), per call | None by default; consecutive calls may reach different servers | Needs a routing key, such as a header, that maps each session to one server |
+| Kubernetes `Service` with `sessionAffinity: ClientIP` | Holds per client IP address for up to `timeoutSeconds` (default 10800) | Clients behind one NAT address all map to the same server<Ref name="k8svip" url="https://kubernetes.io/docs/reference/networking/virtual-ips/" title="Virtual IPs and Service Proxies" publisher="The Kubernetes Authors" accessDate="2026-12-10" /> |
+
+The session ID is a field in the protobuf request body, not an HTTP header.<Ref name="sessmgr" /> A proxy that routes on headers therefore cannot see it directly. Both the Python and the Scala client send any connection string parameter they do not recognize as a gRPC metadata header on every request, which gives a deployment a way to add its own routing header.<Ref name="pycore" /><Ref name="scalaclient" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/SparkConnectClient.scala" title="SparkConnectClient.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The connection string cannot contain a path. The connection string reference lists `sc://myhost.com:443/mypathprefix/` as invalid, because the client uses the standard gRPC paths, so a proxy cannot route Spark Connect by URL prefix.<Ref name="connstr" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/docs/client-connection-string.md" title="Connecting to Spark Connect using Clients (sql/connect/docs/client-connection-string.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Kubernetes
+
+On Kubernetes, a Spark Connect server is a Spark driver pod, and a `Service` gives it a stable address; see [Spark on Kubernetes](/wiki/Spark_on_Kubernetes). A `Service` balances at the connection level, and its `spec.sessionAffinity` field can be set to `ClientIP` (the default is `None`), with a default stickiness timeout of 10800 seconds (3 hours).<Ref name="k8svip" /><Ref name="k8ssvc" url="https://kubernetes.io/docs/concepts/services-networking/service/" title="Service" publisher="The Kubernetes Authors" accessDate="2026-12-10" />
+
+For traffic from outside the cluster, the Kubernetes Gateway API has a `GRPCRoute` resource for gRPC traffic. It has been generally available, in the Standard channel, since Gateway API v1.1.0.<Ref name="grpcroute" url="https://gateway-api.sigs.k8s.io/reference/api-types/grpcroute/" title="GRPCRoute" publisher="Kubernetes SIG Network (Gateway API)" accessDate="2026-12-10" /> Ingress NGINX supports gRPC backends through the `nginx.ingress.kubernetes.io/backend-protocol` annotation with the value `GRPC` or `GRPCS`.<Ref name="nginxann" url="https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/" title="Annotations (Ingress NGINX)" publisher="The Kubernetes Authors" accessDate="2026-12-10" /> Its documentation states that best-effort maintenance of Ingress NGINX ended in March 2026, with no further releases or security fixes after that.<Ref name="nginxretire" url="https://kubernetes.github.io/ingress-nginx/" title="Ingress NGINX" publisher="The Kubernetes Authors" accessDate="2026-12-10" />
+
+## TLS termination and authentication
+
+The 4.3.0 server's gRPC builder configures no TLS, so the server port speaks plaintext HTTP/2. Its only built-in check is an optional pre-shared bearer token.<Ref name="service" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectService.scala" title="SparkConnectService.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="conf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A proxy in front of it usually terminates TLS and authenticates users, then forwards plaintext gRPC to the server. On the client side, `use_ssl=true` makes the client connect with TLS, and setting `token` also enables TLS.<Ref name="connstr" /> The [Spark Connect server](/wiki/Spark_Connect_server) article describes the token and interceptor mechanisms.
+
+## Keepalive and long-lived calls
+
+Spark Connect calls can stay open for a long time, for example while a client waits for a streaming query. SPARK-58094 reported that such calls could hang indefinitely when a NAT gateway, load balancer or proxy dropped an idle connection without closing it, because neither side configured gRPC keepalive.<Ref name="jira58094" url="https://issues.apache.org/jira/browse/SPARK-58094" title="SPARK-58094: Blocking RPCs hang forever when the connection dies mid-wait (no gRPC keepalive / no client-side deadline)" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> Since Spark 4.3.0, both the server and the Python and Scala clients send HTTP/2 keepalive pings by default after 60 seconds of idle time, and give up after 20 seconds without an acknowledgement.<Ref name="conf" /><Ref name="connstr" /> The server tolerates client pings no more often than every 10 seconds.<Ref name="confdoc" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The gRPC keepalive guide notes that a peer which does not accept pings at the rate sent eventually closes the connection with a `GOAWAY` frame carrying `too_many_pings`, so a proxy between client and server needs ping limits that fit these intervals.<Ref name="grpcka" url="https://grpc.io/docs/guides/keepalive/" title="Keepalive" publisher="gRPC Authors" accessDate="2026-12-10" /> The keys are listed in [Spark Connect server configuration](/wiki/Spark_Connect_server_configuration).
+
+Query results do not need one unbroken stream. With reattachable execution, on by default since 3.5.0, the server ends a response stream after 2 minutes or 1 GiB, and the client continues with a `ReattachExecute` call.<Ref name="conf" /> Those reattach calls must reach the same server as the original call.<Ref name="reattach" />
+
+When a call fails with gRPC status `UNAVAILABLE`, the default PySpark retry policy retries it, up to 15 times with an exponential backoff that starts at 50 ms and is capped at 60 seconds; a comment in the source says the retry count was chosen so that the client tolerates a wait of at least 10 minutes.<Ref name="retries" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/retries.py" title="pyspark/sql/connect/client/retries.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A retry that a balancer sends to another server then meets the session checks above.
+
+## Example
+
+A Kubernetes `Service` for a Spark Connect driver pod with client IP affinity, and a connection string that adds a custom header a proxy can route on:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: spark-connect
+spec:
+  selector:
+    app: spark-connect
+  ports:
+    - name: grpc
+      port: 15002
+      targetPort: 15002
+      appProtocol: kubernetes.io/h2c
+  sessionAffinity: ClientIP
+  sessionAffinityConfig:
+    clientIP:
+      timeoutSeconds: 10800
+```
+
+```python
+from pyspark.sql import SparkSession
+
+# "x-route" is not a Spark Connect parameter, so the client sends it as a gRPC header.
+spark = SparkSession.builder.remote(
+    "sc://spark.example.com:443/;use_ssl=true;token=MY_TOKEN;x-route=team-a"
+).getOrCreate()
+```
+
+The `kubernetes.io/h2c` application protocol marks the port as HTTP/2 over cleartext for implementations that read it.<Ref name="k8ssvc" />
+
+## See also
+
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Spark Connect server configuration](/wiki/Spark_Connect_server_configuration)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [Spark on Kubernetes](/wiki/Spark_on_Kubernetes)
+- [Reattachable execution (Spark Connect)](</wiki/Reattachable_execution_(Spark_Connect)>)
+
+## References
+
+<References />

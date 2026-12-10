@@ -1,0 +1,97 @@
+---
+title: Spark Connect vs classic Spark
+description: Spark Connect and classic Spark are the two ways an Apache Spark application can run its DataFrame and SQL code; they share the same API and engine but differ in when plans are analyzed, how names and UDFs are bound, and what the application can reach.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/spark-connect-gotchas.md, docs/spark-connect-overview.md, docs/app-dev-spark-connect.md, docs/configuration.md, python/pyspark/sql/connect/session.py, python/pyspark/sql/connect/dataframe.py, python/pyspark/errors/exceptions/connect.py, python/pyspark/errors/error-conditions.json, sql/connect/server config/Connect.scala), and JIRA SPARK-55227, SPARK-55230, SPARK-55231, SPARK-55090, SPARK-56253 and SPARK-57247
+infobox:
+  type: concept
+  also_known_as: Spark Classic vs Spark Connect
+  field: Distributed data processing
+  introduced: Apache Spark 3.4.0 (Spark Connect)
+  key_parts: Eager vs lazy analysis, name lookup of temporary views, lazy UDF serialization, plan-ID column references
+  related: "[Spark Connect](/wiki/Spark_Connect), [Spark Connect client](/wiki/Spark_Connect_client), [SparkContext](/wiki/SparkContext), [spark.api.mode](/wiki/Spark.api.mode)"
+navbox: true
+---
+
+**Spark Connect vs classic Spark** is the comparison between the two ways an [Apache Spark](/wiki/Apache_Spark) application can run its DataFrame and SQL code: as a classic application whose API calls run inside the Spark driver, or as a [Spark Connect](/wiki/Spark_Connect) client that sends unresolved plans to a remote server. The Spark documentation calls the first mode "Spark Classic". Both modes use the same DataFrame API and the same optimizer and execution engine, and both execute transformations lazily, but Spark Connect also defers analysis and name resolution until the plan reaches the server.<Ref name="gotchas" url="https://spark.apache.org/docs/4.3.0/spark-connect-gotchas.html" title="Eager vs Lazy: Spark Connect vs Spark Classic (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> That difference changes when errors appear, what a DataFrame sees after a temporary view is replaced, and what a Python UDF captures. A Spark Connect client also cannot reach the driver JVM, the [SparkContext](/wiki/SparkContext) or the [RDD](/wiki/RDD) API.<Ref name="overview" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Comparison
+
+The table covers Spark 4.3. A shorter table of the process-level differences is in [Spark Connect client](/wiki/Spark_Connect_client).
+
+| Aspect | Classic Spark | Spark Connect |
+|---|---|---|
+| **Transformations** (`filter`, `select`, `limit`) | Lazy execution, eager analysis | Lazy execution, lazy analysis<Ref name="gotchas" /> |
+| **Actions and SQL commands** (`collect`, `show`, `INSERT`, `CREATE`) | Eager | Eager<Ref name="gotchas" /> |
+| **Analysis errors** (unknown column, type mismatch) | Raised when the transformation is called | Raised only when something needs a resolved plan: schema access, `explain`, persisting, or an action<Ref name="gotchas" /> |
+| **Schema access** (`df.columns`, `df.schema`, `df.isStreaming`) | Local | An analysis RPC to the server; the schema is cached on the DataFrame after the first access<Ref name="gotchas" /> |
+| **Temporary view used by a DataFrame** | The view's plan is embedded in the DataFrame when it is created | The DataFrame stores the view's name and looks it up at execution time<Ref name="gotchas" /> |
+| **Python UDF** | Created and serialized when defined | Serialized and registered when a plan that uses it runs<Ref name="gotchas" /> |
+| **Column reference** `df["c"]` | Resolved by attribute ID and name against the child plan | Tagged with the plan ID of `df` and resolved on the server<Ref name="gotchas" /> |
+| **`SparkContext`, driver JVM, Py4J** (`spark.sparkContext`, `_jvm`, `_jsc`, `df._jdf`) | Available | Not available; PySpark raises `JVM_ATTRIBUTE_NOT_SUPPORTED`<Ref name="overview" /><Ref name="session" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py" title="python/pyspark/sql/connect/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="errcond" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/errors/error-conditions.json" title="python/pyspark/errors/error-conditions.json (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| **RDD API** (`df.rdd`, `sc.parallelize`) | Available | Not supported; DataFrame alternatives are provided instead<Ref name="appdev" url="https://spark.apache.org/docs/4.3.0/app-dev-spark-connect.html" title="Application Development with Spark Connect (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| **Configuration** | Runtime and static Spark configuration, and the `SparkContext` configuration | Runtime SQL configuration of the client's own session; no access to the static configuration<Ref name="overview" /> |
+| **Cached data** (`cache`, `persist`) | Shared by all sessions of the application | Also shared by all sessions on the server, because caching is backed by the shared `SparkContext`; `persist` triggers analysis<Ref name="overview" /><Ref name="gotchas" /> |
+| **Errors in PySpark** | `pyspark.errors` exceptions wrapping a Py4J Java error | `pyspark.errors.exceptions.connect` exceptions built from gRPC errors; the server stack trace is included by default<Ref name="exc" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/errors/exceptions/connect.py" title="python/pyspark/errors/exceptions/connect.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="conf" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| **Process** | The application runs in the driver process | The application runs in its own process, talking to the driver over gRPC<Ref name="overview" /> |
+
+## When analysis happens
+
+Classic Spark analyzes a plan while it is built: the analyzer resolves names and checks types as each transformation is called. The Spark documentation's example, `spark.sql("select 1 as a, 2 as b").filter("c > 1")`, fails immediately in classic Spark because column `c` does not exist.<Ref name="gotchas" />
+
+A Spark Connect client only builds an unresolved plan locally. The same line succeeds, and the error appears when the code calls `df.columns`, `df.schema`, `explain`, `persist` or an action, because each of these sends the plan to the server for analysis.<Ref name="gotchas" /> Code that wraps transformations in `try` blocks to catch analysis errors therefore needs an explicit trigger, such as reading `df.columns`, inside the block.<Ref name="gotchas" />
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+df = spark.sql("SELECT 1 AS a, 2 AS b").filter("c > 1")  # no error yet on Spark Connect
+df.columns  # the analysis RPC raises the unresolved column error here
+```
+
+The deferred analysis has a cost: each schema access on a new DataFrame is a round trip. The Spark documentation warns against loops that call `df.columns` on a freshly derived DataFrame in every iteration, and suggests building all expressions first and applying them in one `select`, or tracking column names in a local set.<Ref name="gotchas" />
+
+## Temporary views and UDFs
+
+In Spark Connect, a DataFrame that reads a temporary view refers to the view by name. If the view is later replaced with `createOrReplaceTempView`, every earlier DataFrame that reads that name sees the new data. In classic Spark the view's plan was embedded when the DataFrame was created, so replacing the view does not affect it. The documentation suggests unique view names, for example with a UUID, when a name is reused.<Ref name="gotchas" />
+
+Python UDFs behave the same way. Because Spark Connect serializes a UDF only when a plan that uses it runs, a UDF that reads a variable from an enclosing scope sees the variable's value at execution time, not at definition time. A UDF created in a loop that captures the loop variable ends up using its last value. The documented fix is a factory function that binds the value as an argument.<Ref name="gotchas" /> How UDFs are packaged and sent is covered in [UDFs in Spark Connect](/wiki/UDFs_in_Spark_Connect).
+
+## Column references after shadowing
+
+Spark Connect tags a column reference such as `df["c"]` with the plan ID of `df`, and the server resolves it by finding that plan in the tree. If a later `withColumn("c", ...)` replaces `c`, then `select(df["c"])` fails in both modes, but with different errors: `MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION` in classic Spark and `CANNOT_RESOLVE_DATAFRAME_COLUMN` in Spark Connect.<Ref name="gotchas" /> The SQL configuration `spark.sql.analyzer.strictDataFrameColumnResolution`, added in Spark 4.2.0 with default `true`, can be set to `false` to fall back to name-based resolution; the documentation recommends using `col("c")` from `pyspark.sql.functions` instead.<Ref name="gotchas" />
+
+## RDDs and their replacements
+
+Spark Connect does not support the RDD API, and the Spark documentation says alternatives for missing RDD functionality are provided in the DataFrame API.<Ref name="appdev" /> In PySpark, `DataFrame.rdd` is absent when only the pure-Python client is installed and raises `NOT_IMPLEMENTED` otherwise.<Ref name="df" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/dataframe.py" title="python/pyspark/sql/connect/dataframe.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The JIRA epic SPARK-55227, "RDD API compatibility", tracks DataFrame versions of common RDD operations.<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-55227" title="SPARK-55227: RDD API compatibility" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+| RDD-style task | DataFrame API on Spark Connect | Released in |
+|---|---|---|
+| `rdd.zipWithIndex()` | `DataFrame.zipWithIndex()` (Python and Scala clients) | 4.2.0<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-55231" title="SPARK-55231: Implement DataFrame.zipWithIndex on Spark Connect Python Client" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-55230" title="SPARK-55230: Implement Dataset.zipWithIndex on Spark Connect Scala Client" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+| `df.toJSON()` returning an RDD of strings | `DataFrame.toJSON()` in the Python client | 4.2.0<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-55090" title="SPARK-55090: Implement DataFrame.toJSON in Python Client" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+| `spark.read.json(rdd_of_strings)` | `spark.read.json` accepts a DataFrame | 4.2.0<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-56253" title="SPARK-56253: Make spark.read.json accept DataFrame input" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+| `rdd1.zip(rdd2)` | `DataFrame.zip()` | 4.3.0<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-57247" title="SPARK-57247: Support DataFrame.zip in Spark Connect" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+
+## Errors
+
+In the PySpark Spark Connect client, server errors arrive as gRPC errors and are raised as classes in `pyspark.errors.exceptions.connect`. These classes subclass the shared base classes in `pyspark.errors`, so `except AnalysisException` catches the error in both modes.<Ref name="exc" /> By default the server adds the full error message and the server-side stack trace through an extra RPC; the SQL configurations `spark.sql.connect.enrichError.enabled` and `spark.sql.connect.serverStacktrace.enabled`, both added in 4.0.0 with default `true`, control this.<Ref name="connectconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="conf" /> The error RPCs are described in [Spark Connect error handling](/wiki/Spark_Connect_error_handling).
+
+## Switching between the modes
+
+Since Spark 4.0, the `spark.api.mode` configuration lets an application written for classic Spark run through Spark Connect without code changes; see [spark.api.mode](/wiki/Spark.api.mode).<Ref name="appdev" /> The differences on this page are the main things to test when doing so.
+
+## See also
+
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [spark.api.mode](/wiki/Spark.api.mode)
+- [Spark Connect version compatibility](/wiki/Spark_Connect_version_compatibility)
+- [AnalyzePlan (Spark Connect)](</wiki/AnalyzePlan_(Spark_Connect)>)
+- [SparkContext](/wiki/SparkContext)
+- [RDD](/wiki/RDD)
+
+## References
+
+<References />

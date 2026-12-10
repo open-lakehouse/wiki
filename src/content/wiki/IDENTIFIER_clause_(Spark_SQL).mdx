@@ -1,0 +1,89 @@
+---
+title: IDENTIFIER clause (Spark SQL)
+description: In Apache Spark SQL, the IDENTIFIER clause turns a constant string into a table, column, function or other object name, so that a statement can take its object name from a parameter or variable without building SQL text.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v3.5.0, v4.0.0, v4.1.0 and v4.3.0 tags of apache/spark (docs/sql-ref-identifier-clause.md, docs/sql-ref-syntax-aux-exec-imm.md; sql/api SqlBaseParser.g4 and DataTypeAstBuilder.scala; sql/catalyst analysis/IdentifierResolution.scala; sql/catalyst internal/SQLConf.scala at v4.1.0 and v4.3.0; common/utils error-conditions.json), the Spark 3.5.0 release notes, and JIRA SPARK-43205, SPARK-45132, SPARK-46625, SPARK-53573, SPARK-54343, SPARK-56050, SPARK-58933, SPARK-59323 and SPARK-59970
+infobox:
+  type: concept
+  also_known_as: IDENTIFIER() clause, identifier templating
+  field: Query languages, application security
+  introduced: Spark 3.5.0 (SPARK-43205)
+  key_parts: Literal form (string literal with markers, usable where identifiers are allowed), expression form (constant string expression), name parsing into one or more name parts
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>), [Session variables (Spark SQL)](</wiki/Session_variables_(Spark_SQL)>), [SQL injection](/wiki/SQL_injection)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark) SQL, the **IDENTIFIER clause** turns a constant string into an object name, such as a table, column or function name. A statement can therefore take the name of an object from a parameter marker or a session variable. The string is read as a name, not as SQL text. Spark 3.5.0 added the clause.<Ref name="jira43205" url="https://issues.apache.org/jira/browse/SPARK-43205" title="SPARK-43205: Add an IDENTIFIER(stringLiteral) clause that maps a string to an identifier" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="r350" url="https://spark.apache.org/releases/spark-release-3-5-0.html" title="Spark Release 3.5.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+For binding values to a statement, see [Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>). Parameter markers bind literal values only. The clause covers the case where the name itself must vary.
+
+## Two forms of the clause
+
+The Spark 4.3 reference describes two forms.<Ref name="doc43" url="https://spark.apache.org/docs/4.3.0/sql-ref-identifier-clause.html" title="IDENTIFIER clause (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+- **Literal form.** The argument is a string literal. It may be built from several literals and parameter markers joined by string coalescing. This form can be used wherever an identifier or a qualified identifier can be used. The reference encourages it.
+- **Expression form.** The argument is any constant string expression, which may include variables. It can name tables, columns and functions in limited cases. The reference discourages it unless it is needed. It cannot name a table alias, a column alias, or a column in `CREATE TABLE`.
+
+The two forms are documented together from 4.2.0 onward (SPARK-54343).<Ref name="jira54343" url="https://issues.apache.org/jira/browse/SPARK-54343" title="SPARK-54343: Document IDENTIFIER clause and parameter marker improvements" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The 3.5.0 reference described only the expression form, and it said the argument is typically a parameter marker.<Ref name="doc35" url="https://spark.apache.org/docs/3.5.0/sql-ref-identifier-clause.html" title="IDENTIFIER clause (Spark 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```python
+spark.sql(
+    "SELECT * FROM IDENTIFIER(:db '.' :tab)",
+    args={"db": "default", "tab": "sales"},
+).show()
+```
+
+```sql
+DECLARE VARIABLE tab_name STRING DEFAULT 'sales';
+
+-- Expression form: the variable is read when the statement is analyzed
+SELECT * FROM IDENTIFIER('default.' || tab_name);
+```
+
+## Where the clause can be used
+
+The clause can stand in for a name in these places:
+
+- **Tables and views** in queries and DDL, such as `CREATE TABLE IDENTIFIER(...)`, `DESCRIBE IDENTIFIER(...)` and `DROP TABLE IDENTIFIER(...)`.<Ref name="doc43" />
+- **Columns** in a select list, as in `SELECT IDENTIFIER(:col) FROM ...`.<Ref name="doc43" />
+- **Column aliases**, through the literal form. The 4.3 reference shows `AS IDENTIFIER(:col)` inside an `EXECUTE IMMEDIATE` string.<Ref name="exec" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-aux-exec-imm.html" title="EXECUTE IMMEDIATE (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- **Functions**, as in `SELECT IDENTIFIER(:fn)(-1)`. Calls that passed a column argument to a function named this way failed until SPARK-45132 was fixed in 3.5.1 and 4.0.0.<Ref name="jira45132" url="https://issues.apache.org/jira/browse/SPARK-45132" title="SPARK-45132: Fix IDENTIFIER clause for functions" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+- **DML target tables.** Spark resolved the clause in the target of DML statements in 4.3.0 and 4.2.1 (SPARK-58933).<Ref name="jira58933" url="https://issues.apache.org/jira/browse/SPARK-58933" title="SPARK-58933: Resolve IDENTIFIER clauses in DML target tables" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+The clause cannot be qualified or used as a qualifier. For example, `myschema.IDENTIFIER(...)` is rejected.<Ref name="doc35" />
+
+## How the value becomes a name
+
+The expression form is evaluated during analysis. The expression must be a constant string that is not null. A column reference, a subquery or a non-deterministic call makes it invalid. Spark reports these cases with `NOT_A_CONSTANT_STRING`.<Ref name="idres" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/IdentifierResolution.scala" title="IdentifierResolution.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The string is then parsed as a multipart identifier, so `default.sales` yields two name parts and a back-quoted part keeps special characters.<Ref name="idres" /> A name in a position that takes one part, such as a column alias, rejects a value with more than one part (`IDENTIFIER_TOO_MANY_NAME_PARTS`).<Ref name="errors" /> The literal form takes the same route. Its resolution happens at parse time, as the description of the 4.1.0 configuration flag states.<Ref name="ast" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/catalyst/parser/DataTypeAstBuilder.scala" title="DataTypeAstBuilder.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="jira56050" url="https://issues.apache.org/jira/browse/SPARK-56050" title="SPARK-56050: Eagerly resolve IDENTIFIER() with string literals at parse time" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Injection safety
+
+The clause never runs its argument as SQL. The argument is parsed as a name, so text that is not a valid name fails to parse. A value such as `sales; DROP TABLE other` cannot add a second statement or a clause.<Ref name="idres" /> Spark's documentation gives the purpose of the clause as templating identifiers without opening the statement to SQL injection.<Ref name="doc43" />
+
+The clause does not limit which object is named. A value of `other_schema.sales` names a different table, and the statement reaches that table just as it would with a literal name. Guards on which objects a caller may use must therefore check the object that the name resolves to, not the string that produced it.
+
+## Changes in version 4.x
+
+- **4.0.0.** SPARK-46625 made a CTE name visible to the clause in `FROM IDENTIFIER(...)`.<Ref name="jira46625" url="https://issues.apache.org/jira/browse/SPARK-46625" title="SPARK-46625: IDENTIFIER clause does not work with CTE reference" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+- **4.1.0.** Parameter markers were allowed in more places through a pre-parser (SPARK-53573). The 4.3 reference example uses a marker inside the clause in an alias position.<Ref name="jira53573" url="https://issues.apache.org/jira/browse/SPARK-53573" title="SPARK-53573: Expand usage of parameter markers by means of a pre-processing parser" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The same release added an internal flag, `spark.sql.legacy.identifierClause`, default `false`. When it is `true`, only the expression form is allowed.<Ref name="sqlconf41" url="https://github.com/apache/spark/blob/v4.1.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- **4.2.0.** SPARK-56050, titled "Eagerly resolve IDENTIFIER() with string literals at parse time", is fixed. The reference documents both forms (SPARK-54343).<Ref name="jira56050" /><Ref name="jira54343" />
+- **4.3.0.** Resolution in DML target tables was added (SPARK-58933).<Ref name="jira58933" />
+
+Two later fixes, SPARK-59323 and SPARK-59970, are marked resolved with fix version 4.4.0. Spark 4.4.0 was not in the release list when this page was checked, so neither fix is in a released version. SPARK-59323 concerns a temporary view whose clause reads a session variable. SPARK-59970 concerns a persistent SQL function that accepts a temporary variable through the clause.<Ref name="jira59323" url="https://issues.apache.org/jira/browse/SPARK-59323" title="SPARK-59323: Referencing a temporary view whose IDENTIFIER clause reads a session variable fails with NOT_A_CONSTANT_STRING" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="jira59970" url="https://issues.apache.org/jira/browse/SPARK-59970" title="SPARK-59970: Persistent SQL function accepts a temporary variable read through an IDENTIFIER clause" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## See also
+
+- [Apache Spark](/wiki/Apache_Spark)
+- [Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>)
+- [Session variables (Spark SQL)](</wiki/Session_variables_(Spark_SQL)>)
+- [SQL user-defined functions (Spark)](</wiki/SQL_user-defined_functions_(Spark)>)
+- [SQL injection](/wiki/SQL_injection)
+
+## References
+
+<References />

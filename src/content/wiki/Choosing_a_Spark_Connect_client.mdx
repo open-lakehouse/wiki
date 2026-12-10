@@ -1,0 +1,77 @@
+---
+title: Choosing a Spark Connect client
+description: Choosing a Spark Connect client means picking the library that an application uses to reach a Spark Connect server, by language, packaging, supported server versions and how much of the Spark API it needs.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: docs/which-client.md, docs/installation.md, docs/compatibility.md, pyproject.toml and python/pyspark/__init__.py at tag v4.3.0 of apache/spark-connect-rust; python/packaging/client/setup.py and python/packaging/classic/setup.py at tag v4.3.0 of apache/spark; the Spark 4.3.0 Spark Connect overview; PyPI release files of pyspark-client-rust
+infobox:
+  type: concept
+  also_known_as: Which Spark Connect client
+  field: Distributed data processing, client libraries
+  key_parts: Language, package and its dependencies, Spark Classic support, server versions, API coverage
+  implementations: "`pyspark`, `pyspark-client`, `pyspark-client-rust`, Scala client, JDBC driver, Go, Swift and Rust clients"
+  related: "[Spark Connect client](/wiki/Spark_Connect_client), [pyspark-client](/wiki/Pyspark-client), [pyspark-client-rust](/wiki/Pyspark-client-rust), [Spark Connect](/wiki/Spark_Connect)"
+navbox: true
+---
+
+**Choosing a Spark Connect client** means picking the library that an application uses to reach a [Spark Connect](/wiki/Spark_Connect) server, by language, packaging, supported server versions and how much of the Spark API it needs. All clients send the same protobuf plans over gRPC, and the server runs them through the same optimizer and engine, so the choice changes the client side, not how queries run on the cluster.<Ref name="overview" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> For Python there are three packages that each provide the `pyspark` module; this page compares them, and [Spark Connect client](/wiki/Spark_Connect_client) lists the clients for other languages with their versions and status.
+
+## Why the Python choice needs care
+
+The packages `pyspark`, `pyspark-client` and `pyspark-client-rust` all install the same `pyspark` import directory, and only one can be installed in an environment at a time. Code written for one looks the same as code written for another, which is why the Rust client project publishes a guide to telling them apart.<Ref name="which" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/which-client.md" title="Which client am I using? (docs/which-client.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Installing one over another with `pip` leaves a mix of both packages' files, so the documented way to switch is to uninstall first.<Ref name="install" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/installation.md" title="Installation (docs/installation.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Comparison of the Python packages
+
+|  | `pyspark` | `pyspark-client` | `pyspark-client-rust` |
+|---|---|---|---|
+| **Published by** | Apache Spark, with each Spark release<Ref name="classic" url="https://github.com/apache/spark/blob/v4.3.0/python/packaging/classic/setup.py" title="python/packaging/classic/setup.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | Apache Spark, with each Spark release<Ref name="client" url="https://github.com/apache/spark/blob/v4.3.0/python/packaging/client/setup.py" title="python/packaging/client/setup.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | The [spark-connect-rust](/wiki/Spark-connect-rust) project of Apache Spark, released separately<Ref name="pypi" url="https://pypi.org/project/pyspark-client-rust/" title="pyspark-client-rust" publisher="Python Package Index" accessDate="2026-12-10" /> |
+| **What it contains** | Spark Classic (JVM through Py4J) and the Spark Connect client<Ref name="which" /> | The Spark Connect client only, in Python<Ref name="which" /> | The Spark Connect client, with plan building, transport and Arrow decoding in Rust<Ref name="which" /> |
+| **Spark Classic (local JVM, `SparkContext`, RDDs)** | Yes | No | No |
+| **gRPC library** | `grpcio`, through the `connect` extra<Ref name="classic" /> | `grpcio`<Ref name="client" /> | tonic (Rust)<Ref name="which" /> |
+| **Required Python packages (4.3.0)** | `py4j`; the `connect` extra adds pandas, pyarrow, grpcio, grpcio-status, googleapis-common-protos, zstandard and numpy<Ref name="classic" /> | pandas, pyarrow, grpcio, grpcio-status, googleapis-common-protos, zstandard, numpy, pyyaml<Ref name="client" /> | pandas, pyarrow, numpy, pyyaml<Ref name="pyproject" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/pyproject.toml" title="pyproject.toml (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| **Python versions (4.3.0)** | 3.11 and later<Ref name="classic" /> | 3.11 and later<Ref name="client" /> | 3.9 and later<Ref name="pyproject" /> |
+| **Wheel** | Pure Python, with Spark's JAR files bundled<Ref name="classic" /> | Pure Python | Compiled `abi3` wheels for Linux (x86-64, aarch64), macOS and Windows<Ref name="pypi" /> |
+| **Development status classifier** | 5 - Production/Stable<Ref name="classic" /> | 5 - Production/Stable<Ref name="client" /> | 3 - Alpha<Ref name="pyproject" /> |
+| **Server versions** | Not stated in the package metadata | Not stated in the package metadata | Spark Connect 4.3.0 and later; the project's guide says to keep the reference client for older servers<Ref name="which" /> |
+| **Detect at runtime** | `pyspark.__version__` | `pyspark.__version__` | `pyspark.__rust_client__` is `True` and `pyspark.__engine__` is `"rust"`<Ref name="init" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/python/pyspark/__init__.py" title="python/pyspark/__init__.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| **Where to report bugs** | SPARK JIRA | SPARK JIRA | apache/spark-connect-rust or SPARK JIRA, after checking `__rust_client__`<Ref name="which" /> |
+
+`pyspark-client-rust` is a separate implementation of the same API. The Rust project lists the behavior that differs from `pyspark-client`, such as error wording, traceback frames and package metadata, in its compatibility page; see [pyspark-client-rust](/wiki/Pyspark-client-rust).<Ref name="compat" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/compatibility.md" title="Compatibility (docs/compatibility.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Apache Spark also publishes `pyspark-connect`, a small package that depends on `pyspark` and makes Spark Connect the default; [pyspark-client](/wiki/Pyspark-client) compares it with the other two Apache packages.
+
+## Criteria by job
+
+Which client fits depends first on the language of the application and then on what it needs from Spark. The following table summarizes the options by kind of application. Versions and stated status of each client are on [Spark Connect client](/wiki/Spark_Connect_client).
+
+| Application | Options | Points to check |
+|---|---|---|
+| Python, needs local Spark or RDDs | `pyspark` | Spark Connect clients have no `SparkContext` or RDD API<Ref name="overview" /> |
+| Python, remote server only | `pyspark-client`, `pyspark-client-rust` | Python version, compiled wheel for the platform, server version (4.3.0 or later for `pyspark-client-rust`)<Ref name="which" /> |
+| JVM (Scala or Java) | Scala client `spark-connect-client-jvm`, JDBC driver | The Scala client has no `SparkContext` or RDD API, and UDF classes and JARs are uploaded as artifacts<Ref name="overview" /> |
+| Rust | `apache-spark-connect` crate | Spark 4.3.0 or later for version 4.3.x; UDFs are Rust functions compiled to WebAssembly<Ref name="install" /><Ref name="udfs" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/udfs.md" title="Rust UDFs via WebAssembly (docs/udfs.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| Go or Swift | apache/spark-connect-go, apache/spark-connect-swift | Both projects describe themselves as experimental; see [Spark Connect client](/wiki/Spark_Connect_client) |
+
+Apache Spark's connection string document proposes one `sc://host:port/;param=value` format for all clients, so that connecting to a server looks the same from every language.<Ref name="connstr" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/docs/client-connection-string.md" title="Connecting to Spark Connect using Clients (sql/connect/docs/client-connection-string.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Checking which client is active
+
+```python
+import pyspark
+
+print(pyspark.__version__)                         # the Spark version of the client
+print(getattr(pyspark, "__rust_client__", False))  # True only in pyspark-client-rust
+```
+
+`getattr` with a default is used because only `pyspark-client-rust` defines `__rust_client__`.<Ref name="init" /> `pip show pyspark-client-rust` gives the same answer from the shell.<Ref name="which" />
+
+## See also
+
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [pyspark-client](/wiki/Pyspark-client)
+- [pyspark-client-rust](/wiki/Pyspark-client-rust)
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+
+## References
+
+<References />

@@ -1,0 +1,85 @@
+---
+title: Upgrading Iceberg tables to v3
+description: An Apache Iceberg table is upgraded from format version 2 to 3 by raising its format-version. The upgrade is a metadata-only, one-way change; row IDs, deletion vectors and v3 types apply only to commits made after it, and every engine that uses the table must support v3.
+categories: [Concepts, Table formats]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Format Versioning, Row Lineage for Upgraded Tables, First Row ID Inheritance, Delete Formats, Partition Statistics, Table Metadata Fields, Appendix E), TableMetadata.java, TableProperties.java, MetadataUpdateParser.java, Schema.java, EncryptionUtil.java and RewritePositionDeleteFilesSparkAction.java (Spark 4.1) at apache-iceberg-1.12.0, flink-writes.md at apache-iceberg-1.12.0, apache/iceberg PR 17039, the Trino 484 Iceberg connector docs and TestIcebergV3.java at tag 484, PyIceberg 0.12.0 table/__init__.py, and the DuckDB-Iceberg v1.5.3 features post
+infobox:
+  type: concept
+  also_known_as: Iceberg v2 to v3 migration; format-version upgrade
+  field: Table formats
+  key_parts: format-version table property, upgrade-format-version metadata update, next-row-id, rewrite_position_delete_files
+  related: "[Iceberg format version 3](/wiki/Iceberg_format_version_3), [Iceberg v2 vs v3](/wiki/Iceberg_v2_vs_v3), [Iceberg v3 engine support](/wiki/Iceberg_v3_engine_support)"
+navbox: true
+---
+
+**Upgrading an [Apache Iceberg](/wiki/Apache_Iceberg) table to v3** means raising its format version from 1 or 2 to [3](/wiki/Iceberg_format_version_3), which allows the v3 types, column defaults, row lineage and deletion vectors. The upgrade changes only table metadata: no data or delete file is rewritten, and existing snapshots stay as they are.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It cannot be undone in the Iceberg Java library, which refuses to lower a format version.<Ref name="tm" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Before upgrading
+
+**Every reader and writer of the table must support v3.** The spec requires implementations to throw an exception when a table's format version is higher than they support, so an engine that only supports v2 stops being able to read the table at all.<Ref name="spec" /> [Iceberg v3 engine support](/wiki/Iceberg_v3_engine_support) compares engines; for example, PyIceberg 0.12.0 can read and create v3 tables but cannot upgrade one, and the Trino 484 connector calls its v3 support experimental.<Ref name="pytable" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyiceberg/table/__init__.py" title="table/__init__.py (pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="trino" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-10" />
+
+**Stop jobs that cannot handle the change.** The Iceberg Flink documentation says the dynamic sink does not support upgrading a table with dynamic records, and that the job should not be running while the v2 to v3 upgrade is in progress.<Ref name="flink" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/flink-writes.md" title="Flink Writes (docs/docs/flink-writes.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+**Check procedures that v3 does not allow.** In Trino 484, the `add_files` and `add_files_from_table` procedures are not supported on v3 tables.<Ref name="trino" />
+
+## How to upgrade
+
+The upgrade is a single metadata change in each engine:
+
+| Engine or API | How |
+|---|---|
+| Spark SQL (Iceberg runtime) | `ALTER TABLE t SET TBLPROPERTIES ('format-version' = '3')` |
+| Iceberg Java API | Set the `format-version` table property; it is a reserved property that triggers the upgrade rather than being stored<Ref name="props" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableProperties.java" title="TableProperties.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="tm" /> |
+| [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) | The `upgrade-format-version` metadata update<Ref name="mup" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/MetadataUpdateParser.java" title="MetadataUpdateParser.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| [Trino](/wiki/Trino) 484 | `ALTER TABLE t SET PROPERTIES format_version = 3`<Ref name="trino" /><Ref name="trinotest" url="https://github.com/trinodb/trino/blob/484/plugin/trino-iceberg/src/test/java/io/trino/plugin/iceberg/TestIcebergV3.java" title="TestIcebergV3.java (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-10" /> |
+| [DuckDB](/wiki/DuckDB) 1.5.3 | `ALTER TABLE t SET ('format-version' = 3)`<Ref name="duck" url="https://duckdb.org/2026/05/29/new-iceberg-features.html" title="New DuckDB-Iceberg Features in v1.5.3" publisher="DuckDB Foundation" date="2026-05-29" accessDate="2026-12-10" /> |
+
+A v1 table can go straight to v3; the Trino v3 tests include both v1 to v3 and v2 to v3 upgrades.<Ref name="trinotest" />
+
+## What changes at the upgrade
+
+At the moment of the upgrade, only the table metadata changes:<Ref name="spec" />
+
+- `format-version` becomes 3.
+- `next-row-id`, the row lineage counter, is set to 0.
+- Existing snapshots are not modified. They have no `first-row-id`, so rows read from them have null `_row_id` values.
+- Existing data files, manifests and v2 position delete files stay valid and in place.
+
+The schema rules also widen. The Java library refuses v3 types and non-null `initial-default` values in a v1 or v2 schema, and refuses the encryption table properties below v3; after the upgrade, all three are allowed.<Ref name="schema" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/api/src/main/java/org/apache/iceberg/Schema.java" title="Schema.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="encutil" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/encryption/EncryptionUtil.java" title="EncryptionUtil.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## What changes on the first commits after it
+
+**Row IDs.** The first snapshot after the upgrade must set its `first-row-id` and give a `first_row_id` to every data manifest in its manifest list. Through inheritance, that assigns row IDs to all existing data files, including ones the commit did not touch. Existing rows take their `_last_updated_sequence_number` from their data file's data sequence number.<Ref name="spec" /> Snapshots on different branches assign disjoint ID ranges to the same existing files, based on `next-row-id` when each commits; a writer may reuse another branch's `first_row_id` for a file instead of assigning a new one.<Ref name="spec" />
+
+**Deletes.** Writers may no longer add position delete files. The first time a data file gets new deletes, the writer writes a deletion vector that also contains the file's existing position deletes, and readers then ignore the old position delete files for that data file. A position delete file that covers several data files stays in metadata until every one of them has a deletion vector.<Ref name="spec" /> In Spark, `rewrite_position_delete_files` on a v3 table converts all remaining v2 position delete files into deletion vectors in one run, and returns without changes when none are left.<Ref name="rpd" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/actions/RewritePositionDeleteFilesSparkAction.java" title="RewritePositionDeleteFilesSparkAction.java, Spark 4.1 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+**Partition statistics.** After the upgrade, a partition statistics file's `position_delete_record_count` must count both the remaining v2 position deletes and the deletion vectors added since.<Ref name="spec" />
+
+```sql
+-- Spark SQL with Iceberg 1.12.0
+ALTER TABLE demo.db.orders SET TBLPROPERTIES ('format-version' = '3');
+
+-- Optional: convert leftover v2 position delete files to deletion vectors
+CALL demo.system.rewrite_position_delete_files('db.orders');
+```
+
+## One-way caveats
+
+- **No downgrade.** The Java library rejects lowering a format version ("Cannot downgrade v3 table to v2"), and so do PyIceberg and the Trino 484 tests.<Ref name="tm" /><Ref name="pytable" /><Ref name="trinotest" />
+- **Older engines lose access.** Once the version is raised, implementations that only support v2 must refuse to load the table.<Ref name="spec" />
+- **History has no row IDs.** Row IDs exist only from the first post-upgrade snapshot onward; time travel to an earlier snapshot returns null `_row_id` values.<Ref name="spec" />
+- **A Java fix for compacted tables.** Before Iceberg 1.12.0, the Java library filled an inherited `_last_updated_sequence_number` from a file's file sequence number instead of its data sequence number. For a table compacted on v2 (which can give rewritten files an older data sequence number) and then upgraded, existing rows reported the compaction's commit instead of the commit that last changed them. Iceberg 1.12.0 fixed this.<Ref name="pr17039" url="https://github.com/apache/iceberg/pull/17039" title="Core: Fix row lineage last updated sequence inheritance (#17039)" publisher="GitHub" accessDate="2026-12-10" />
+
+## See also
+
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+- [Iceberg v2 vs v3](/wiki/Iceberg_v2_vs_v3)
+- [Iceberg v3 engine support](/wiki/Iceberg_v3_engine_support)
+- [Iceberg row lineage](/wiki/Iceberg_row_lineage)
+- [Iceberg deletion vectors](/wiki/Iceberg_deletion_vectors)
+
+## References
+
+<References />

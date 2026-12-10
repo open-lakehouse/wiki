@@ -1,0 +1,115 @@
+---
+title: Materialized view (Spark Declarative Pipelines)
+description: In Spark Declarative Pipelines, a materialized view is a dataset whose query result is stored as a table in the pipeline's catalog and recomputed from scratch each time the pipeline refreshes it. It has exactly one batch flow.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/api.py, SparkSqlParser.scala, and in sql/pipelines DatasetManager.scala, FlowExecution.scala, GraphValidations.scala and SqlGraphRegistrationContext.scala; SPARK-52576, SPARK-56451, SPARK-53748, SPARK-62025, SPARK-62026 and SPARK-62029
+infobox:
+  type: concept
+  also_known_as: MV, dp.materialized_view, CREATE MATERIALIZED VIEW
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: One batch flow, a catalog table, full recomputation on each refresh
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Materialized view](/wiki/Materialized_view), [Streaming table](/wiki/Streaming_table), [Full refresh and incremental refresh (Spark Declarative Pipelines)](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), a **materialized view** is a dataset whose query result is stored as a table in the pipeline's catalog and recomputed from scratch each time the pipeline refreshes it.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It always has exactly one batch [flow](</wiki/Flow_(Spark_Declarative_Pipelines)>). It is the SDP dataset type for results that are defined by a batch query, such as aggregates and joins, and the counterpart of the [streaming table](/wiki/Streaming_table), which keeps its data between runs. The general idea, and how other systems refresh materialized views, is covered in [Materialized view](/wiki/Materialized_view).
+
+## Declaring one
+
+In Python, a function decorated with `@dp.materialized_view` returns a batch DataFrame; the view takes the function's name unless `name` is given.<Ref name="guide" /> At the v4.3.0 tag the decorator accepts these keyword arguments:<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Argument | Meaning |
+|---|---|
+| `name` | Name of the view; defaults to the function's name |
+| `comment` | Description of the dataset |
+| `spark_conf` | Spark settings applied while the view's query runs |
+| `table_properties` | Properties set on the table |
+| `partition_cols` | Partition columns |
+| `cluster_by` | Clustering columns |
+| `schema` | An explicit schema, as a `StructType` or a DDL string such as `"a INT, b STRING"` |
+| `format` | The table format, for example `"parquet"` |
+
+In SQL, the statement is `CREATE MATERIALIZED VIEW name AS query`.<Ref name="guide" /> The pipeline SQL parser at the v4.3.0 tag also accepts `IF NOT EXISTS`, a column list, `USING format`, `PARTITIONED BY`, `CLUSTER BY`, `COMMENT` and `TBLPROPERTIES`, and rejects `LOCATION`, `OPTIONS`, bucketing, `STORED AS`, Hive SerDe clauses and column constraints. For `LOCATION`, the error states that the storage location of a pipeline dataset is managed by the pipeline.<Ref name="parser" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkSqlParser.scala" title="SparkSqlParser.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The `CREATE OR REFRESH MATERIALIZED VIEW` form is not supported; SPARK-53748, which proposes it, was open as of December 2026.<Ref url="https://issues.apache.org/jira/browse/SPARK-53748" title="SPARK-53748: Support CREATE OR REFRESH syntax in pipelines SQL files" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Refresh semantics
+
+SDP has no statement that refreshes a single materialized view. A materialized view is refreshed when a `spark-pipelines run` selects it, which a run without [refresh options](</wiki/Refresh_selection_(Spark_Declarative_Pipelines)>) does for every dataset.<Ref name="guide" /> At the v4.3.0 tag, a refresh does three things in order:<Ref name="dsm" /><Ref name="flowexec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowExecution.scala" title="FlowExecution.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+1. If the table exists, run `TRUNCATE TABLE` on it.
+2. Create the table if it is missing, or evolve its schema to the schema computed in this run.
+3. Run the view's query as a batch job and append the whole result to the table.
+
+The source comments state the rule directly: a streaming table on a normal run is maintained incrementally, while a materialized view, like any table on a full refresh, is recomputed from scratch.<Ref name="dsm" /> There is no incremental refresh of materialized views in Spark 4.3.0, so a normal refresh and a [full refresh](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>) have the same effect on a materialized view's data. SPARK-56451, open as of December 2026, asks for the guide to document this behaviour.<Ref name="jira56451" url="https://issues.apache.org/jira/browse/SPARK-56451" title="SPARK-56451: Document how SDP datasets are stored and refreshed" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+The truncate-then-alter approach, instead of dropping and recreating the table, was chosen in SPARK-52576 because dropping interrupts readers of the table and removes things such as access controls; the issue also notes that not all catalogs support dropping columns.<Ref url="https://issues.apache.org/jira/browse/SPARK-52576" title="SPARK-52576: In Declarative Pipelines, drop/recreate on full refresh and MV update" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The truncate and the write are separate operations in the v4.3.0 source.<Ref name="dsm" /><Ref name="flowexec" />
+
+## Storage
+
+A materialized view is an ordinary table in the catalog and schema given by its name, or by the pipeline spec's `catalog` and `database` defaults. It is written with `saveAsTable`, in the format given by `format` or `USING`, and otherwise in the catalog's default format.<Ref name="flowexec" /><Ref name="dsm" /> The programming guide shows that a table declared without a format in the default session catalog is a Parquet table.<Ref name="guide" /> Unlike a streaming table, a materialized view has no checkpoint.
+
+A materialized view cannot set both partition and clustering columns (`SPECIFY_CLUSTER_BY_WITH_PARTITIONED_BY_IS_NOT_ALLOWED`), and changing the partitioning of an existing one fails with `CANNOT_UPDATE_PARTITION_COLUMNS`.<Ref name="dsm" />
+
+## Reading and writing rules
+
+- A materialized view has exactly one flow, and its query must be a batch query. A streaming query fails with `INVALID_FLOW_QUERY_TYPE.STREAMING_RELATION_FOR_MATERIALIZED_VIEW`, and a second flow with `MATERIALIZED_VIEW_WITH_MULTIPLE_QUERIES`. A materialized view may read a streaming table with a batch read.<Ref name="validations" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphValidations.scala" title="GraphValidations.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- Other flows in the pipeline read it by name, like any table; SDP orders the view after the datasets it reads.<Ref name="guide" />
+- It cannot be the target of an [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) flow.<Ref name="guide" />
+
+## Known issues
+
+These issues were open in the Spark JIRA as of December 2026, each reported against Spark 4.3.0:
+
+- **Streaming reads of a materialized view.** SPARK-62025 reports that a streaming table reading a materialized view of the same pipeline with `spark.readStream.table` adds a full copy of the view's rows on every run, because the view's files are rewritten and the file source treats them as new data.<Ref url="https://issues.apache.org/jira/browse/SPARK-62025" title="SPARK-62025: Streaming table that reads a materialized view from the same pipeline duplicates rows on every run" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+- **Ownership.** SPARK-62026 reports that a pipeline silently replaces a materialized view with the same name that another pipeline created.<Ref url="https://issues.apache.org/jira/browse/SPARK-62026" title="SPARK-62026: A pipeline silently replaces a materialized view created by a different pipeline with the same table name" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+- **Iceberg tables.** SPARK-62029 reports that changing the column type of a materialized view stored as an [Apache Iceberg](/wiki/Apache_Iceberg) table fails with "Cannot change column type" and leaves the table empty.<Ref name="jira62029" url="https://issues.apache.org/jira/browse/SPARK-62029" title="SPARK-62029: Full refresh of Iceberg tables fails with 'Cannot process delete snapshot' and column type changes are rejected" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Compared with a database materialized view
+
+| | SDP materialized view (Spark 4.3) | Database materialized view (for example PostgreSQL) |
+|---|---|---|
+| **Refresh trigger** | A pipeline run that selects it<Ref name="guide" /> | A `REFRESH MATERIALIZED VIEW` statement<Ref name="pgrefresh" url="https://www.postgresql.org/docs/current/sql-refreshmaterializedview.html" title="REFRESH MATERIALIZED VIEW (PostgreSQL 19)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-10" /> |
+| **Refresh method** | Truncate and recompute<Ref name="dsm" /> | Depends on the system; see [Materialized view](/wiki/Materialized_view) |
+| **Defined by** | A pipeline source file<Ref name="guide" /> | A `CREATE MATERIALIZED VIEW` statement in the database<Ref name="pgmv" url="https://www.postgresql.org/docs/current/rules-materializedviews.html" title="Materialized Views (PostgreSQL 19)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-10" /> |
+| **Order with other views** | Ordered automatically by the pipeline's dependencies<Ref name="guide" /> | Managed by the user |
+
+## Example
+
+```sql
+CREATE MATERIALIZED VIEW daily_orders_by_state
+COMMENT 'Orders per state and day'
+AS SELECT state, order_date, count(*) AS order_count
+FROM customer_orders
+GROUP BY state, order_date;
+```
+
+The same view in Python:
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+
+@dp.materialized_view(comment="Orders per state and day")
+def daily_orders_by_state() -> DataFrame:
+    return (
+        spark.table("customer_orders")
+        .groupBy("state", "order_date")
+        .count()
+        .withColumnRenamed("count", "order_count")
+    )
+```
+
+## See also
+
+- [Materialized view](/wiki/Materialized_view)
+- [Streaming table](/wiki/Streaming_table)
+- [Temporary view (Spark Declarative Pipelines)](</wiki/Temporary_view_(Spark_Declarative_Pipelines)>)
+- [Full refresh and incremental refresh (Spark Declarative Pipelines)](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+
+## References
+
+<References />

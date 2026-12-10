@@ -1,0 +1,89 @@
+---
+title: Spark Declarative Pipelines on Spark Connect
+description: Spark Declarative Pipelines always runs through Spark Connect. The spark-pipelines client loads the pipeline's source files, registers its datasets and flows with a Spark Connect server, and starts a run there, which streams progress events back to the client.
+categories: [Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: at tag v4.3.0 of apache/spark, core/src/main/scala/org/apache/spark/deploy/SparkPipelines.scala, bin/spark-pipelines, python/pyspark/pipelines/cli.py, spark_connect_pipeline.py and spark_connect_graph_element_registry.py, sql/connect/common/src/main/protobuf/spark/connect/pipelines.proto, and sql/connect/server/.../pipelines/PipelinesHandler.scala and PipelineEventSender.scala; the Spark 4.3.0 Declarative Pipelines programming guide and Spark Connect overview; SPARK-53735; local runs of spark-pipelines 4.3.0 against a Spark Connect server
+infobox:
+  type: concept
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Spark Connect](/wiki/Spark_Connect)"
+  introduced: Spark 4.1.0
+  key_parts: "`spark-pipelines` launcher, `PipelineCommand` messages, dataflow graph on the server, event stream"
+  related: "[Spark Connect server](/wiki/Spark_Connect_server), [Spark Connect client](/wiki/Spark_Connect_client)"
+navbox: true
+---
+
+**Spark Declarative Pipelines on Spark Connect** describes how [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) uses [Spark Connect](/wiki/Spark_Connect), the client-server protocol of Apache Spark, to run a pipeline. SDP has no other execution mode: the `spark-pipelines` command is a Spark Connect client that loads the pipeline's source files, registers its datasets and flows with a [Spark Connect server](/wiki/Spark_Connect_server), and asks the server to run them.<Ref name="launcher" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/SparkPipelines.scala" title="SparkPipelines.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The server holds the dataflow graph, resolves it, writes the tables and streams progress events back to the client. The same design lets a pipeline run on a remote cluster with only a Python client installed locally.
+
+## Connect only
+
+The `spark-pipelines` script runs the `SparkPipelines` launcher through `spark-class`, which hands the pipeline CLI file and the user's arguments to `spark-submit`.<Ref name="script" url="https://github.com/apache/spark/blob/v4.3.0/bin/spark-pipelines" title="bin/spark-pipelines (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> In Spark 4.3.0 the launcher always adds `--conf spark.api.mode=connect` and a `--remote` argument. If the user sets `spark.api.mode` to anything other than `connect`, it stops with the message that Declarative Pipelines currently only supports Spark Connect. It also rejects `--class`.<Ref name="launcher" />
+
+| `--remote` given | What runs |
+|---|---|
+| None | The launcher passes `--remote local`, so `spark-submit` starts a Spark Connect server inside the same process, which lives for that one command.<Ref name="launcher" /> |
+| `sc://host:port` | The client connects to an existing Spark Connect server, for example one started with `sbin/start-connect-server.sh` or on a cluster.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+
+All other `spark-submit` options, such as `--master`, `--conf` or `--packages`, are passed through, so `spark-pipelines` supports every cluster manager that `spark-submit` supports.<Ref name="guide" />
+
+## What the client does
+
+A `spark-pipelines run` or `dry-run` goes through these steps, each logged with a timestamp:<Ref name="cli" /><Ref name="sdpconnect" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/spark_connect_pipeline.py" title="python/pyspark/pipelines/spark_connect_pipeline.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+1. **Load the spec.** The CLI reads the YAML spec, from `--spec` or by searching the current directory and its parents for `spark-pipeline.yml` or `spark-pipeline.yaml`.
+2. **Create a session.** It builds a Spark Connect session with the spec's `configuration` entries, and sets `spark.sql.connect.serverStacktrace.enabled` to `false`, which hides server-side JVM stack traces from the output (SPARK-53735).<Ref url="https://issues.apache.org/jira/browse/SPARK-53735" title="SPARK-53735: Hide server-side JVM stack traces by default in spark-pipelines output" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+3. **Create a dataflow graph.** A `CreateDataflowGraph` command sends the default catalog, default database and SQL configuration; the server returns a graph ID.
+4. **Register definitions.** The CLI imports each Python file and sends each SQL file to the server. Python files register datasets with `DefineOutput` and flows with `DefineFlow`; a flow carries its query as a Spark Connect relation, the same unresolved plan that any Connect DataFrame sends. SQL files are sent as text in `DefineSqlGraphElements` and parsed on the server.
+5. **Start the run.** A `StartRun` command carries the graph ID, the refresh selection, the dry-run flag and the `storage` location. The response is a stream: the server sends pipeline events until the run ends.
+
+While the Python files are imported, the CLI blocks session-changing calls such as `spark.conf.set`, `setCurrentCatalog`, `createOrReplaceTempView` and UDF registration, each of which fails with a `SESSION_MUTATION_IN_DECLARATIVE_PIPELINE` error.<Ref url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/block_session_mutations.py" title="python/pyspark/pipelines/block_session_mutations.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> On the server, SQL in a pipeline that would change state, such as `INSERT`, `CREATE NAMESPACE` or `EXECUTE IMMEDIATE`, fails with `UNSUPPORTED_PIPELINE_SPARK_SQL_COMMAND`; read-only commands such as `SHOW TABLES` and `DESCRIBE` are allowed.<Ref name="handler" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/pipelines/PipelinesHandler.scala" title="PipelinesHandler.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## The pipeline protocol
+
+The pipeline messages are defined in `pipelines.proto` as a `PipelineCommand`, one of the command types of the Spark Connect protocol.<Ref name="proto" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/pipelines.proto" title="pipelines.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| Command | Purpose | Handled by the 4.3.0 server |
+|---|---|---|
+| `CreateDataflowGraph` | Create an empty graph with a default catalog, database and SQL configuration | Yes |
+| `DefineOutput` | Declare a materialized view, table, temporary view or sink | Yes |
+| `DefineFlow` | Declare a flow (a relation, or AUTO CDC details) into an output | Yes |
+| `DefineSqlGraphElements` | Register the datasets and flows in one SQL file | Yes |
+| `StartRun` | Run or dry-run the graph, with a refresh selection and storage location | Yes |
+| `DropDataflowGraph` | Drop a registered graph | Yes |
+| `GetQueryFunctionExecutionSignalStream`, `DefineFlowQueryFunctionResult` | Let the server ask the client to re-evaluate a flow's query function | No |
+| `ExecuteOutputFlows` | Execute all flows of one output remotely | No |
+
+The `PipelinesHandler` in the 4.3.0 server handles the first six and throws `UnsupportedOperationException` for any other pipeline command, so the last two rows are defined in the protocol but not served by Spark 4.3.0.<Ref name="handler" /><Ref name="proto" /> The CLI does not send them.<Ref name="cli" />
+
+The graph lives in the server session. Its datasets resolve against the server's catalogs, and it is executed by the server's Spark application, so catalog settings (for example an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)) and table format JARs must be configured where the server runs.<Ref name="handler" /> If the run fails, the server rethrows the failure to the client instead of sending a final "failed" event, so the CLI exits with the error.<Ref name="handler" />
+
+## Events back to the client
+
+During a run the server converts each internal pipeline event to a `PipelineEventResult` with two fields, a timestamp and a message, and the CLI prints them as they arrive.<Ref name="proto" /><Ref name="sdpconnect" /> Events are sent from a background thread with a bounded queue (`spark.sql.pipelines.event.queue.capacity`, default 1,000); when the queue is full, non-terminal flow progress events are dropped, while run progress and terminal flow events are always sent.<Ref name="sender" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/pipelines/PipelineEventSender.scala" title="PipelineEventSender.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> See [Pipeline events (Spark Declarative Pipelines)](</wiki/Pipeline_events_(Spark_Declarative_Pipelines)>) for the event types.
+
+## Remote runs
+
+A run against a remote server needs only the Python client, the pipeline files and network access to the server:
+
+```bash
+spark-pipelines run --spec pipelines/orders/spark-pipeline.yml \
+  --remote sc://spark-connect.example.internal:15002
+```
+
+The Spark Connect connection string can carry a token and other parameters, as for any Connect client.<Ref name="connectdoc" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Two things differ from a local run:
+
+- **Storage must be reachable from the server.** The spec's `storage` must be an absolute URI with a scheme, and the server, not the client, reads and writes the checkpoints there.<Ref name="ctx" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelineUpdateContextImpl.scala" title="PipelineUpdateContextImpl.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A `file://` path on the client's laptop does not work with a remote cluster; an object store path does.
+- **The client must stay connected.** The run's events come back on the open `StartRun` response stream, and the CLI waits on that stream until the run ends.<Ref name="sdpconnect" />
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Spark Declarative Pipelines quickstart](/wiki/Spark_Declarative_Pipelines_quickstart)
+- [Pipeline events (Spark Declarative Pipelines)](</wiki/Pipeline_events_(Spark_Declarative_Pipelines)>)
+
+## References
+
+<References />

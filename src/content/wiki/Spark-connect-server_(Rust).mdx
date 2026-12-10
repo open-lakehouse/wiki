@@ -1,0 +1,81 @@
+---
+title: spark-connect-server (Rust)
+description: spark-connect-server is an experimental, unpublished Rust library in the apache/spark-connect-rust repository that implements a subset of the Spark Connect gRPC service and hands planning and execution to an injectable engine.
+categories: [Apache Spark, Experimental]
+verified:
+  date: "2026-12-10"
+  against: crates/spark-connect-server (README.md, Cargo.toml, src/) and SECURITY.md of apache/spark-connect-rust at master commit 728281b69c0f85b05eb7657a8f693c107bb6a393; the v4.3.0 tag (no server crate); SPARK-61384 in the ASF JIRA; crates.io (no spark-connect-server or apache-spark-connect-server crate)
+infobox:
+  type: software
+  name: spark-connect-server
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation)"
+  written_in: Rust
+  type_of: Spark Connect server frontend library (experimental)
+  license: Apache License 2.0
+  repo: "[apache/spark-connect-rust](https://github.com/apache/spark-connect-rust/tree/master/crates/spark-connect-server)"
+  related: "[spark-connect-jni](/wiki/Spark-connect-jni), [spark-connect-rust](/wiki/Spark-connect-rust), [Spark Connect server](/wiki/Spark_Connect_server)"
+navbox: true
+---
+
+<Status state="experimental">The crate's README calls it a work in progress for local, trusted workloads with a limited protocol surface, and SPARK-61384 added it as an experimental, opt-in frontend. It is not in any release: the v4.3.0 tag of apache/spark-connect-rust does not contain it, its `Cargo.toml` sets `publish = false`, and the JIRA issue's fix version is the unreleased `connect-rust-4.4.0`. It is not deprecated.<Ref name="readme" url="https://github.com/apache/spark-connect-rust/blob/728281b69c0f85b05eb7657a8f693c107bb6a393/crates/spark-connect-server/README.md" title="crates/spark-connect-server/README.md (master, commit 728281b)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="jira" url="https://issues.apache.org/jira/browse/SPARK-61384" title="SPARK-61384: Add experimental embedded Rust Spark Connect server with Spark JVM engine" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /></Status>
+
+**spark-connect-server** is an experimental Rust library in the [spark-connect-rust](/wiki/Spark-connect-rust) repository that implements part of the [Spark Connect](/wiki/Spark_Connect) gRPC service. The library owns the server side of the protocol: request decoding, protocol sessions, operation IDs, response framing and stream lifetimes. It hands planning and execution to an `Engine` supplied by the embedding application.<Ref name="readme" /> The only engine in the repository is the [spark-connect-jni](/wiki/Spark-connect-jni) adapter, which runs the Rust listener inside a Spark JVM and lets Spark plan and execute the queries. The crate is on the master branch only and is not published to crates.io.<Ref name="cargo" url="https://github.com/apache/spark-connect-rust/blob/728281b69c0f85b05eb7657a8f693c107bb6a393/crates/spark-connect-server/Cargo.toml" title="crates/spark-connect-server/Cargo.toml (master, commit 728281b)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## History
+
+SPARK-61384, opened on 10 November 2026 and resolved on 20 November 2026, proposed an opt-in Spark Connect server frontend written in Rust and embedded in a Spark JVM through the Java Native Interface (JNI). Its description says that Rust owns the gRPC listener and protocol state, and that the JVM is only an execution backend: the design does not forward service traffic to a second Spark Connect listener.<Ref name="jira" /> The commit that added the crate to the master branch is dated 20 November 2026, four days after the v4.3.0 tag.<Ref name="commit" url="https://github.com/apache/spark-connect-rust/commit/f65b054deef243bd2846d3a238840d2185d0daf7" title="[SPARK-61384][CONNECT] Add embedded Rust Spark Connect JVM server (commit f65b054)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="tag" url="https://github.com/apache/spark-connect-rust/tree/v4.3.0/crates" title="crates/ at tag v4.3.0" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## How it works
+
+The library exposes `serve_with_engine`, which takes an application-provided engine and a bound Tokio TCP listener, and `serve_with_engine_and_options`, which also takes `ServerOptions`, for example to configure Arrow chunking. It uses the generated server bindings from the optional `server` feature of the published [apache-spark-connect-proto](</wiki/Spark-connect-proto_(Rust_crate)>) crate. There is no standalone server executable.<Ref name="readme" /><Ref name="lib" url="https://github.com/apache/spark-connect-rust/blob/728281b69c0f85b05eb7657a8f693c107bb6a393/crates/spark-connect-server/src/lib.rs" title="crates/spark-connect-server/src/lib.rs (master, commit 728281b)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+Each protocol session gets an `EngineSession`, which owns planning, catalog and configuration state. The engine prepares a query, declares its Arrow schema, and yields Arrow record batches or complete Arrow IPC streams. The frontend checks each batch against the declared schema, adds protocol IDs, and, when the client asks for it, splits serialized IPC bytes into chunks. The default maximum chunk payload is 120,795,955 bytes, 90% of 128 MiB, which matches the JVM server's default.<Ref name="readme" />
+
+## Protocol coverage
+
+The frontend implements a subset of the Spark Connect service:<Ref name="readme" />
+
+| RPC or feature | In spark-connect-server |
+|---|---|
+| `ExecutePlan`, `AnalyzePlan`, `Config` | Routed to the engine |
+| `ReleaseExecute`, `ReleaseSession` | Implemented; `ReleaseAll` also cancels active operations |
+| `ReattachExecute` | Returns `UNIMPLEMENTED`; results cannot be resumed or replayed |
+| Artifact upload and status, `Interrupt`, session cloning, enriched error details | Return `UNIMPLEMENTED` |
+| Execution metrics, Spark error classes | Absent; failures use gRPC status codes and messages |
+
+The README lists one deliberate deviation from Apache Spark: `ReleaseAll` cancels operations that are not reattachable, where Spark rejects that request and uses `Interrupt` for cancellation.<Ref name="readme" />
+
+## Security and trust model
+
+The frontend has no authentication, authorization or TLS. The repository's security policy says to bind its listener only to loopback, and that session IDs, operation IDs and client user context identify protocol state but do not establish a caller's identity or access rights.<Ref name="security" url="https://github.com/apache/spark-connect-rust/blob/728281b69c0f85b05eb7657a8f693c107bb6a393/SECURITY.md" title="SECURITY.md (master, commit 728281b)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Requests can be up to 128 MiB, matching Spark's default inbound limit, and the registry keeps tombstones for the most recent 4,096 released session IDs. The frontend itself has no admission limit on sessions or operations and no idle expiry; the JNI engine adds fixed capacities.<Ref name="readme" />
+
+## Building and testing
+
+The crate is an optional workspace member, outside `default-members`, so it is built with `cargo build -p spark-connect-server`.<Ref name="workspace" url="https://github.com/apache/spark-connect-rust/blob/728281b69c0f85b05eb7657a8f693c107bb6a393/Cargo.toml" title="Cargo.toml (workspace, master, commit 728281b)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Its tests run a real gRPC frontend against deterministic injected engines. They cover wire framing, schema and IPC handling, error propagation, backpressure, cancellation and session lifetime. The README notes that these fixtures do not implement Spark operators and do not establish Spark server compatibility.<Ref name="readme" />
+
+```bash
+cargo test --locked -p spark-connect-server
+```
+
+To run a server against Spark, see [spark-connect-jni](/wiki/Spark-connect-jni).
+
+## Comparison with the JVM Spark Connect server
+
+| | JVM [Spark Connect server](/wiki/Spark_Connect_server) | spark-connect-server (Rust) |
+|---|---|---|
+| Released | Part of Apache Spark releases | No; master branch only, unpublished<Ref name="cargo" /> |
+| Who executes plans | Spark, in the same JVM | An injected engine; the JNI adapter uses Spark in the hosting JVM<Ref name="readme" /> |
+| Reattachable execution | Supported (`spark.connect.execute.reattachable.enabled`)<Ref name="connectconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | `ReattachExecute` unimplemented<Ref name="readme" /> |
+| Authentication | Optional pre-shared bearer token (`spark.connect.authenticate.token`, since 4.0.0)<Ref name="connectconf" /> | None; loopback only<Ref name="security" /> |
+
+## See also
+
+- [spark-connect-jni](/wiki/Spark-connect-jni)
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+- [spark-connect-proto (Rust crate)](</wiki/Spark-connect-proto_(Rust_crate)>)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Spark Connect](/wiki/Spark_Connect)
+
+## References
+
+<References />

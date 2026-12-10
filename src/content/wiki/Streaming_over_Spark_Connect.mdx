@@ -1,0 +1,107 @@
+---
+title: Streaming over Spark Connect
+description: Streaming over Spark Connect is the use of Apache Spark Structured Streaming from a Spark Connect client, where the query runs on the server and the client controls it through commands; foreach and foreachBatch functions run on the server, and listeners run in the client.
+categories: [Concepts, Glossary terms, Apache Spark, Pipelines and orchestration]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (sql/connect/common/src/main/protobuf/spark/connect/commands.proto, sql/connect/server planner/StreamingForeachBatchHelper.scala, planner/StreamingQueryListenerHelper.scala, planner/SparkConnectPlanner.scala, service/SparkConnectListenerBusListener.scala, service/SparkConnectStreamingQueryCache.scala, sql/connect/common StreamingQueryListenerBus.scala, python/pyspark/sql/connect/streaming/query.py, readwriter.py and worker/foreach_batch_worker.py, python/pyspark/sql/streaming/readwriter.py, python/pyspark/worker_util.py, python/pyspark/errors/error-conditions.json, sql/catalyst SQLConf.scala, docs/streaming/ss-migration-guide.md), python/pyspark/sql/connect/streaming/query.py at v3.5.0 and v4.0.0, the Spark 3.5.0 and 4.3.0 release notes, and SPARK-42938, SPARK-42944, SPARK-44398, SPARK-44201, SPARK-47035 and SPARK-44462
+infobox:
+  type: concept
+  also_known_as: Structured Streaming on Spark Connect
+  field: "[Stream processing](/wiki/Stream_processing)"
+  introduced: Apache Spark 3.5.0 (Python and Scala clients)
+  key_parts: Streaming commands over gRPC, server-side query cache, server-side foreachBatch runner, client-side listener bus
+  implementations: "[Apache Spark](/wiki/Apache_Spark) ([Spark Connect](/wiki/Spark_Connect) Python and Scala clients)"
+  related: "[Structured Streaming](/wiki/Structured_Streaming), [foreachBatch](/wiki/ForeachBatch), [Spark Connect server](/wiki/Spark_Connect_server), [Spark listener](/wiki/Spark_listener)"
+navbox: true
+---
+
+**Streaming over Spark Connect** is the use of [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming) from a [Spark Connect](/wiki/Spark_Connect) client: the client builds the streaming query as a plan, the [Spark Connect server](/wiki/Spark_Connect_server) runs it, and the client controls it through commands sent over gRPC.<Ref name="commands" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/commands.proto" title="commands.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Spark 3.5.0 added Structured Streaming support for Spark Connect in Python and Scala.<Ref name="r350" url="https://spark.apache.org/releases/spark-release-3-5-0.html" title="Spark Release 3.5.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The user code that a streaming query calls, such as a [foreachBatch](/wiki/ForeachBatch) function, has to run next to the data, so Spark Connect ships it to the server; listener callbacks, on the other hand, run in the client process since Spark 4.0.0.
+
+## How does a streaming query run on Spark Connect?
+
+The client sends the whole query, from `readStream` to `writeStream.start()`, as one write-stream command. The server starts the query and returns its ID and run ID; the client then holds only a handle. Methods of `StreamingQuery`, such as `status`, `lastProgress`, `recentProgress`, `stop()`, `processAllAvailable()`, `explain()`, `exception()` and `awaitTermination()`, each become a streaming query command, and methods of `StreamingQueryManager` (`spark.streams`), such as `active`, `get()`, `awaitAnyTermination()` and `resetTerminated()`, become streaming query manager commands.<Ref name="commands" />
+
+The server keeps the running queries in a cache tied to the client's session. When the server-side session expires, the server stops every running query of that session; a stopped query stays in the cache for one hour so that the client can still read its status. The source notes that these semantics are "evolving and might change".<Ref name="sqcache" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectStreamingQueryCache.scala" title="SparkConnectStreamingQueryCache.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A long-running stream started from Spark Connect therefore depends on its session staying alive; see [Spark Connect sessions](/wiki/Spark_Connect_sessions).
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+
+query = (
+    spark.readStream.format("rate").option("rowsPerSecond", 10).load()
+    .writeStream.format("console")
+    .start()
+)
+print(query.id, query.status)
+print([q.name for q in spark.streams.active])
+query.stop()
+```
+
+## How do foreachBatch and foreach run?
+
+`foreachBatch` and `foreach` have supported Spark Connect since Spark 3.5.0 in PySpark.<Ref name="rw" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/streaming/readwriter.py" title="python/pyspark/sql/streaming/readwriter.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="jira42944" url="https://issues.apache.org/jira/browse/SPARK-42944" title="SPARK-42944: Support Python foreachBatch() in streaming spark connect" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The Scala client got `foreachBatch` in the same release.<Ref url="https://issues.apache.org/jira/browse/SPARK-44398" title="SPARK-44398: Scala foreachBatch API in Streaming Spark Connect" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> In both cases the client serializes the function and sends it in the write-stream command, and the server runs it; the client process plays no part while the query runs.
+
+- **Python foreachBatch.** The PySpark client pickles the function with cloudpickle. The server starts a Python worker process on the driver for the query, and the worker connects back to the same server as a local Spark Connect client. For every micro-batch, the server caches the batch DataFrame, sends its reference and the batch ID to the worker, and the worker calls the user function with a Spark Connect DataFrame.<Ref name="fbhelper" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/planner/StreamingForeachBatchHelper.scala" title="StreamingForeachBatchHelper.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="fbworker" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/streaming/worker/foreach_batch_worker.py" title="python/pyspark/sql/connect/streaming/worker/foreach_batch_worker.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- **Scala foreachBatch.** The server deserializes the Scala function and calls it directly in the driver JVM with a classic Dataset, not a Spark Connect one.<Ref name="fbhelper" />
+- **foreach.** A Python `foreach` writer becomes the same `PythonForeachWriter` that classic PySpark uses, so it runs on the executors; a Scala `ForeachWriter` is deserialized and run the same way.<Ref name="planner" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/planner/SparkConnectPlanner.scala" title="SparkConnectPlanner.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+Because the function runs in another process, it cannot change the client's variables. The PySpark documentation for `foreachBatch` states that in Connect mode the function does not have access to variables defined outside it, and its example shows a global variable that the function updates in classic mode but not in Connect mode.<Ref name="rw" /> If the function captures the client's Spark session or a DataFrame defined outside it, pickling fails with `STREAMING_CONNECT_SERIALIZATION_ERROR`, whose message tells the user to reach the session through the batch DataFrame, `df.sparkSession`.<Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/errors/error-conditions.json" title="python/pyspark/errors/error-conditions.json (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The Python worker also checks that its Python major and minor version match the client's and fails with `PYTHON_VERSION_MISMATCH` otherwise.<Ref name="workerutil" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/worker_util.py" title="python/pyspark/worker_util.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+```python
+def write_batch(batch_df, batch_id):
+    # Use the batch DataFrame's own session, not the client's `spark`.
+    batch_df.sparkSession.sql("SELECT 1").collect()
+    batch_df.write.mode("append").saveAsTable("events_copy")
+
+query = (
+    spark.readStream.table("events")
+    .writeStream.foreachBatch(write_batch)
+    .option("checkpointLocation", "/tmp/checkpoints/events_copy")
+    .start()
+)
+```
+
+### Which session does the batch DataFrame belong to?
+
+A streaming query runs in a clone of the session that started it. Before Spark 4.3.0, the batch DataFrame that Spark Connect passed to a Python `foreachBatch` function was bound to the original session. Spark 4.3.0 changed this (SPARK-44462): the batch DataFrame is now bound to the query's cloned session, as in classic Spark, so the batch runs with the configuration the streaming engine sets on the clone.<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://issues.apache.org/jira/browse/SPARK-44462" title="SPARK-44462: Fix the session passed to foreachBatch" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+The Structured Streaming migration guide lists the consequences. A temporary view created from the batch DataFrame is no longer visible to the root session, referring to it from the root session fails with `DATAFRAME_NOT_FOUND`, and joining it with a DataFrame from the root session fails with `SESSION_NOT_SAME`. The guide recommends working through `batch_df.sparkSession` and passing results out through a table or a global temporary view. Setting `spark.sql.connect.streaming.foreachBatch.useClonedSession` (default `true`, since 4.3.0) to `false` restores the old behavior.<Ref name="migration" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/ss-migration-guide.md" title="Structured Streaming Migration Guide (docs/streaming/ss-migration-guide.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Where do streaming query listeners run?
+
+A `StreamingQueryListener` receives the start, progress, idle and termination events of streaming queries (see [Spark listener](/wiki/Spark_listener)). Spark Connect has run these listeners in two different places:
+
+| | Spark 3.5 | Spark 4.0 and later |
+|---|---|---|
+| **Where the Python listener runs** | In a Python process that the server starts on the driver | In the client process |
+| **How it gets there** | The client pickles the listener and sends it with an add-listener command | The client keeps it in a local listener bus |
+| **How events arrive** | The server serializes each event to JSON and passes it to the Python process | The server streams events to the client over one long-running command |
+| **Access to client variables** | No | Yes, it runs in the client |
+
+In Spark 3.5.0, PySpark's `addListener` pickled the listener and sent it to the server.<Ref name="q350" url="https://github.com/apache/spark/blob/v3.5.0/python/pyspark/sql/connect/streaming/query.py" title="python/pyspark/sql/connect/streaming/query.py (tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The server-side helper that runs such listeners starts a Python process and passes it every event as JSON; it is still present in the 4.3.0 source.<Ref name="lhelper" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/planner/StreamingQueryListenerHelper.scala" title="StreamingQueryListenerHelper.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Scala listeners on Connect were also added in 3.5.0 (SPARK-44201).<Ref url="https://issues.apache.org/jira/browse/SPARK-44201" title="SPARK-44201: Add support for Streaming Listener in Scala for Spark Connect" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+Spark 4.0.0 added a protocol for client-side listeners (SPARK-47035).<Ref url="https://issues.apache.org/jira/browse/SPARK-47035" title="SPARK-47035: Protocol for client side StreamingQueryListener" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> From 4.0.0, the Python client's `addListener` adds the listener to a client-side bus. When the first listener is added, the client sends a listener bus command and keeps its response stream open, and a background thread deserializes the events from that stream and calls every registered listener; removing the last listener tells the server to stop.<Ref name="q400" url="https://github.com/apache/spark/blob/v4.0.0/python/pyspark/sql/connect/streaming/query.py" title="python/pyspark/sql/connect/streaming/query.py (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="q430" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/streaming/query.py" title="python/pyspark/sql/connect/streaming/query.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The Scala client uses the same design.<Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/StreamingQueryListenerBus.scala" title="StreamingQueryListenerBus.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> On the server there is one such listener per session, and it forwards the events of all streaming queries in that session.<Ref name="sslistener" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectListenerBusListener.scala" title="SparkConnectListenerBusListener.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The query-started event needs special handling, because `onQueryStarted` must run before `start()` returns. The protocol therefore has no streamed started event: the server returns it in the response to the write-stream command, and the client posts it to its listeners itself.<Ref name="commands" /><Ref name="sslistener" /> If the event stream fails, the Python client removes all its listeners and warns that they must be added again.<Ref name="q430" />
+
+## Limitations
+
+- User functions for `foreachBatch` and `foreach` run on the server and cannot share state with the client process.<Ref name="rw" />
+- A Python `foreachBatch` function needs a Python installation on the server driver whose major and minor version match the client's.<Ref name="workerutil" />
+- Streaming queries are tied to the Spark Connect session that started them, and stop when that session expires on the server.<Ref name="sqcache" />
+- The general Spark Connect limits apply: there is no `SparkContext` and no RDD API, so the [DStreams](</wiki/Spark_Streaming_(DStreams)>) API is not available.<Ref url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## See also
+
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [foreachBatch](/wiki/ForeachBatch)
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark)
+- [Spark Connect observability](/wiki/Spark_Connect_observability)
+
+## References
+
+<References />

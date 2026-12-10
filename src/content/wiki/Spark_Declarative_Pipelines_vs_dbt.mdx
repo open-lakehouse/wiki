@@ -1,0 +1,77 @@
+---
+title: Spark Declarative Pipelines vs dbt
+description: A comparison of Spark Declarative Pipelines and dbt, two declarative tools that build a dependency graph of datasets from their definitions. SDP runs batch and streaming flows inside Spark; dbt compiles SQL models and runs them on a data platform as batch statements.
+categories: [Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/__init__.py and cli.py, and sql/pipelines DatasetManager.scala, FlowExecution.scala and TriggeredGraphExecution.scala; the docs.getdbt.com pages for materializations, Python models, Jinja and macros, ref, incremental models, incremental strategy, microbatch, data tests, unit tests, snapshots and the build and retry commands; the dbt-core v1.8.0 changelog; and dbt-spark connections.py in dbt-labs/dbt-adapters
+infobox:
+  type: concept
+  field: Declarative data pipelines
+  key_parts: Dataflow graph from dataset definitions, incremental processing, testing
+  related: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [dbt](/wiki/Dbt), [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)"
+navbox: true
+---
+
+**Spark Declarative Pipelines vs dbt** compares two tools that build data pipelines from declarations of datasets rather than from task code. In both, each dataset is defined by a query, the tool works out the dependency graph from the queries' references to other datasets, and a run builds the datasets in dependency order.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="ref" url="https://docs.getdbt.com/reference/dbt-jinja-functions/ref" title="About ref function" publisher="dbt Labs" accessDate="2026-12-10" /> They differ in where the work runs and what kind of work it is. [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) is part of Apache Spark and runs batch and [Structured Streaming](/wiki/Structured_Streaming) queries inside a Spark application. [dbt](/wiki/Dbt) compiles SQL, templated with Jinja, and sends it to a data platform through an [adapter](/wiki/Dbt_adapter), which runs it as batch statements. See [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines) for the general idea.
+
+## Comparison
+
+| | Spark Declarative Pipelines (Spark 4.3.0) | dbt |
+|---|---|---|
+| **Unit of definition** | A dataset (streaming table, materialized view, temporary view) or a sink, defined in Python or SQL<Ref name="guide" /> | A model: usually one `SELECT` statement in a `.sql` file;<Ref name="mat" url="https://docs.getdbt.com/docs/build/materializations" title="Materializations" publisher="dbt Labs" accessDate="2026-12-10" /> Python models run on platforms with a Python runtime<Ref name="py" url="https://docs.getdbt.com/docs/build/python-models" title="Python models" publisher="dbt Labs" accessDate="2026-12-10" /> |
+| **Dependencies** | Inferred from the tables a query reads<Ref name="guide" /> | Declared with `ref()` and `source()`<Ref name="ref" /> |
+| **Executes on** | The Spark server the pipeline connects to, through Spark Connect<Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | The data platform behind the adapter; dbt itself only compiles and submits SQL |
+| **Streaming** | Streaming tables are Structured Streaming queries with checkpoints<Ref name="flowexec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowExecution.scala" title="FlowExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | No streaming materialization; the built-in materializations are `table`, `view`, `incremental`, `ephemeral` and `materialized_view`<Ref name="mat" /> |
+| **Incremental logic** | Implicit: a streaming table's checkpoint tracks which input has been read<Ref name="guide" /> | Explicit: an `is_incremental()` filter in the model and an `incremental_strategy`<Ref name="incr" url="https://docs.getdbt.com/docs/build/incremental-models" title="Incremental models" publisher="dbt Labs" accessDate="2026-12-10" /> |
+| **Upserts by key** | [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) flows (Spark 4.2 and later)<Ref name="guide" /> | `unique_key` with the `merge` or `delete+insert` strategy<Ref name="strat" url="https://docs.getdbt.com/docs/build/incremental-strategy" title="Incremental strategy" publisher="dbt Labs" accessDate="2026-12-10" /> |
+| **History of changes** | AUTO CDC with SCD type 2 (Spark 4.3)<Ref name="guide" /> | Snapshots<Ref name="snap" url="https://docs.getdbt.com/docs/build/snapshots" title="Snapshots" publisher="dbt Labs" accessDate="2026-12-10" /> |
+| **Rebuild from scratch** | `--full-refresh` or `--full-refresh-all`: truncate and recompute, reset checkpoints<Ref name="guide" /> | `--full-refresh`: drop and rebuild incremental models<Ref name="incr" /> |
+| **Validation without data** | `spark-pipelines dry-run`<Ref name="guide" /> | `dbt parse`, `dbt compile`, `dbt build --empty`<Ref name="build" url="https://docs.getdbt.com/reference/commands/build" title="About dbt build command" publisher="dbt Labs" accessDate="2026-12-10" /> |
+| **Tests** | No built-in test command or data tests<Ref name="init" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/__init__.py" title="python/pyspark/pipelines/__init__.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | Data tests (singular and generic) and unit tests (since dbt 1.8)<Ref name="tests" url="https://docs.getdbt.com/docs/build/data-tests" title="Data tests" publisher="dbt Labs" accessDate="2026-12-10" /><Ref name="dbt18" url="https://github.com/dbt-labs/dbt-core/blob/v1.8.0/CHANGELOG.md" title="dbt-core CHANGELOG (tag v1.8.0)" publisher="dbt Labs on GitHub" accessDate="2026-12-10" /> |
+| **Retries** | Per-flow retries with back-off inside a run<Ref name="trig" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecution.scala" title="TriggeredGraphExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | `dbt retry` re-runs the last invocation from the point of failure<Ref name="retry" url="https://docs.getdbt.com/reference/commands/retry" title="About dbt retry command" publisher="dbt Labs" accessDate="2026-12-10" /> |
+| **Templating** | Plain Python; loops can create datasets<Ref name="guide" /> | Jinja macros in SQL<Ref url="https://docs.getdbt.com/docs/build/jinja-macros" title="Jinja and macros" publisher="dbt Labs" accessDate="2026-12-10" /> |
+| **Engines** | Spark only | Any platform with an adapter |
+
+## Model of computation
+
+An SDP pipeline is a graph of **flows**. A flow reads from a source, transforms the data and writes to a dataset; streaming flows are Structured Streaming queries and batch flows are Spark batch writes.<Ref name="guide" /><Ref name="flowexec" /> A `spark-pipelines run` registers the whole graph with the Spark server, which resolves it, creates or updates the tables, and runs the flows in topological order, several at a time.<Ref name="trig" /> The pipeline is one Spark application run, and the Python or SQL definitions describe DataFrames rather than SQL text.
+
+A dbt project is a graph of **models**. dbt renders each model's Jinja into SQL, wraps it in the DDL or DML that its materialization needs, such as `CREATE TABLE AS` or `MERGE`, and submits the statements to the platform in dependency order.<Ref name="mat" /><Ref name="strat" /> The platform does the computation; dbt runs in its own process and connects to the platform. With Apache Spark, the dbt-spark adapter connects through Thrift, HTTP, ODBC or an in-process session.<Ref url="https://github.com/dbt-labs/dbt-adapters/blob/main/dbt-spark/src/dbt/adapters/spark/connections.py" title="dbt-spark connections (dbt-adapters repository)" publisher="GitHub" accessDate="2026-12-10" />
+
+## Incremental logic
+
+The two tools put incremental logic in different places.
+
+In SDP, a [streaming table](/wiki/Streaming_table) is incremental because its flow is a streaming query: the checkpoint records which files or offsets were already read, and each run reads only what arrived since.<Ref name="guide" /> The query has no filter for new rows. A [materialized view](/wiki/Materialized_view) is the opposite: in Spark 4.3.0 it is truncated and recomputed from its full input on every run.<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+In dbt, an incremental model is a table whose SQL contains a filter inside `is_incremental()`, typically comparing a timestamp with the latest value already in the table. The `incremental_strategy` (`append`, `merge`, `delete+insert`, `insert_overwrite` or `microbatch`, depending on the adapter) decides how the selected rows are written.<Ref name="incr" /><Ref name="strat" /> The microbatch strategy processes the model in several queries, or batches, based on a configured `event_time` column.<Ref name="micro" url="https://docs.getdbt.com/docs/build/incremental-microbatch" title="Microbatch incremental models" publisher="dbt Labs" accessDate="2026-12-10" />
+
+| | SDP streaming table | dbt incremental model |
+|---|---|---|
+| What marks progress | Streaming checkpoint offsets | The data already in the target table, read by the filter |
+| Late-arriving input | Read on the run after it reaches the source | Handled by the model's filter; the microbatch strategy has a `lookback` setting that reprocesses earlier batches to capture late records<Ref name="micro" /> |
+| Logic change | Applies to new input only, unless fully refreshed | Same; dbt recommends a full refresh of the model and its downstream models<Ref name="incr" /> |
+
+## Testing
+
+dbt has testing built in. Data tests are queries that return failing rows, either singular SQL files or generic tests with arguments.<Ref name="tests" /> Unit tests, added in dbt 1.8, check a model's SQL against fixed input rows before it is built.<Ref name="dbt18" /><Ref name="unit" url="https://docs.getdbt.com/docs/build/unit-tests" title="Unit tests" publisher="dbt Labs" accessDate="2026-12-10" /> `dbt build` runs models, tests, snapshots and seeds of the selected resources in graph order.<Ref name="build" />
+
+Open source SDP has no test framework. Its public API in Spark 4.3.0 has no data test or [expectation](</wiki/Expectations_(Spark_Declarative_Pipelines)>) functions.<Ref name="init" /> Testing an SDP project combines a dry run, unit tests of DataFrame functions with `pyspark.testing.assertDataFrameEqual`, and runs on small test data with a separate spec; see [Testing Spark Declarative Pipelines](/wiki/Testing_Spark_Declarative_Pipelines).
+
+## Using them together
+
+The two can be combined in one lakehouse. An SDP pipeline can ingest streams into streaming tables in a catalog such as an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), and a dbt project can read those tables as sources and build batch models on any engine that reads the catalog. An orchestrator such as [Apache Airflow](/wiki/Apache_Airflow) can run `spark-pipelines run` and `dbt build` as separate tasks.
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [dbt](/wiki/Dbt)
+- [dbt adapter](/wiki/Dbt_adapter)
+- [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)
+- [Incremental processing](/wiki/Incremental_processing)
+- [SQLMesh](/wiki/SQLMesh)
+
+## References
+
+<References />

@@ -1,0 +1,129 @@
+---
+title: Apache Spark 4.2
+description: Apache Spark 4.2.0, released on 14 July 2026, is the third release of the 4.x line. It added metric views, a SQL CHANGES clause for change data capture, Auto CDC for SCD Type 1 in Spark Declarative Pipelines, and geospatial types enabled by default.
+categories: [Maintenance mode, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.2.0 and 4.3.0 release notes; the v4.2.0 tag of apache/spark (SqlBaseParser.g4, MetricViewFactory.scala, MetricViewSerDeV01.scala, MetricViewSuite.scala, FunctionRegistry.scala, ChangelogEndToEndSuite.scala, Changelog.java, python/pyspark/pipelines/api.py, SQLConf.scala at v4.0.0, v4.1.0 and v4.2.0, the SQL, core, Structured Streaming and PySpark migration guides, docs/declarative-pipelines-programming-guide.md); the v4.1.0 tag for the earlier default values; the Spark news page and Versioning Policy page (both read 2026-12-10); JIRA keys SPARK-31561, SPARK-51167, SPARK-51658, SPARK-54119, SPARK-54403, SPARK-54405, SPARK-54404, SPARK-54408, SPARK-54555, SPARK-54660, SPARK-54806, SPARK-54909, SPARK-55668, SPARK-55760, SPARK-55855, SPARK-55948, SPARK-55949, SPARK-55950, SPARK-56249, SPARK-56395, SPARK-56501, SPARK-56650, SPARK-56651, SPARK-56771, SPARK-56957, SPARK-58321, SPARK-60399
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation) ([Apache Spark](/wiki/Apache_Spark) project)"
+  initial_release: Spark 4.2.0 (2026-07-14)
+  latest_release: Spark 4.2.1
+  latest_release_date: "2026-10-27"
+  written_in: Scala, Java, Python
+  type_of: Feature release of a distributed data processing engine
+  license: Apache License 2.0
+  website: "[Spark 4.2.0 release notes](https://spark.apache.org/releases/spark-release-4-2-0.html)"
+  related: "[Apache Spark 4.1](/wiki/Apache_Spark_4.1), [Apache Spark 4.3](/wiki/Apache_Spark_4.3), [Metric view](/wiki/Metric_view), [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+<Status state="maintenance" since="Apache Spark 4.3.0">Receives patch releases only. Spark 4.3.0, released on 30 October 2026, is the newest feature release. The Versioning Policy keeps an 18-month maintenance window for 4.2.x and gives no end-of-life date.<Ref name="policy" url="https://spark.apache.org/versioning-policy.html" title="Versioning Policy (Apache Spark)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="news" url="https://spark.apache.org/news/index.html" title="Apache Spark news" publisher="Apache Software Foundation" accessDate="2026-12-10" /></Status>
+
+**Apache Spark 4.2** is the third release of the [Apache Spark](/wiki/Apache_Spark) 4.x line, released on 14 July 2026.<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Its main additions are metric views, change data capture (a SQL `CHANGES` clause and Auto CDC for SCD Type 1 in [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)), geospatial types enabled by default, and Arrow-optimized Python UDFs enabled by default. A path-based name resolution feature is included but off by default.
+
+## Metric views
+
+Metric views are in Spark 4.2.0. The umbrella issue SPARK-54119 is resolved with fix version 4.2.0.<Ref name="j54119" url="https://issues.apache.org/jira/browse/SPARK-54119" title="SPARK-54119: Metrics & semantic modeling in Spark" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> A metric view is a view that stores named measures and dimensions, and Spark defines it with `CREATE VIEW ... WITH METRICS LANGUAGE YAML`. The YAML body sits between `$$` markers, and queries read measures with the `measure` function.<Ref name="mvsuite" url="https://github.com/apache/spark/blob/v4.2.0/sql/core/src/test/scala/org/apache/spark/sql/execution/MetricViewSuite.scala" title="MetricViewSuite.scala (v4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="fnreg" url="https://github.com/apache/spark/blob/v4.2.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/FunctionRegistry.scala" title="FunctionRegistry.scala (v4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```sql
+CREATE VIEW sales_metrics
+WITH METRICS
+LANGUAGE YAML
+AS
+$$
+version: "0.1"
+source: sales
+dimensions:
+  - name: region_upper
+    expr: upper(region)
+measures:
+  - name: total_amount
+    expr: sum(amount)
+$$;
+
+SELECT region_upper, measure(total_amount)
+FROM sales_metrics
+GROUP BY region_upper;
+```
+
+The 4.2.0 YAML reader accepts only YAML version `"0.1"`; any other version fails with an invalid version error.<Ref name="mvfactory" url="https://github.com/apache/spark/blob/v4.2.0/sql/catalyst/src/main/scala/org/apache/spark/sql/metricview/serde/MetricViewFactory.scala" title="MetricViewFactory.scala (v4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The format described on the [Metric view](/wiki/Metric_view) page uses version 1.1 and is not the Spark 4.2.0 format.
+
+No configuration flag gates metric views in 4.2.0. The `CREATE VIEW` reference in the 4.2.0 SQL docs does not describe `WITH METRICS`.<Ref name="createview420" url="https://github.com/apache/spark/blob/v4.2.0/docs/sql-ref-syntax-ddl-create-view.md" title="sql-ref-syntax-ddl-create-view.md (v4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A metric view programming guide and a `CREATE METRIC VIEW` reference page are tracked in SPARK-60399, which is open.<Ref name="j60399" url="https://issues.apache.org/jira/browse/SPARK-60399" title="SPARK-60399: Add a Metric Views programming guide and a CREATE METRIC VIEW reference page" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> Composing metric views (SPARK-54408) is also open.<Ref name="j54408" url="https://issues.apache.org/jira/browse/SPARK-54408" title="SPARK-54408: Metric view Composability" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Auto CDC in Spark Declarative Pipelines
+
+The 4.2.0 release notes list Auto CDC for declarative SCD Type 1 upserts.<Ref name="r420" /> The umbrella issue SPARK-56249 is reopened in JIRA and has no fix version. The SCD Type 1 work is in its subtasks, which are resolved with fix version 4.2.0: the Python API (SPARK-56651) and the Spark Connect API (SPARK-56650).<Ref name="j56249" url="https://issues.apache.org/jira/browse/SPARK-56249" title="SPARK-56249: Auto CDC support" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j56651" url="https://issues.apache.org/jira/browse/SPARK-56651" title="SPARK-56651: Add AutoCDC Python API" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j56650" url="https://issues.apache.org/jira/browse/SPARK-56650" title="SPARK-56650: Add AutoCDC connect APIs" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+In 4.2.0, `create_auto_cdc_flow` accepts only SCD type 1. Its docstring says that only `1` or `"1"` is supported for `stored_as_scd_type`.<Ref name="api420" url="https://github.com/apache/spark/blob/v4.2.0/python/pyspark/pipelines/api.py" title="pyspark/pipelines/api.py (v4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The 4.2.0 SQL grammar has no AUTO CDC syntax, and the 4.2.0 programming guide does not document AUTO CDC.<Ref name="grammar420" url="https://github.com/apache/spark/blob/v4.2.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sdp420" url="https://spark.apache.org/docs/4.2.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```python
+from pyspark import pipelines as dp
+
+dp.create_streaming_table("customers")
+
+dp.create_auto_cdc_flow(
+    target="customers",
+    source="cdc_events",
+    keys=["id"],
+    sequence_by="version",
+    apply_as_deletes="op = 'DELETE'",
+    except_column_list=["op"],
+    stored_as_scd_type=1,
+)
+```
+
+SCD Type 2 was added in Spark 4.3.0, which is outside this release.<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> See [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) for the API as a whole.
+
+## Change data capture and the CHANGES clause
+
+Spark 4.2.0 adds change data capture (CDC) reads, under the umbrella SPARK-55668.<Ref name="j55668" url="https://issues.apache.org/jira/browse/SPARK-55668" title="SPARK-55668: Change Data Capture (CDC) Support" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The SQL `CHANGES` clause reads row-level changes between two versions or two timestamps of a table. It is added to the table reference in a `FROM` clause (SPARK-55948).<Ref name="j55948" url="https://issues.apache.org/jira/browse/SPARK-55948" title="SPARK-55948: Add DSv2 CDC connector API, analyzer resolution, and SQL CHANGES clause" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="grammar420" /> The DataFrame, PySpark and Spark Connect APIs expose the same reads (SPARK-55949 and SPARK-55950).<Ref name="j55949" url="https://issues.apache.org/jira/browse/SPARK-55949" title="SPARK-55949: Add DataFrame API and Spark Connect support for CDC queries" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j55950" url="https://issues.apache.org/jira/browse/SPARK-55950" title="SPARK-55950: Add PySpark API support for CDC queries" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+```sql
+SELECT * FROM events CHANGES FROM VERSION 1 TO VERSION 5;
+```
+
+Spark resolves a `CHANGES` query by calling `loadChangelog` on the table catalog. That method returns a `Changelog` from `org.apache.spark.sql.connector.catalog`, so a connector decides which tables support `CHANGES`.<Ref name="changelog" url="https://github.com/apache/spark/blob/v4.2.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/Changelog.java" title="Changelog.java (v4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="tablecat" url="https://github.com/apache/spark/blob/v4.2.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/TableCatalog.java" title="TableCatalog.java (v4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="relres" url="https://github.com/apache/spark/blob/v4.2.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/RelationResolution.scala" title="RelationResolution.scala (v4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Geospatial types
+
+Geospatial types (GEOMETRY and GEOGRAPHY) were added under SPARK-51658.<Ref name="j51658" url="https://issues.apache.org/jira/browse/SPARK-51658" title="SPARK-51658: SPIP: Add geospatial types in Spark" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> SPARK-56771 enabled them by default.<Ref name="j56771" url="https://issues.apache.org/jira/browse/SPARK-56771" title="SPARK-56771: Enable spark.sql.geospatial.enabled by default" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The flag `spark.sql.geospatial.enabled` defaults to `Utils.isTesting` in 4.1.0, so it was off outside Spark's own tests, and to `true` in 4.2.0.<Ref name="sqlconf410" url="https://github.com/apache/spark/blob/v4.1.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sqlconf420" url="https://github.com/apache/spark/blob/v4.2.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## SQL path name resolution
+
+SPARK-54806 added path-based name resolution, and SPARK-56501 added the `SET PATH` statement.<Ref name="j54806" url="https://issues.apache.org/jira/browse/SPARK-54806" title="SPARK-54806: Search path support" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j56501" url="https://issues.apache.org/jira/browse/SPARK-56501" title="SPARK-56501: SET PATH syntax" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The feature is controlled by `spark.sql.path.enabled`, which defaults to `false`. With the flag off, `SET PATH` is rejected.<Ref name="sqlconf420" /><Ref name="mig42-sql" url="https://spark.apache.org/docs/4.2.0/sql-migration-guide.html#upgrading-from-spark-sql-41-to-42" title="Spark SQL Migration Guide: Upgrading from Spark SQL 4.1 to 4.2" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Other SQL additions include the `NEAREST BY` top-K ranking join (SPARK-56395) and the `QUALIFY` clause (SPARK-31561).<Ref name="j56395" url="https://issues.apache.org/jira/browse/SPARK-56395" title="SPARK-56395: SPIP: NEAREST BY Top-K Ranking Join" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j31561" url="https://issues.apache.org/jira/browse/SPARK-31561" title="SPARK-31561: Add QUALIFY Clause" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Python and Arrow
+
+Arrow-optimized Python UDFs are on by default (SPARK-54555).<Ref name="j54555" url="https://issues.apache.org/jira/browse/SPARK-54555" title="SPARK-54555: Enable Arrow-optimized Python UDFs by default" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The defaults of `spark.sql.execution.pythonUDF.arrow.enabled` and `spark.sql.execution.pythonUDTF.arrow.enabled` changed from `false` in 4.1.0 to `true` in 4.2.0. Arrow-based data transfer between PySpark and the JVM is also on by default, because `spark.sql.execution.arrow.enabled` changed from `false` to `true`.<Ref name="sqlconf410" /><Ref name="sqlconf420" /><Ref name="mig42-py" url="https://spark.apache.org/docs/4.2.0/api/python/migration_guide/pyspark_upgrade.html#upgrading-from-pyspark-4-1-to-4-2" title="PySpark Upgrade Guide: Upgrading from PySpark 4.1 to 4.2" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The PySpark streaming writer accepts a `realTime` trigger (SPARK-54660).<Ref name="j54660" url="https://issues.apache.org/jira/browse/SPARK-54660" title="SPARK-54660: Add RTM trigger to python and tests" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> See [Real-time mode (Structured Streaming)](</wiki/Real-time_mode_(Structured_Streaming)>).
+
+## Other changes
+
+Spark builds and runs on Java 25 (SPARK-51167).<Ref name="j51167" url="https://issues.apache.org/jira/browse/SPARK-51167" title="SPARK-51167: Build and Run Spark on Java 25" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The Spark Web UI is modernized, with a dark mode and searchable SQL plan views (SPARK-55760).<Ref name="j55760" url="https://issues.apache.org/jira/browse/SPARK-55760" title="SPARK-55760: Spark Web UI Modernization" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> Streaming sources can carry stable names, so they can be added, removed or reordered without breaking checkpoints (SPARK-54909).<Ref name="j54909" url="https://issues.apache.org/jira/browse/SPARK-54909" title="SPARK-54909: Enabling addition, removal and reordering of streaming sources" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Upgrade notes
+
+The changes that can affect existing jobs are in the migration guides for the move from 4.1 to 4.2.
+
+- **SQL:** Shuffle output checksums are on by default, and a checksum mismatch rolls back and reruns dependent stages. Support for the Derby JDBC data source is deprecated. `NATURAL JOIN` honors `spark.sql.caseSensitive`. `GROUP BY GROUPING SETS (())` returns one row over empty input, as a global aggregation does.<Ref name="mig42-sql" />
+- **Core:** The Master REST API uses virtual threads by default on Java 21 and later. Executor pods are allocated in batches of 20, and a `NetworkPolicy` limits executor pod ingress by default.<Ref name="mig42-core" url="https://spark.apache.org/docs/4.2.0/core-migration-guide.html#upgrading-from-core-41-to-42" title="Core Migration Guide: Upgrading from Core 4.1 to 4.2" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- **Structured Streaming:** A query restarted from a checkpoint whose metadata file is missing fails with `STREAMING_CHECKPOINT_MISSING_METADATA_FILE`, instead of starting a new query ID.<Ref name="mig42-ss" url="https://spark.apache.org/docs/4.2.0/streaming/ss-migration-guide.html#upgrading-from-structured-streaming-41-to-42" title="Structured Streaming Migration Guide: Upgrading from Structured Streaming 4.1 to 4.2" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- **PySpark:** The minimum PyArrow version is 18.0.0. PyPy is no longer officially supported. When a batch of a pandas UDF input contains nulls, a nullable integer column arrives as a pandas nullable integer type instead of `float64`.<Ref name="mig42-py" />
+
+## See also
+
+- [Apache Spark](/wiki/Apache_Spark)
+- [Apache Spark 4.1](/wiki/Apache_Spark_4.1)
+- [Apache Spark 4.3](/wiki/Apache_Spark_4.3)
+- [Metric view](/wiki/Metric_view)
+- [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)
+- [Spark release cadence and support policy](/wiki/Spark_release_cadence_and_support_policy)
+
+## References
+
+<References />

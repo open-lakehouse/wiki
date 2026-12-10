@@ -1,0 +1,66 @@
+---
+title: Spark vs DuckDB for small data
+description: A comparison of Apache Spark in local mode and DuckDB for single-node work on data that fits one machine, covering process model, start-up and per-query overhead, memory, parallelism, APIs, table formats and the path to a cluster.
+categories: [Concepts, Glossary terms, Query engines, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/index.md, docs/submitting-applications.md, docs/configuration.md, docs/spark-connect-overview.md, docs/rdd-programming-guide.md, LICENSE, SQLConf.scala); the SPARK-56978 DISCUSS thread; the Spark 4.3.0 release notes; the DuckDB 2.0 documentation (Why DuckDB, configuration overview, concurrency, Python client overview, Spark API, tuning workloads, core extensions) and the duckdb/duckdb LICENSE
+infobox:
+  type: concept
+  field: Query engines
+  key_parts: Process model, start-up, per-query overhead, memory, larger-than-memory work, APIs, table formats, scale-out
+  implementations: "[Apache Spark](/wiki/Apache_Spark), [DuckDB](/wiki/DuckDB)"
+  related: "[Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing), [Spark on a laptop](/wiki/Spark_on_a_laptop), [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark), [Project Feather (Apache Spark)](</wiki/Project_Feather_(Apache_Spark)>)"
+navbox: true
+---
+
+**Spark vs DuckDB for small data** compares [Apache Spark](/wiki/Apache_Spark), run in [local mode](/wiki/Spark_local_mode), with [DuckDB](/wiki/DuckDB) for single-node work on data that fits one machine. Spark is a distributed engine that can also run on one machine; DuckDB is an in-process analytical database built for one machine.<Ref name="submit" url="https://github.com/apache/spark/blob/v4.3.0/docs/submitting-applications.md" title="Submitting Applications (docs/submitting-applications.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="why" url="https://duckdb.org/why_duckdb" title="Why DuckDB" publisher="DuckDB Foundation" accessDate="2026-12-10" /> The difference that matters most on small data is fixed overhead: the authors of the Spark SPIP for faster laptop queries wrote that Spark's overhead pushes users toward other single-node tools for interactive work.<Ref name="discuss" url="https://lists.apache.org/thread/t948bg470kcw6zwjcy9bsq213p5qdjyd" title="[DISCUSS] SPIP: Faster queries in local laptop mode for Apache Spark" author="Daniel Tenedorio" publisher="dev@spark.apache.org" date="2026-05-04" accessDate="2026-12-10" /> This page compares the two engines' designs; it does not rank them, and it gives no benchmark numbers, because results depend on the query, the data and the hardware.
+
+## Comparison
+
+| | Apache Spark 4.3 (local mode) | DuckDB 2.0 |
+|---|---|---|
+| **Process model** | A JVM that holds the driver and one executor; Python programs talk to it through PySpark or Spark Connect<Ref name="lsb" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/local/LocalSchedulerBackend.scala" title="LocalSchedulerBackend.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="connect" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | A library embedded in the host process by default, with no server; a remote protocol (Quack) also exists<Ref name="why" /> |
+| **Runtime dependencies** | Java 17, 21 or 25<Ref name="index" url="https://github.com/apache/spark/blob/v4.3.0/docs/index.md" title="Spark Overview (docs/index.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | None<Ref name="why" /> |
+| **Start-up** | JVM start, `SparkContext` construction and (with Spark Connect) server start, which "can take a few seconds" per new process<Ref name="connect" /> | Loading a library in the host process<Ref name="why" /> |
+| **Per-query overhead** | Planning, code generation, scheduling stages and tasks, shuffle files between stages; see [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark) | Runs inside the host process; no task scheduling across processes<Ref name="why" /> |
+| **Parallelism** | One worker thread per core with `local[*]`<Ref name="submit" /> | `threads` defaults to the number of CPU cores<Ref name="duckconf" url="https://duckdb.org/docs/2.0/configuration/overview" title="Configuration (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-10" /> |
+| **Memory** | Driver heap, `spark.driver.memory` (default `1g`), set before the JVM starts<Ref name="config" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | `memory_limit`, default 80% of RAM, changeable with `SET`<Ref name="duckconf" /> |
+| **Larger than memory** | Spills shuffle and aggregation data to `spark.local.dir`<Ref name="rddguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="config" /> | Out-of-core processing for larger-than-memory data and intermediates<Ref name="tune" url="https://duckdb.org/docs/2.0/guides/performance/how_to_tune_workloads" title="Tuning Workloads (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-10" /> |
+| **Concurrency** | Jobs in one application can run at the same time, queued first-in first-out or shared fairly (`spark.scheduler.mode`)<Ref name="config" /> | One read-write process per database file, with many writer threads inside it, or many read-only processes<Ref name="conc" url="https://duckdb.org/docs/2.0/connect/concurrency" title="Concurrency (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-10" /> |
+| **APIs** | SQL and DataFrames in Python, Scala and Java (R is deprecated), plus Structured Streaming and MLlib<Ref name="index" /> | SQL, a relational API, and clients for C, C++, Go, Python, R, Rust, Java, Node.js and others<Ref name="why" /> |
+| **PySpark-style API** | PySpark itself | `duckdb.experimental.spark`, experimental and bug fixes only; DuckDB recommends SQLFrame instead<Ref name="duckspark" url="https://duckdb.org/docs/2.0/clients/python/spark_api" title="Spark API (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-10" /> |
+| **pandas and Arrow data** | Converted with Apache Arrow when `spark.sql.execution.arrow.pyspark.enabled` is true (the default)<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Queries pandas and Polars DataFrames and Arrow tables in place, read-only<Ref name="duckpy" url="https://duckdb.org/docs/2.0/clients/python/overview" title="Python API (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-10" /> |
+| **Table formats** | Apache Iceberg, Delta Lake and others as Spark packages; see [Local development lakehouse](/wiki/Local_development_lakehouse) | `iceberg`, `delta` and `ducklake` core extensions, all in the "secondary" (best-effort) support tier<Ref name="ext" url="https://duckdb.org/docs/2.0/core_extensions/overview" title="Core Extensions (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-10" /> |
+| **Scale-out** | The same program runs on a cluster by changing the master URL<Ref name="submit" /> | Single node |
+| **License** | Apache License 2.0<Ref name="slicense" url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (apache/spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | MIT License<Ref name="dlicense" url="https://github.com/duckdb/duckdb/blob/main/LICENSE" title="LICENSE (duckdb/duckdb)" publisher="DuckDB Foundation" accessDate="2026-12-10" /> |
+
+## Latency
+
+Spark's fixed costs come in two layers. Start-up is paid once per process: the JVM, the `SparkContext` and, with Spark Connect, the server. The Spark documentation suggests a persistent local Connect server to pay it only once across runs.<Ref name="connect" /> Per-query costs are paid on every query: the plan is cut into stages at each shuffle, every stage is scheduled as tasks, and shuffle data passes through files even when all tasks run in one JVM. These costs do not shrink with the data, so they dominate small queries.<Ref name="discuss" />
+
+DuckDB avoids most of this by design. It runs inside the calling process, with no server to start and no tasks to ship between processes, and its documentation says this embedding gives fast data transfer to and from the database.<Ref name="why" />
+
+Spark 4.3.0 began to reduce its per-query costs on one machine as part of [Project Feather](</wiki/Project_Feather_(Apache_Spark)>), with opt-in [shuffle-free single-task execution](/wiki/Shuffle-free_single-task_execution) and an [Arrow cache format](</wiki/Arrow_cache_format_(Spark)>). Both are off by default.<Ref name="rel430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Memory
+
+Spark in local mode runs in a JVM whose heap is fixed when it starts, so `spark.driver.memory` has to be given on the command line or in the properties file, not in application code.<Ref name="config" /> Part of the heap holds execution and cached data, and the rest holds user objects and Spark's own structures; see [Spark memory management](/wiki/Spark_memory_management).
+
+DuckDB sets a `memory_limit` that defaults to 80% of RAM and can be changed in SQL at any time.<Ref name="duckconf" /> Both engines can work on data larger than memory by spilling to disk, but neither can grow beyond one machine's disk in local use.<Ref name="tune" /><Ref name="rddguide" />
+
+## Moving between them
+
+Both engines read [Apache Parquet](/wiki/Apache_Parquet) and [open table formats](/wiki/Open_table_format), so in an [open lakehouse](/wiki/Open_lakehouse) the same tables can be read by DuckDB on a laptop and by Spark on a cluster; see [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing).<Ref name="ext" /> Code is a different matter. PySpark code runs unchanged on a cluster, while DuckDB's own Spark-compatible API is experimental and will be deprecated; the DuckDB documentation recommends SQLFrame, a separate project that runs PySpark DataFrame code on DuckDB. It also notes that SQLFrame does not yet support DuckDB 2.0.<Ref name="duckspark" />
+
+## See also
+
+- [DuckDB](/wiki/DuckDB)
+- [Spark on a laptop](/wiki/Spark_on_a_laptop)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+- [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark)
+- [Embedded analytics engine](/wiki/Embedded_analytics_engine)
+
+## References
+
+<References />

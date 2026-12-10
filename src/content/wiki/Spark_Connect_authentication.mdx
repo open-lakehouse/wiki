@@ -1,0 +1,102 @@
+---
+title: Spark Connect authentication
+description: "Spark Connect authentication is how a Spark Connect server in Apache Spark decides whether to accept a client's gRPC calls: the open source server offers only an optional pre-shared bearer token, and leaves TLS, user identity and single sign-on to interceptors and proxies."
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (PreSharedKeyAuthenticationInterceptor.scala, SparkConnectService.scala, SparkConnectInterceptorRegistry.scala, config/Connect.scala, the Scala client SparkConnectClient.scala and SparkSession.scala, python/pyspark/sql/connect/client/core.py and session.py, docs/spark-connect-overview.md, sql/connect/docs/client-connection-string.md), SPARK-40857, SPARK-51156 and SPARK-57336
+infobox:
+  type: concept
+  also_known_as: Spark Connect security, Spark Connect bearer token
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 4.0.0 (pre-shared token)
+  key_parts: "`token` and `use_ssl` connection string parameters, `PreSharedKeyAuthenticationInterceptor`, `spark.connect.authenticate.token`, `SPARK_CONNECT_AUTHENTICATE_TOKEN`, server interceptors, TLS-terminating proxy"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Spark Connect server](/wiki/Spark_Connect_server), [Spark Connect interceptors](/wiki/Spark_Connect_interceptors), [Spark Connect client](/wiki/Spark_Connect_client), [Spark Connect sessions](/wiki/Spark_Connect_sessions)"
+navbox: true
+---
+
+**Spark Connect authentication** is how a [Spark Connect server](/wiki/Spark_Connect_server) in [Apache Spark](/wiki/Apache_Spark) decides whether to accept a client's gRPC calls: the open source server offers only an optional pre-shared bearer token, and leaves TLS, user identity and single sign-on to interceptors and proxies.<Ref name="overview" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="psk" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/PreSharedKeyAuthenticationInterceptor.scala" title="PreSharedKeyAuthenticationInterceptor.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The Spark documentation says Spark Connect has no built-in authentication and is designed to sit behind authenticating proxies on its gRPC HTTP/2 interface.<Ref name="overview" /> Knowing which parts the server does and does not handle matters before a [Spark Connect](/wiki/Spark_Connect) port is exposed beyond a single machine.
+
+## What does the open source server do?
+
+In Spark 4.3.0 the server's own security features are few. The following table summarises the source at tag v4.3.0:
+
+| Concern | Built into the open source server? | Where it is handled |
+|---|---|---|
+| Encryption in transit (TLS) | No. The server is built with `NettyServerBuilder.forAddress` or `forPort` and no TLS credentials or SSL context.<Ref name="service" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectService.scala" title="SparkConnectService.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | A TLS-terminating proxy, load balancer or service mesh in front of the port |
+| Shared secret | Yes, optional: a single pre-shared token checked on every call<Ref name="psk" /> | `spark.connect.authenticate.token` or `SPARK_CONNECT_AUTHENTICATE_TOKEN` |
+| Per-user authentication (passwords, OAuth, JWT, Kerberos) | No | A proxy, or a custom [interceptor](/wiki/Spark_Connect_interceptors) |
+| Authorization (who may read which table) | No separate layer in Spark Connect | Whatever the catalog and storage enforce for the server's own credentials |
+| User identity | Taken from the request body without checking<Ref name="service" /> | Must be enforced by a proxy or interceptor if it matters |
+
+The rest of this page explains each row.
+
+## How does the pre-shared token work?
+
+Spark 4.0.0 added a pre-shared token check, tracked as SPARK-51156, "Provide a basic authentication token when running Spark Connect server locally".<Ref name="jira51156" url="https://issues.apache.org/jira/browse/SPARK-51156" title="SPARK-51156: Provide a basic authentication token when running Spark Connect server locally" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The server reads the token from the static configuration `spark.connect.authenticate.token` and, if that is unset, from the environment variable `SPARK_CONNECT_AUTHENTICATE_TOKEN`. The configuration is marked internal, so it is not listed on the configuration page.<Ref name="connectconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+When a token is set, the server installs `PreSharedKeyAuthenticationInterceptor`. For every call it reads the `Authorization` header and compares it with the string `Bearer ` followed by the token, using a constant-time comparison (`MessageDigest.isEqual`). A call without the header is closed with gRPC status `UNAUTHENTICATED` and the description "No authentication token provided"; a call with a different value gets `UNAUTHENTICATED` and "Invalid authentication token".<Ref name="psk" /> There is one token for the whole server: it does not identify a user, and anyone who holds it can open any session.
+
+The token interceptor is added to the gRPC server builder last, which in gRPC means it runs first, so user-configured interceptors only see calls that already passed the check. The documentation of `spark.connect.grpc.interceptor.classes` states the consequence: such interceptors cannot supply the `Authorization` header themselves.<Ref name="service" /><Ref name="connectconf" />
+
+## When do clients use TLS?
+
+Clients choose the channel from the `use_ssl` and `token` parameters of the `sc://` connection string. The connection string reference says that setting `token` enables bearer token authentication and also enables TLS, and that `use_ssl=true` (default `false`) connects with TLS, assuming the certificates needed to verify the server are available on the system.<Ref name="connstr" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/docs/client-connection-string.md" title="Connecting to Spark Connect using Clients (sql/connect/docs/client-connection-string.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Both official clients make an exception for the host name `localhost`:
+
+| Connection string | PySpark client<Ref name="core" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/core.py" title="pyspark/sql/connect/client/core.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | Scala client<Ref name="scalaclient" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/SparkConnectClient.scala" title="SparkConnectClient.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+|---|---|---|
+| `sc://host` | Plaintext channel | Plaintext channel |
+| `sc://host/;use_ssl=true` | TLS (`ssl_channel_credentials`) | TLS (`TlsChannelCredentials`) |
+| `sc://host/;token=T` (remote host) | TLS plus bearer token call credentials | TLS plus bearer token call credentials |
+| `sc://localhost/;token=T` | gRPC local channel credentials plus the token | Plaintext channel; the token is added as an `Authorization: Bearer` header |
+
+The PySpark client also takes the token from `SPARK_CONNECT_AUTHENTICATE_TOKEN` when the connection string has none.<Ref name="core" /> A fix in Spark 4.2.0, 4.1.3 and 4.0.4 (SPARK-57336) corrected the Scala client, which had sent the bearer token in an `Authentication` header instead of `Authorization`.<Ref name="jira57336" url="https://issues.apache.org/jira/browse/SPARK-57336" title="SPARK-57336: Spark Connect Scala client sends bearer token in 'Authentication' header instead of 'Authorization'" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+Because the server itself speaks only plaintext gRPC, a remote client that sends a token (and so uses TLS) needs something in front of the server to terminate TLS. Without it, the TLS handshake fails against the plaintext port. One arrangement is to bind the server to the loopback address with `spark.connect.grpc.binding.address` and run the proxy on the same host.<Ref name="service" /><Ref name="connectconf" />
+
+## Tokens for local servers
+
+When a client starts a local Spark Connect server for itself, it also protects that server with a token. PySpark, on `SparkSession.builder.remote("local[*]")`, sets `SPARK_CONNECT_AUTHENTICATE_TOKEN` to the value of `spark.connect.authenticate.token` or to a random UUID if neither is set, before it starts the server in the same process.<Ref name="pysession" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py" title="pyspark/sql/connect/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The Scala client, when it launches a local server process, generates a random UUID token, passes it to the server process in the same environment variable and connects with `sc://localhost/;token=...`.<Ref name="scalasession" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/SparkSession.scala" title="SparkSession.scala (Spark Connect Scala client, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> This keeps other local users of the machine from using the port.
+
+## Is the user ID an authenticated identity?
+
+No. Each request carries a `UserContext` message with a `user_id`, and the server uses it, together with the session ID, to find the client's [session](/wiki/Spark_Connect_sessions).<Ref name="service" /> The value comes from the client: the connection string reference describes `user_id` as an optional parameter that sets the user ID in `UserContext`, and notes that a deployment may inject it by other means.<Ref name="connstr" /> Nothing in the open source server checks that the caller is that user. A deployment that maps sessions to real users must therefore set or verify the user ID in a trusted component, such as a proxy that rewrites requests or a server interceptor that compares it with an authenticated principal.
+
+## Interceptors and proxies
+
+Spark has accepted custom gRPC server interceptors since 3.4.0 through `spark.connect.grpc.interceptor.classes`. The JIRA that added the setting, SPARK-40857, names authentication among its purposes.<Ref name="jira40857" url="https://issues.apache.org/jira/browse/SPARK-40857" title="SPARK-40857: Allow configurable GPRC interceptors for Spark Connect" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="connectconf" /> An interceptor sees the request headers of every call and can reject a call with a gRPC status, for example after validating a signed token. How to write one is on [Spark Connect interceptors](/wiki/Spark_Connect_interceptors).
+
+Clients can send the headers such an interceptor or proxy expects. Connection string parameters that the client does not recognise are sent as gRPC request metadata by both the PySpark and the Scala client, so `sc://host/;x-tenant=a` sends the header `x-tenant: a`.<Ref name="core" /><Ref name="scalaclient" /> For headers that change over time, such as short-lived access tokens, both clients accept client-side gRPC interceptors.<Ref name="core" /><Ref name="scalasession" />
+
+## Example
+
+A client connecting through a TLS-terminating proxy that forwards to a server started with a token:
+
+```python
+# pip install pyspark-client==4.3.0
+import os
+from pyspark.sql import SparkSession
+
+token = os.environ["SPARK_CONNECT_AUTHENTICATE_TOKEN"]
+spark = (
+    SparkSession.builder
+    .remote(f"sc://spark-proxy.example.com:443/;token={token}")
+    .getOrCreate()
+)
+spark.range(3).show()
+```
+
+Here the token makes the client use TLS to the proxy on port 443, and the proxy forwards the `Authorization` header to the server's plaintext port, where `PreSharedKeyAuthenticationInterceptor` checks it.<Ref name="connstr" /><Ref name="psk" />
+
+## See also
+
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Spark Connect interceptors](/wiki/Spark_Connect_interceptors)
+- [Spark Connect sessions](/wiki/Spark_Connect_sessions)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [Spark Connect protocol](/wiki/Spark_Connect_protocol)
+
+## References
+
+<References />

@@ -1,0 +1,61 @@
+---
+title: pyspark-rs
+description: pyspark-rs is the Rust crate in the Apache Spark Connect Rust client repository that builds the PyO3 extension module pyspark._pyspark, the native part of the pyspark-client-rust Python package.
+categories: [Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: crates/pyspark-rs (Cargo.toml and src/, including lib.rs, transport.rs, pbmsg/mod.rs, row.rs, row.py, values.rs and values.py), the workspace Cargo.toml, pyproject.toml, python/pyspark/__init__.py, python/pyspark/sql/connect/dataframe.py, docs/architecture.md and dev/design/ci.md at tag v4.3.0 of apache/spark-connect-rust; the crates.io API (no crate named pyspark-rs)
+infobox:
+  type: software
+  name: pyspark-rs
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation) ([Apache Spark](/wiki/Apache_Spark) project)"
+  written_in: Rust
+  type_of: PyO3 extension crate (not published on crates.io)
+  license: Apache License 2.0
+  repo: "[apache/spark-connect-rust: crates/pyspark-rs](https://github.com/apache/spark-connect-rust/tree/v4.3.0/crates/pyspark-rs)"
+  related: "[pyspark-client-rust](/wiki/Pyspark-client-rust), [spark-connect-rust](/wiki/Spark-connect-rust), [apache-spark-connect (Rust crate)](</wiki/Apache-spark-connect_(Rust_crate)>)"
+navbox: true
+---
+
+**pyspark-rs** is the Rust crate in the Apache Spark Connect Rust client repository ([spark-connect-rust](/wiki/Spark-connect-rust)) that builds the PyO3 extension module `pyspark._pyspark`, the native part of the [pyspark-client-rust](/wiki/Pyspark-client-rust) Python package.<Ref name="cargo" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/pyspark-rs/Cargo.toml" title="crates/pyspark-rs/Cargo.toml (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="pyproject" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/pyproject.toml" title="pyproject.toml (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> It wraps the Rust client's DataFrame, Column, session and other types as Python classes with PySpark's names, so that Python code written for PySpark's Spark Connect client runs on the Rust core. pyspark-rs is an internal build component: its manifest sets `publish = false`, and crates.io has no crate of that name.<Ref name="cargo" /><Ref name="cratesio" url="https://crates.io/api/v1/crates/pyspark-rs" title="crates.io API: pyspark-rs" publisher="crates.io" accessDate="2026-12-10" />
+
+## What does pyspark-rs build?
+
+The crate's library is named `_pyspark` and has crate type `cdylib`, a shared library that CPython loads as an extension module.<Ref name="cargo" /> The Python package is built with maturin, which takes the Python sources from `python/`, places the compiled extension inside them as `pyspark._pyspark`, and reads the crate from `crates/pyspark-rs/Cargo.toml`.<Ref name="pyproject" /> The workspace builds PyO3 with the `abi3-py39` feature, so one extension works on CPython 3.9 and later.<Ref name="ws" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/Cargo.toml" title="Cargo.toml (workspace, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+pyspark-rs is a workspace member but not a default member, so `cargo build` and `cargo test` at the workspace root skip it; it is built with `cargo build -p pyspark-rs`.<Ref name="ws" /> The Python test jobs in CI build it this way and copy the library into `python/pyspark/` as `_pyspark.so`, without building a wheel.<Ref name="ci" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/dev/design/ci.md" title="CI/CD Strategy (dev/design/ci.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## How it fits between Python and the Rust core
+
+pyspark-rs depends on the three client crates, [apache-spark-connect](</wiki/Apache-spark-connect_(Rust_crate)>), [apache-spark-connect-core](</wiki/Spark-connect-core_(Rust_crate)>) and [apache-spark-connect-proto](</wiki/Spark-connect-proto_(Rust_crate)>), and on `arrow` with its `pyarrow` feature.<Ref name="cargo" /> The project's architecture page describes the layering as one Rust core with two front ends: the native Rust API, and a Python "skin" in `python/pyspark` that calls the core through `_pyspark` and adds no client logic of its own.<Ref name="arch" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/architecture.md" title="Architecture (docs/architecture.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| Layer | Where | What it holds |
+|---|---|---|
+| Python skin | `python/pyspark` | The `pyspark` package layout, re-exports of the native classes, and modules vendored from Apache Spark such as `pyspark.ml`, `pyspark.pandas`, `cloudpickle` and `pyspark.testing`<Ref name="arch" /> |
+| Extension | `crates/pyspark-rs` | PyO3 classes such as `DataFrame`, `Column`, `SparkSession`, readers, writers, streaming and catalog objects, and the data types<Ref name="lib" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/pyspark-rs/src/lib.rs" title="crates/pyspark-rs/src/lib.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| Rust core | `crates/spark-connect`, `-core`, `-proto` | Plan building, gRPC transport and Arrow decoding<Ref name="arch" /> |
+
+The skin imports the native classes from the extension; for example, `pyspark.sql.connect.dataframe` exports `DataFrame` from `pyspark._pyspark`.<Ref name="pydf" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/python/pyspark/sql/connect/dataframe.py" title="python/pyspark/sql/connect/dataframe.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The Rust methods keep PySpark's camelCase names, such as `toPandas` and `withColumn`, and the crate allows non-snake-case names for that reason.<Ref name="lib" />
+
+## Notable modules
+
+- **Wrappers.** Most modules wrap one type of the core. `dataframe.rs` wraps `spark_connect::dataframe::DataFrame`, and `column.rs` wraps `spark_connect::column::Column`.<Ref name="dfrs" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/pyspark-rs/src/dataframe.rs" title="crates/pyspark-rs/src/dataframe.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> `dispatch_generated.rs` maps the names of Spark SQL functions to the core's functions, and is generated by `scripts/gen_fn_dispatch.py`.<Ref name="dispatch" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/pyspark-rs/src/dispatch_generated.rs" title="crates/pyspark-rs/src/dispatch_generated.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- **Protobuf runtime.** `pbmsg` is a protobuf runtime for the Spark Connect messages, exposed as `pyspark.sql.connect.proto`, so the vendored PySpark modules that build their own messages, such as `pyspark.ml` and the pipelines, run without the `protobuf` package.<Ref name="pbmsg" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/pyspark-rs/src/pbmsg/mod.rs" title="crates/pyspark-rs/src/pbmsg/mod.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- **Raw transport.** `transport.rs` exposes a low-level stub that takes serialized request bytes, sends them with the core's gRPC client and returns response bytes. The official-test harness uses it to put the Rust transport under the reference Python client (see [spark-connect-rust compatibility testing](/wiki/Spark-connect-rust_compatibility_testing)).<Ref name="transport" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/pyspark-rs/src/transport.rs" title="crates/pyspark-rs/src/transport.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- **Arrow handoff.** `pyarrow_export.rs` and `pyarrow_import.rs` pass Arrow data to and from PyArrow through arrow-rs, for `toArrow()` and `createDataFrame` of Arrow and pandas input.<Ref name="pyarrow" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/pyspark-rs/src/pyarrow_export.rs" title="crates/pyspark-rs/src/pyarrow_export.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="arch" />
+
+## Python code embedded in the extension
+
+Two small Python files live in the crate, not in the skin. `row.py` holds PySpark's tuple-based `Row` class and `values.py` holds the plain value classes `VariantVal`, `Geography` and `Geometry`, each copied from `python/pyspark/sql/types.py` of Apache Spark 4.3.0.<Ref name="rowpy" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/pyspark-rs/src/row.py" title="crates/pyspark-rs/src/row.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="valuespy" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/pyspark-rs/src/values.py" title="crates/pyspark-rs/src/values.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> `row.rs` and `values.rs` compile them into the library with `include_str!` and load them as modules at import time, so that the rows and values the client builds when it collects results are of the same classes as the public imports.<Ref name="rowrs" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/pyspark-rs/src/row.rs" title="crates/pyspark-rs/src/row.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="valuesrs" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/pyspark-rs/src/values.rs" title="crates/pyspark-rs/src/values.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## See also
+
+- [pyspark-client-rust](/wiki/Pyspark-client-rust)
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+- [apache-spark-connect (Rust crate)](</wiki/Apache-spark-connect_(Rust_crate)>)
+- [spark-connect-core (Rust crate)](</wiki/Spark-connect-core_(Rust_crate)>)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+
+## References
+
+<References />

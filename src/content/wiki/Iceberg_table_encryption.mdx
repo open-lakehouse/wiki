@@ -1,0 +1,101 @@
+---
+title: Iceberg table encryption
+description: Iceberg table encryption encrypts and authenticates a table's data, delete, manifest and manifest list files with keys that are wrapped by a master key in a key management service (KMS). Format version 3 adds the encryption-keys list to table metadata and a key-id to each snapshot.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec and AES GCM Stream spec at tag apache-iceberg-1.12.0 (Encryption Keys, Snapshots, Data File Fields, Manifest Lists, Table Statistics, Appendix E), encryption.md and configuration.md at apache-iceberg-1.11.0 and 1.12.0 (and their absence at 1.10.0), EncryptionUtil.java and CatalogProperties.java at apache-iceberg-1.12.0, the Iceberg releases page (1.10.0 to 1.12.0), the Trino 483 release notes and the Trino 484 Iceberg connector docs, and the iceberg-rust 0.11.0 release notes
+infobox:
+  type: concept
+  also_known_as: Iceberg encryption; envelope encryption
+  field: Table formats
+  introduced: Encryption keys in [Iceberg format version 3](/wiki/Iceberg_format_version_3); documented in Iceberg 1.11.0
+  key_parts: Table master key in a KMS, key encryption keys (KEKs), data encryption keys, key_metadata, encryption-keys, snapshot key-id
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Java library (Hive and REST catalogs); [Trino](/wiki/Trino) (read only)"
+  related: "[Parquet modular encryption](/wiki/Parquet_modular_encryption), [Iceberg format version 3](/wiki/Iceberg_format_version_3), [Iceberg manifest file](/wiki/Iceberg_manifest_file)"
+navbox: true
+---
+
+<Status state="active" since="Apache Iceberg 1.11.0">Iceberg 1.11.0 is the first release whose documentation has a table encryption page and whose Java library limits the encryption table properties to format version 3 tables; neither the documentation nor the release notes mark the feature experimental or deprecated. Support is limited to the Hive and REST catalogs and to Parquet and Avro data files.<Ref name="doc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/encryption.md" title="Encryption (docs/docs/encryption.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /></Status>
+
+**Iceberg table encryption** is the part of [Apache Iceberg](/wiki/Apache_Iceberg) that encrypts and tamper-proofs a table's data, delete, manifest and manifest list files before they are written to storage, so that the table can be kept in storage that is not trusted.<Ref name="doc" /> It uses envelope encryption: each file has its own key, those keys are protected by key encryption keys, and the key encryption keys are protected by a table master key held in a key management service (KMS). [Format version 3](/wiki/Iceberg_format_version_3) adds the metadata that tracks these keys, an `encryption-keys` list in table metadata and a `key-id` on each snapshot.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## What is encrypted
+
+The data, delete, manifest and manifest list files are encrypted. The table metadata file (`metadata.json`) is not, because it holds no data or statistics.<Ref name="doc" /> Each kind of file uses a different mechanism:<Ref name="doc" />
+
+| File | Encryption mechanism | Where its key is stored |
+|---|---|---|
+| Parquet data and delete files | [Parquet modular encryption](/wiki/Parquet_modular_encryption) | `key_metadata` of the file's manifest entry |
+| Avro data files | AES GCM Stream | `key_metadata` of the file's manifest entry, with the file length |
+| Manifest files | AES GCM Stream | `key_metadata` of the manifest list entry, with the file length |
+| Manifest list | AES GCM Stream | A key metadata object, encrypted with a key encryption key and kept in `encryption-keys` |
+
+AES GCM Stream is a format defined by the Iceberg project. It splits a file into equal-size blocks, encrypts each with AES GCM and a fresh 12-byte nonce, and starts the file with the magic bytes `AGS1`.<Ref name="gcm" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/gcm-stream-spec.md" title="AES GCM Stream File Format Extension (format/gcm-stream-spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Encrypted Parquet files start with `PARE`, the magic string of Parquet's encrypted footer mode.<Ref name="doc" />
+
+## Keys
+
+The standard encryption manager in the Java library generates a random key and a unique file ID (the additional authenticated data prefix) for each data and delete file on the worker that writes it, and does the same for manifests and the manifest list on the driver.<Ref name="doc" /> The chain of keys is:<Ref name="doc" />
+
+1. **File keys** are stored, with the AAD prefix, in the `key_metadata` field of the parent metadata file: the manifest for data and delete files, the manifest list for manifests.
+2. **The manifest list key metadata** is encrypted with a **key encryption key** (KEK), using the KEK's creation time as AAD. The snapshot's `key-id` names that KEK, and the encrypted key metadata goes in `encryption-keys`.
+3. **Each KEK** is encrypted by the table **master key** through the KMS client and also stored in `encryption-keys`. A KEK is reused for a period allowed by NIST SP 800-57 and then rotated; older KEKs stay for existing snapshots.
+
+The spec defines the `encryption-keys` entries but leaves the format of the key metadata to the table's encryption scheme:<Ref name="spec" />
+
+| Field | Required | Meaning |
+|---|---|---|
+| `key-id` | yes | ID of the key |
+| `encrypted-key-metadata` | yes | The encrypted key and metadata, base64 encoded; the format depends on the encryption scheme and may be specific to the KMS |
+| `encrypted-by-id` | no | ID of the key that encrypts or wraps this one |
+| `properties` | no | Extra metadata used by the encryption scheme |
+
+The `key_metadata` fields on data files and manifest list entries, and `key-metadata` on statistics files, exist in earlier format versions as "implementation-specific key metadata for encryption"; version 3 adds only `encryption-keys` and the snapshot `key-id`.<Ref name="spec" />
+
+## Configuration
+
+Encryption needs two settings: a KMS on the catalog and a master key ID on the table.<Ref name="doc" />
+
+| Property | Level | Meaning |
+|---|---|---|
+| `encryption.kms-type` | Catalog | A built-in KMS client: `aws`, `azure` or `gcp` |
+| `encryption.kms-impl` | Catalog | Class name of a custom client implementing `org.apache.iceberg.encryption.KeyManagementClient` |
+| `encryption.key-id` | Table | ID of the table's master key in the KMS (not set by default) |
+| `encryption.data-key-length` | Table | Length of file keys: 16 (default), 24 or 32 bytes |
+
+<Ref name="doc" /><Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The Java library rejects `encryption.key-id` and `encryption.data-key-length` on a table whose format version is below 3.<Ref name="encutil" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/encryption/EncryptionUtil.java" title="EncryptionUtil.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A KMS client implements `initialize`, `wrapKey` and `unwrapKey`.<Ref name="doc" />
+
+```sql
+-- Spark SQL; the catalog has encryption.kms-type=aws
+CREATE TABLE local.db.payments (id BIGINT, amount DECIMAL(10, 2)) USING iceberg
+TBLPROPERTIES ('format-version' = '3', 'encryption.key-id' = '<master-key-id>');
+```
+
+## Catalog requirements
+
+The documentation puts two requirements on catalogs. A catalog must make sure `encryption.key-id` is never changed or removed during the table's life. And because `metadata.json` is not encrypted, a catalog must not trust a metadata file read from storage that could be tampered with: it can keep metadata in a trusted store, use tamper-proof storage, or verify checksums kept somewhere trusted.<Ref name="doc" />
+
+## Engine support
+
+| Engine or library | Support | Source |
+|---|---|---|
+| Iceberg Java (and engines using it, such as Spark) | Read and write, Hive and REST catalogs, Parquet and Avro | Encryption docs<Ref name="doc" /> |
+| [Trino](/wiki/Trino) | Reads tables with encrypted Parquet files from release 483; `iceberg.encryption.kms-type` (AWS, AZURE or GCP) is required to read them; writing to encrypted tables is not supported | Release notes and connector docs<Ref name="trino483" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/release/release-483.md" title="Release 483 (17 Jul 2026)" publisher="Trino Software Foundation" accessDate="2026-12-10" /><Ref name="trinodoc" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-10" /> |
+| [iceberg-rust](/wiki/Iceberg-rust) | In development; the 0.11.0 release notes list part 14 of a numbered series of encryption changes (reading and writing encrypted Puffin files) | Release notes<Ref name="rust" url="https://github.com/apache/iceberg-rust/releases/tag/v0.11.0" title="Release v0.11.0" publisher="GitHub" accessDate="2026-12-10" /> |
+
+## History
+
+The release notes for Iceberg 1.10.0 list the addition of encryption keys to the table spec and to the REST catalog spec.<Ref name="releasestag" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/site/docs/releases.md" title="Releases (site/docs/releases.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg 1.11.0 added the `encryption.kms-type` catalog property for the AWS, Azure and GCP clients, and the Hive catalog gained a metadata integrity check for encrypted tables.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg 1.12.0 commits manifest list encryption keys together with the snapshot that uses them, keeps deletion vector encryption metadata when vectors are merged, and encrypts the manifests that the Spark `rewrite_manifests` procedure writes.<Ref name="releases" />
+
+## See also
+
+- [Parquet modular encryption](/wiki/Parquet_modular_encryption)
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+
+## References
+
+<References />

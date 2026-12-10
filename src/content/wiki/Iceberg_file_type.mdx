@@ -1,0 +1,67 @@
+---
+title: Iceberg file type
+description: The file type is a data type in Apache Iceberg format version 4, in development, for a range of bytes stored either inline in the table or as a reference to an external file, such as an image or document in object storage. It is based on the Parquet FILE logical type.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: 'the Iceberg table spec at main commit 7c62568c67c8 (Format Versioning, Schemas and Data Types, File Type, Default values, Constraint Fields, Appendix A, Appendix C, Appendix D, Appendix E), LogicalTypes.md at apache-parquet-format-2.13.0 and 2.14.0, parquet-format pull request 585, Iceberg issue 17919 and pull requests 17918, 18252 and 18935, Type.java at apache-iceberg-1.12.0, TypeUtil.java and TypeToSparkType.java at main commit 0bf3f3b1, and the dev@iceberg.apache.org thread "[RESULT][VOTE] Add the File type to the Iceberg v4 spec" (October 2026)'
+infobox:
+  type: concept
+  also_known_as: "`file` data type"
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development); spec change merged 19 October 2026"
+  key_parts: "uri, offset, size, content_type, checksum, inline"
+  implementations: "Type definition in the [Apache Iceberg](/wiki/Apache_Iceberg) Java API on main (unreleased)"
+  related: "[Apache Parquet](/wiki/Apache_Parquet), [Logical type](/wiki/Logical_type), [Variant type](/wiki/Variant_type)"
+navbox: true
+---
+
+<Status state="experimental">Part of [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted. The spec change was merged on 19 October 2026; the Java API gained the type on `main` in November 2026, after release 1.12.0, and no engine integration supports it.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr18252" url="https://github.com/apache/iceberg/pull/18252" title="API: Add the file type (#18252)" publisher="GitHub" accessDate="2026-12-10" /></Status>
+
+In [Apache Iceberg](/wiki/Apache_Iceberg) [format version 4](/wiki/Iceberg_format_version_4), which is in development, the **`file` type** represents a range of bytes that is stored either inline as a value or as a reference to an external file.<Ref name="spec" /> A `file` column can hold small binary objects directly, or point to larger ones, such as images, audio or documents in object storage. The type and its value semantics are defined by the `FILE` logical type of [Apache Parquet](/wiki/Apache_Parquet). The Iceberg spec defines how the type appears in schemas, how it reserves field IDs, how its statistics are kept, and how it maps to each file format.<Ref name="spec" /><Ref name="i17919" url="https://github.com/apache/iceberg/issues/17919" title="File Type Support (#17919)" publisher="GitHub" accessDate="2026-12-10" />
+
+## Structure
+
+A `file` value has six fixed sub-fields. They are implicit: they are not listed in the Iceberg schema, and cannot be added, removed, reordered or promoted. Each has an ID offset from the `file` field's own ID:<Ref name="spec" />
+
+| Sub-field | ID offset | Type |
+|---|---|---|
+| `uri` | 1 | `string` |
+| `offset` | 2 | `long` |
+| `size` | 3 | `long` |
+| `content_type` | 4 | `string` |
+| `checksum` | 5 | `string` |
+| `inline` | 6 | `binary` |
+
+A `file` field therefore uses seven field IDs, its own plus six, and adding one must advance the table's `last-column-id` by seven. The `uri` may be absolute or a [relative path](/wiki/Iceberg_relative_paths), which is resolved against the table location.<Ref name="spec" /> In the spec's list of types, `file` is a nested type, alongside maps, lists and structs. In schema JSON it is written as the string `"file"`.<Ref name="spec" />
+
+In data files, the spec maps a `file` column to a Parquet `group` annotated with the `FILE` logical type, an Avro `record`, or an ORC `struct` with the attribute `iceberg.struct-type` set to `FILE`. In all three formats the sub-fields carry field IDs.<Ref name="spec" /> The Parquet `FILE` logical type was merged into parquet-format in July 2026 and first released in parquet-format 2.14.0, which describes it as intended for uses such as "file inventories, manifests, and unstructured data references".<Ref name="pq585" url="https://github.com/apache/parquet-format/pull/585" title="Introduces a new LogicalType: FILE (apache/parquet-format#585)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pq214" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/LogicalTypes.md" title="LogicalTypes.md (apache-parquet-format-2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Restrictions
+
+The spec limits what a `file` column can be used for:<Ref name="spec" />
+
+- Equality, ordering and hashing are not defined for `file` values. A `file` field cannot be an identifier field, a source of a partition or sort transform, or part of a `unique` or `primary-key` [table constraint](/wiki/Iceberg_table_constraints).
+- A `file` is not interchangeable with a `struct`, even one with the same sub-fields, and a `struct` cannot be promoted to `file`.
+- A `file` column must default to null.
+- A value that references a `uri` does not guarantee that the external file exists.
+
+Statistics for a `file` column are kept separately for each sub-field. Writers should produce them for `uri`, `content_type` and `inline`, and may omit the rest.<Ref name="spec" />
+
+## History and status
+
+The proposal, issue #17919, was opened in September 2026, and the spec change, #17918, passed a dev list vote with eight binding votes in favor and none against.<Ref name="i17919" /><Ref name="vote" url="https://lists.apache.org/thread/6b63cbcsf0l69z9hs6v9nc1gp4y96tlp" title="[RESULT][VOTE] Add the File type to the Iceberg v4 spec" publisher="dev@iceberg.apache.org" date="2026-10-19" accessDate="2026-12-10" /> It was merged on 19 October 2026.<Ref name="pr17918" url="https://github.com/apache/iceberg/pull/17918" title="SPEC: Add File Type to v4 spec (#17918)" publisher="GitHub" accessDate="2026-12-10" />
+
+The Iceberg Java API added the type on `main` on 13 November 2026 (#18252); release 1.12.0 does not have it.<Ref name="pr18252" /><Ref name="type112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/api/src/main/java/org/apache/iceberg/types/Type.java" title="Type.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Schema evolution for it is an open pull request (#18935).<Ref name="pr18935" url="https://github.com/apache/iceberg/pull/18935" title="API, Core: Handle File Type Schema Evolution (#18935)" publisher="GitHub" accessDate="2026-12-10" /> The Spark integration on `main` has no mapping for the type, so converting a schema with a `file` column to a Spark schema fails with "Unsupported type: file".<Ref name="typeutil" url="https://github.com/apache/iceberg/blob/0bf3f3b1dc4f706bb6444892c37b3c7ed17a7f96/api/src/main/java/org/apache/iceberg/types/TypeUtil.java" title="TypeUtil.java (main, commit 0bf3f3b1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="t2s" url="https://github.com/apache/iceberg/blob/0bf3f3b1dc4f706bb6444892c37b3c7ed17a7f96/spark/v4.2/spark/src/main/java/org/apache/iceberg/spark/TypeToSparkType.java" title="TypeToSparkType.java, Spark 4.2 (main, commit 0bf3f3b1)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## See also
+
+- [Iceberg format version 4](/wiki/Iceberg_format_version_4)
+- [Logical type](/wiki/Logical_type)
+- [Variant type](/wiki/Variant_type)
+- [Geospatial types](/wiki/Geospatial_types)
+- [Iceberg relative paths](/wiki/Iceberg_relative_paths)
+
+## References
+
+<References />

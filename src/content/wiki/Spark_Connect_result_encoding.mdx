@@ -1,0 +1,102 @@
+---
+title: Spark Connect result encoding
+description: "Spark Connect result encoding is the way a Spark Connect server returns query results to a client: as Apache Arrow IPC streams inside ArrowBatch messages of the ExecutePlan response stream, sized to fit gRPC message limits and optionally split into chunks or compressed."
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (base.proto, relations.proto, config/Connect.scala, ConnectCommon.scala, SparkConnectPlanExecution.scala, ExecuteHolder.scala, sql/core ArrowConverters.scala, SQLConf.scala, the Scala client's SparkResult.scala and SparkConnectClient.scala, python/pyspark/sql/connect/client/core.py and session.py, sql/connect/docs/client-connection-string.md), base.proto and relations.proto at tags v3.4.0 to v4.2.0, and SPARK-53525, SPARK-54134, SPARK-61143 and SPARK-60472
+infobox:
+  type: concept
+  also_known_as: Spark Connect Arrow batches, ArrowBatch
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 3.4.0
+  key_parts: "`ExecutePlanResponse.ArrowBatch`, Arrow IPC streaming format, `spark.connect.grpc.arrow.maxBatchSize`, result chunking, Arrow IPC compression, local relations"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) Spark Connect server and clients"
+  related: "[Apache Arrow](/wiki/Apache_Arrow), [ExecutePlan (Spark Connect)](</wiki/ExecutePlan_(Spark_Connect)>), [Spark Connect protocol](/wiki/Spark_Connect_protocol)"
+navbox: true
+---
+
+**Spark Connect result encoding** is the way a [Spark Connect server](/wiki/Spark_Connect_server) returns query results to a client: as [Apache Arrow](/wiki/Apache_Arrow) IPC streams inside `ArrowBatch` messages of the [ExecutePlan](</wiki/ExecutePlan_(Spark_Connect)>) response stream, sized to fit gRPC message limits and optionally split into chunks or compressed.<Ref name="base" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="planexec" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/execution/SparkConnectPlanExecution.scala" title="SparkConnectPlanExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Arrow is a columnar format that PyArrow and the Arrow Java library read without row-by-row conversion, so a client gets results in a form that turns directly into a pandas DataFrame, a PyArrow table or JVM objects. The same Arrow encoding carries data the other way, when a client creates a DataFrame from local data.
+
+## What is an ArrowBatch?
+
+`ArrowBatch` is a nested message of `ExecutePlanResponse` and one case of its `response_type`. In Spark 4.3.0 it has five fields:<Ref name="base" />
+
+| Field | Meaning | Since |
+|---|---|---|
+| `row_count` | Number of rows in `data`; must match the Arrow content | 3.4.0 |
+| `data` | Serialized Arrow data | 3.4.0 |
+| `start_offset` | Row offset of the batch's first row in the whole result | 4.0.0 |
+| `chunk_index` | Index of this chunk within the batch, when chunking is on | 4.1.0 |
+| `num_chunks_in_batch` | Number of chunks in the batch; absent when the batch is sent whole | 4.1.0 |
+
+The "since" column follows the first tag of `base.proto` that contains each field.<Ref name="base400" url="https://github.com/apache/spark/blob/v4.0.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="base410" url="https://github.com/apache/spark/blob/v4.1.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.1.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+Each `data` value is a complete Arrow IPC stream: the server's converter writes the Arrow schema first and then one record batch, so a client can decode any batch on its own.<Ref name="arrowconv" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/arrow/ArrowConverters.scala" title="ArrowConverters.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Before the batches, the server sends the result schema once as a Spark data type in the response's `schema` field, and it always sends at least one batch, empty if the result has no rows.<Ref name="planexec" />
+
+## How big is a batch?
+
+Two limits decide where the server cuts a batch, and the one reached first wins:<Ref name="arrowconv" /><Ref name="planexec" />
+
+- **Bytes.** `spark.connect.grpc.arrow.maxBatchSize` (static, since 3.4.0) defaults to 128 MiB, the same as Spark Connect's default gRPC message size. The server uses 70% of it, because it estimates row sizes rather than measuring them.<Ref name="conf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="common" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/common/config/ConnectCommon.scala" title="ConnectCommon.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- **Rows.** `spark.sql.execution.arrow.maxRecordsPerBatch` (default 10,000) caps the rows per batch.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The byte limit cannot split a row: the converter always writes at least one row into a batch.<Ref name="arrowconv" /> A single row larger than the gRPC message limit therefore used to produce a message the client rejected with "Received message larger than max".<Ref name="base" /> Both the PySpark client and the server default to a 128 MiB message size; clients can raise theirs with the `grpc_max_message_size` connection string parameter, and the server's inbound limit is `spark.connect.grpc.maxInboundMessageSize`.<Ref name="pycore" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/core.py" title="pyspark/sql/connect/client/core.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="connstr" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/docs/client-connection-string.md" title="client-connection-string.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="conf" />
+
+String and binary columns are encoded with regular Arrow variable-width vectors unless `spark.sql.execution.arrow.useLargeVarTypes` (since 3.5.0, default false) is set; regular vectors have a 2 GiB limit per column in one record batch.<Ref name="sqlconf" />
+
+## Result chunking
+
+Spark 4.1.0 added result chunking to deliver rows that do not fit in one gRPC message. SPARK-53525 describes the problem: a single Arrow row over the 128 MB message limit could not be partitioned further, and the query failed.<Ref name="jira53525" url="https://issues.apache.org/jira/browse/SPARK-53525" title="SPARK-53525: Spark Connect ArrowBatch Result Chunking" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+A client opts in with `ResultChunkingOptions` in its `ExecutePlanRequest`: `allow_arrow_batch_chunking = true`, and optionally a `preferred_arrow_chunk_size` in bytes.<Ref name="base" /> Chunking is then on if the session setting `spark.connect.session.resultChunking.maxChunkSize` is above 0. That setting is internal and defaults to 90% of the 128 MiB message size.<Ref name="holder" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/ExecuteHolder.scala" title="ExecuteHolder.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="conf" /> The server cuts the serialized bytes of each batch into equal pieces, using the client's preferred size if it is between 1 KiB and the server maximum and the server maximum otherwise. Every chunk repeats the batch's `row_count`, `start_offset` and `num_chunks_in_batch` and has its own `chunk_index`.<Ref name="planexec" /> The client concatenates the chunks in order and decodes the result as one Arrow stream.
+
+The PySpark and Scala clients in Spark 4.3.0 both allow chunking by default and check that chunk indexes arrive in sequence.<Ref name="pycore" /><Ref name="scalaclient" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/SparkConnectClient.scala" title="SparkConnectClient.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="sparkresult" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/SparkResult.scala" title="SparkResult.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Compression
+
+Result batches are uncompressed by default. Spark 4.1.0 added `spark.sql.execution.arrow.compression.codec`, with values `none` (the default), `zstd` and `lz4`, and `spark.sql.execution.arrow.compression.zstd.level` (default 3), under SPARK-54134, an issue about memory use in `toArrow` and `toPandas`.<Ref name="sqlconf" /><Ref name="jira54134" url="https://issues.apache.org/jira/browse/SPARK-54134" title="SPARK-54134: Optimize Arrow memory usage" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The codec is applied by Spark's Arrow batch writer, which the Spark Connect server also uses, so with the codec set the Arrow record batches inside `ArrowBatch.data` are compressed with Arrow IPC buffer compression.<Ref name="arrowconv" />
+
+A client must be able to decompress Arrow IPC buffers to read such results. PyArrow can; SPARK-61143 added the same ability to the Rust client for its 4.3.0 release, after `collect`, `toArrow` and `toPandas` failed on it under that setting.<Ref name="jira61143" url="https://issues.apache.org/jira/browse/SPARK-61143" title="SPARK-61143: Decode the Arrow batches that the server compresses with zstd or lz4 in the Rust client, as PySpark does" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The Swift client 0.8.0 throws an error instead of misreading compressed batches (SPARK-60472).<Ref name="jira60472" url="https://issues.apache.org/jira/browse/SPARK-60472" title="SPARK-60472: Fix collect to throw an error instead of misreading compressed Arrow batches" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+Compression of results is separate from plan compression, which shrinks large *requests*: since 4.1.0 a client may send a `Plan` as a zstd-compressed `CompressedOperation`; see [Spark Connect protocol](/wiki/Spark_Connect_protocol).<Ref name="base" />
+
+## How clients decode results
+
+The PySpark client opens each assembled `data` value with `pyarrow.ipc.open_stream`, checks that the number of rows matches `row_count`, and yields PyArrow record batches, which `toArrow()`, `toPandas()` and `collect()` then turn into their own types.<Ref name="pycore" /> The [Scala client](/wiki/Spark_Connect_Scala_client) collects batches in `SparkResult`, reads them with Arrow Java message readers, and converts rows to Scala or Java objects with the Dataset's encoder; it fails if a batch's Arrow schema differs from the first one.<Ref name="sparkresult" />
+
+## Local data sent to the server
+
+When a client builds a DataFrame from local data, the data travels the other way, also as Arrow. A `LocalRelation` holds an Arrow IPC stream with its schema.<Ref name="rel" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/relations.proto" title="relations.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Small data is sent inline in the plan. When the Arrow table is at least `spark.sql.session.localRelationCacheThreshold` (default 1 MiB, since 3.5.0), PySpark uploads it to the session as cached [artifacts](/wiki/Spark_Connect_artifacts) and the plan refers to it by SHA-256 hash.<Ref name="pysession" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py" title="pyspark/sql/connect/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="sqlconf" />
+
+`CachedLocalRelation`, one hash for the whole relation, first appears at tag v3.5.0. `ChunkedCachedLocalRelation`, at v4.1.0, splits the data into Arrow batches of at most `spark.sql.session.localRelationChunkSizeRows` (default 10,000) rows and `spark.sql.session.localRelationChunkSizeBytes` (default 16 MiB), each cached under its own hash.<Ref name="rel" /><Ref name="rel350" url="https://github.com/apache/spark/blob/v3.5.0/connector/connect/common/src/main/protobuf/spark/connect/relations.proto" title="relations.proto (tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="rel410" url="https://github.com/apache/spark/blob/v4.1.0/sql/connect/common/src/main/protobuf/spark/connect/relations.proto" title="relations.proto (tag v4.1.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="sqlconf" /> An internal limit, `spark.sql.session.localRelationSizeLimit`, caps the total at 3 GiB by default.<Ref name="sqlconf" />
+
+## Example
+
+The following PySpark session settings make a Spark Connect server send smaller, zstd-compressed batches. Both are SQL settings that a client can set on its own session:
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+spark.conf.set("spark.sql.execution.arrow.maxRecordsPerBatch", "2000")
+spark.conf.set("spark.sql.execution.arrow.compression.codec", "zstd")
+
+table = spark.range(100_000).selectExpr("id", "uuid() AS u").toArrow()
+print(table.num_rows)  # 100000
+```
+
+`spark.connect.grpc.arrow.maxBatchSize` cannot be set this way: it is a static configuration of the server.<Ref name="conf" />
+
+## See also
+
+- [Apache Arrow](/wiki/Apache_Arrow)
+- [ExecutePlan (Spark Connect)](</wiki/ExecutePlan_(Spark_Connect)>)
+- [Spark Connect protocol](/wiki/Spark_Connect_protocol)
+- [Spark Connect artifacts](/wiki/Spark_Connect_artifacts)
+- [Spark Connect Scala client](/wiki/Spark_Connect_Scala_client)
+- [Arrow Flight](/wiki/Arrow_Flight)
+
+## References
+
+<References />

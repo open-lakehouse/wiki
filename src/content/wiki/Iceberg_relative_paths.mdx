@@ -1,0 +1,72 @@
+---
+title: Iceberg relative paths
+description: In Apache Iceberg format version 4, in development, location fields in metadata may hold paths relative to the table location instead of full URIs. A table can then be moved or copied without rewriting its metadata files.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: 'the Iceberg table spec at main commit 7c62568c67c8 (Format Versioning, File Locations in Metadata, Terms, Paths in Metadata, Path Resolution, Path Relativization, Table Location Specification, File Type, Table Metadata Fields, Appendix E) and at tag apache-iceberg-1.12.0, the Spark procedures docs at apache-iceberg-1.12.0 (rewrite_table_path), Iceberg issue 13141 and pull requests 15630, 16174 and 17434, the Iceberg 1.12.0 release notes, and the dev@iceberg.apache.org threads "[DISCUSS] Proposal for Relative Path Support In Table Spec" (May 2025) and "[VOTE] Spec: Addition of Relative Paths to v4" (May 2026)'
+infobox:
+  type: concept
+  also_known_as: Relative locations
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development); spec change merged 23 May 2026"
+  key_parts: Path resolution, path relativization, table location supplied by the catalog
+  implementations: "Resolution and relativization utilities in the [Apache Iceberg](/wiki/Apache_Iceberg) Java library 1.12.0 (v4 reader only)"
+  related: "[Iceberg manifest file](/wiki/Iceberg_manifest_file), [Data catalog](/wiki/Data_catalog), [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)"
+navbox: true
+---
+
+<Status state="experimental">Part of [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted. In versions 1 to 3 every location field must hold a fully qualified path.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /></Status>
+
+In [Apache Iceberg](/wiki/Apache_Iceberg) [format version 4](/wiki/Iceberg_format_version_4), which is in development, **relative paths** are location strings in metadata that leave out the URI scheme and the table's base location. A reader resolves them against the table location before use.<Ref name="spec" /> In versions 1 to 3, every location in metadata (data files, delete files, manifests, manifest lists, metadata files) is a full URI such as `s3://bucket/db/table/data/00000-0.parquet`. Moving or copying a table therefore means rewriting all its metadata files with new paths. The spec says relative locations enable "tables to be relocated without rewriting metadata files".<Ref name="spec" />
+
+## Absolute and relative paths
+
+The v4 spec sorts every path in a metadata location field into one of two kinds:<Ref name="spec" />
+
+- An **absolute path** starts with a URI scheme, such as `s3:`, `gs:`, `hdfs:` or `file:`, and is used as is.
+- A **relative path** has no scheme, and must be resolved against the table's base location.
+
+Relative locations are allowed in every location field that metadata tracks, including the `uri` of the v4 [`file` type](/wiki/Iceberg_file_type).<Ref name="spec" /> Dot segments such as `.` and `..` are not supported, and neither are other file system navigation conventions.<Ref name="spec" />
+
+## Resolution and relativization
+
+**Resolution** turns a relative path into an absolute one. The reader joins the table location and the relative path with one `/`, without looking for separators already present. The spec therefore recommends that a table location not end in `/`.<Ref name="spec" /> These rows are from the spec's examples:
+
+| Format version | Table location | Path in metadata | Resolved path |
+|---|---|---|---|
+| v4 | `s3://bucket/db/table` | `data/00000-0.parquet` | `s3://bucket/db/table/data/00000-0.parquet` |
+| v4 | `s3://bucket/db/table` | `hdfs://wh/db/table/data/00000-0.parquet` | Used as is (absolute) |
+| v4 | `s3://bucket/db/table/` | `data/00000-0.parquet` | `s3://bucket/db/table//data/00000-0.parquet` (duplicate separator) |
+| v3 and earlier | `/wh/db/table` | `/wh/db/table/data/00000-0.parquet` | `hdfs://wh/db/table/data/00000-0.parquet` (scheme added) |
+
+<Ref name="spec" />
+
+**Relativization** is the reverse, used when writing metadata. If an absolute path starts with the table location followed by a separator, the writer stores only the remainder; otherwise it stores the absolute path. Appendix E says v4 writers should write relative paths by default for files under the table location, and must use absolute paths for files that do not share its prefix.<Ref name="spec" />
+
+## Where the table location comes from
+
+In v4 table metadata, the `location` field becomes optional, and must be absolute when present. When it is absent, the table location must be supplied from outside. The spec says this "is not a table-level concern; catalogs should provide a table's location".<Ref name="spec" /> The spec's overview says the location "may be fixed in table metadata or inferred, but is intended to be managed and supplied by a catalog".<Ref name="spec" /> In that model the [catalog](/wiki/Data_catalog), not the metadata files, records where a table lives.
+
+Paths from before an upgrade keep working. When v4 code reads v3 or earlier metadata, all location fields are treated as absolute, and a scheme is added to any path that lacks one so that it matches v4 absolute paths.<Ref name="spec" />
+
+## Compared with rewriting paths
+
+Tables in versions 1 to 3 can be relocated with a metadata rewrite. Iceberg's Spark procedure `rewrite_table_path` stages a copy of a table's metadata files with a source path prefix replaced by a target prefix. It also rewrites [position delete files](/wiki/Iceberg_position_delete), which contain data file paths, and prepares a list of files to copy, without copying them.<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The stated aim of relative paths in v4 is to make that rewrite unnecessary.<Ref name="spec" />
+
+## History and status
+
+Relative path support was proposed in May 2025 (issue #13141), with the goal described as "Zero Rewrite Relocation" and new tables defaulting to relative paths. The issue was still open in December 2026.<Ref name="i13141" url="https://github.com/apache/iceberg/issues/13141" title="Relative Path Support In Table Spec (#13141)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="discuss" url="https://lists.apache.org/thread/nsj0dtxop4h115j6yrcx2vmxpzwt1ow2" title="[DISCUSS] Proposal for Relative Path Support In Table Spec" publisher="dev@iceberg.apache.org" date="2025-05-27" accessDate="2026-12-10" /> A dev list vote in May 2026 confirmed the direction, while noting that changes could still happen until v4 is finalized. The spec change, #15630, was merged on 23 May 2026.<Ref name="vote" url="https://lists.apache.org/thread/dqlgo3rmz1tnshx0bgk2cv4qm1h06k2n" title="[VOTE] Spec: Addition of Relative Paths to v4" publisher="dev@iceberg.apache.org" date="2026-05-19" accessDate="2026-12-10" /><Ref name="pr15630" url="https://github.com/apache/iceberg/pull/15630" title="[SPEC] Add relative paths to v4 spec (#15630)" publisher="GitHub" accessDate="2026-12-10" />
+
+Iceberg 1.12.0 added utilities to relativize locations for v4 (#16174), and made its v4 manifest reader resolve relative paths (#17434).<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" /> No released commit path writes v4 tables, so no Iceberg release writes relative paths into table metadata.
+
+## See also
+
+- [Iceberg format version 4](/wiki/Iceberg_format_version_4)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+
+## References
+
+<References />

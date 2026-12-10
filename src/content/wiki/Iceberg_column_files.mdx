@@ -1,0 +1,64 @@
+---
+title: Iceberg column files
+description: In Apache Iceberg format version 4, in development, a column file stores replacement or additional columns for a data file, or for a leaf manifest, row-aligned with it. Updating a few columns of a wide table then means writing only those columns instead of rewriting whole rows.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: 'the Iceberg table spec at main commit 7c62568c67c8 (Terms, Format Versioning, Manifest Schema and column_file fields, Updating Tracking Metadata, Sequence Number Inheritance, Equality Delete Files, Column Files, Appendix E), Iceberg issue 15146 and pull requests 16285 and 16425, and the dev@iceberg.apache.org threads "[Discuss] Efficient column updates in Iceberg" (January 2026), "[VOTE] Spec: Add column files to V4" and its result (December 2026)'
+infobox:
+  type: concept
+  also_known_as: Column updates; column update files
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development); spec change merged 8 December 2026"
+  key_parts: "Base file, column_files list on tracked_file, field_ids, MODIFIED and REPLACED entries"
+  implementations: "Metadata types only, on the main branch of the [Apache Iceberg](/wiki/Apache_Iceberg) Java library (unreleased)"
+  related: "[Iceberg tracked_file](/wiki/Iceberg_tracked_file), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read), [Iceberg adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree)"
+navbox: true
+---
+
+<Status state="experimental">Part of [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted. Column files were added to the spec on 8 December 2026, after a vote that passed the same day; the proposal issue is still open, and no Iceberg release can write or read them.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr16425" url="https://github.com/apache/iceberg/pull/16425" title="Spec: Add V4 column updates to the spec (#16425)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="result" url="https://lists.apache.org/thread/g8vsw4wtnvmjtry9n9x8cpp95bkqhbq3" title="[RESULT][VOTE] Spec: Add column files to V4" publisher="dev@iceberg.apache.org" date="2026-12-08" accessDate="2026-12-10" /></Status>
+
+In [Apache Iceberg](/wiki/Apache_Iceberg) [format version 4](/wiki/Iceberg_format_version_4), which is in development, a **column file** is "a file that stores replacement or additional fields for a data file or a leaf manifest file".<Ref name="spec" /> The file it belongs to is called the *base file*. A column file has the same number of rows as its base file, in the same order, and holds only the columns it replaces or adds. Readers stitch the two together by row position. Column files let an engine update a few columns of a wide table, or add a computed column to it, by writing only those columns.
+
+## Why column files
+
+The proposal behind column files was opened in January 2026 as "Efficient column updates in Iceberg". It argued that copy-on-write and merge-on-read both work at row granularity, so an update to a few columns rewrites the unchanged columns too. That costs a lot in wide tables, such as feature stores and tables of vector embeddings, where updates often touch only a few columns. Its use cases were backfilling a new feature column, refreshing model scores and refreshing embeddings. Updates that affect only a subset of rows were a non-goal.<Ref name="i15146" url="https://github.com/apache/iceberg/issues/15146" title="Efficient column updates in Iceberg (#15146)" publisher="GitHub" accessDate="2026-12-10" /> The proposal builds on the [single-file commits](/wiki/Iceberg_single-file_commits) and [column statistics](/wiki/Iceberg_columnar_statistics) proposals for v4.<Ref name="i15146" />
+
+## How a column file relates to its data file
+
+A [`tracked_file`](/wiki/Iceberg_tracked_file) entry for a data file, or for a v4 leaf manifest, may list column files in its `column_files` field. Each `column_file` record gives the file's location, its format (`avro`, `orc` or `parquet`), its size, optional encryption key metadata, and `field_ids`: the live field IDs that the column file stores.<Ref name="spec" />
+
+The spec's rules for the pair are:<Ref name="spec" />
+
+- A column file may use any supported Iceberg file format. It must have the same row count as its base file, aligned by position, including rows that a [deletion vector](/wiki/Deletion_vector) marks deleted.
+- Fields are identified by field ID; column files must store field IDs, and name mapping does not apply to them.
+- A column file is *responsible* for the fields in its `field_ids` and everything nested in them. The base file is responsible for every field that no column file claims. A field ID may appear in at most one column file of an entry, and `_row_id` may never be in a column file.
+- A `list`, `map` or `file` field must be kept whole, in the base file or in one column file. A struct can be split: one column file may hold a struct while another holds one of its nested fields. Every file that holds part of a struct must store the same null state for it in each row.
+
+For example, take a data file with columns `1: id`, `2: embedding` and `3: score`. If a column file with `field_ids = [3]` is attached to it, readers take `score` from the column file and `id` and `embedding` from the base file.
+
+## Reading and writing
+
+A writer must store a value for every row of the base file in a column file, including rows whose values did not change. It should write null for deleted rows, and it may write a field as optional even if the table schema marks it required.<Ref name="spec" /> A reader takes each leaf field from the first of three places: the column file whose `field_ids` lists the field, then the column file that lists the field's nearest listed ancestor, then the base file. It ignores any other fields that a column file happens to store.<Ref name="spec" />
+
+Adding column files to a data file is a modification of that file's entry. The writer adds a MODIFIED entry with the new metadata and a REPLACED entry with the old, as for a change of deletion vector. A column file attached to a leaf manifest replaces fields of the entries it tracks, such as their deletion vectors. In that case the MODIFIED and REPLACED entries are written for the leaf manifest in the [root manifest](/wiki/Iceberg_root_manifest).<Ref name="spec" />
+
+## Effect on sequence numbers and equality deletes
+
+A data file's data sequence number is set when the file is added, and again when a column file changes its rows.<Ref name="spec" /> As a result, [equality deletes](/wiki/Iceberg_equality_delete) from before an upgrade that applied to the data file no longer apply after a column update. The spec requires them to be rewritten into a deletion vector.<Ref name="spec" /> See [Equality deletes in Iceberg v4](/wiki/Equality_deletes_in_Iceberg_v4).
+
+## Status
+
+The spec change, #16425, was opened in May 2026 and merged on 8 December 2026. During the vote, a list of rules for MODIFIED entries was replaced by a single correctness requirement.<Ref name="pr16425" /><Ref name="result" /> Before that, the Java library had added basic fields and schemas for column files on `main` (#16285, November 2026).<Ref name="pr16285" url="https://github.com/apache/iceberg/pull/16285" title="Core: Basic fields and schemas for column files (#16285)" publisher="GitHub" accessDate="2026-12-10" /> No Iceberg release or engine integration writes or reads column files.
+
+## See also
+
+- [Iceberg format version 4](/wiki/Iceberg_format_version_4)
+- [Iceberg tracked_file](/wiki/Iceberg_tracked_file)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Wide tables](/wiki/Wide_tables)
+
+## References
+
+<References />

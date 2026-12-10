@@ -1,0 +1,78 @@
+---
+title: Iceberg vectorized reads in Spark
+description: Iceberg vectorized reads in Spark are the batch read path of Apache Iceberg's Spark integration, which decodes Parquet into Apache Arrow vectors and ORC into column batches and hands Spark whole columnar batches instead of single rows.
+categories: [Concepts, Glossary terms, Apache Spark, Table formats]
+verified:
+  date: "2026-12-10"
+  against: the apache-iceberg-1.12.0 tag of apache/iceberg (TableProperties.java, SparkSQLProperties.java, SparkReadOptions.java, SparkReadConf.java, SparkBatch.java and the data/vectorized package in spark/v4.1, docs/configuration.md, docs/spark-configuration.md), TableProperties.java at apache-iceberg-0.10.0 to 1.0.0, SparkSQLProperties.java at apache-iceberg-1.7.0, 1.8.0 and 1.10.0, apache/iceberg PRs 9841 and 15674, and the 1.8.0 and 1.11.0 release notes
+infobox:
+  type: concept
+  also_known_as: Iceberg batch reads; Iceberg columnar reads
+  field: Query execution; file formats
+  key_parts: "read.parquet.vectorization.enabled, read.orc.vectorization.enabled, batch sizes, spark.sql.iceberg.vectorization.enabled"
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark runtime"
+  related: "[Vectorized execution](/wiki/Vectorized_execution), [Apache Arrow](/wiki/Apache_Arrow), [Apache Parquet](/wiki/Apache_Parquet), [Apache ORC](/wiki/Apache_ORC), [Columnar execution](/wiki/Columnar_execution)"
+navbox: true
+---
+
+**Iceberg vectorized reads in Spark** are the batch read path of [Apache Iceberg](/wiki/Apache_Iceberg)'s [Apache Spark](/wiki/Apache_Spark) integration: instead of producing one row at a time, the reader decodes a batch of rows per column and returns Spark `ColumnarBatch` objects. For [Apache Parquet](/wiki/Apache_Parquet) files the batches are built from [Apache Arrow](/wiki/Apache_Arrow) vectors; for [Apache ORC](/wiki/Apache_ORC) files they wrap ORC's own column vectors.<Ref name="batchreader" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/data/vectorized/ColumnarBatchReader.java" title="ColumnarBatchReader.java (apache-iceberg-1.12.0, Spark 4.1 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="orcreaders" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/data/vectorized/VectorizedSparkOrcReaders.java" title="VectorizedSparkOrcReaders.java (apache-iceberg-1.12.0, Spark 4.1 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg reads data files with its own readers, so these settings, not Spark's built-in Parquet and ORC options, decide whether a scan is vectorized. The general idea is described on [Vectorized execution](/wiki/Vectorized_execution).
+
+## Settings
+
+Four table properties control the vectorized readers:<Ref name="conf" url="https://iceberg.apache.org/docs/latest/configuration/" title="Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="tp" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableProperties.java" title="TableProperties.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Table property | Default | Meaning |
+|---|---|---|
+| `read.parquet.vectorization.enabled` | `true` | Use vectorized reads for Parquet files |
+| `read.parquet.vectorization.batch-size` | `5000` | Rows per batch for Parquet |
+| `read.orc.vectorization.enabled` | `false` | Use vectorized reads for ORC files |
+| `read.orc.vectorization.batch-size` | `5000` | Rows per batch for ORC |
+
+Spark can override them per session or per read. In Iceberg 1.12.0, whether to vectorize is taken first from the read option `vectorization-enabled`, then from the session setting `spark.sql.iceberg.vectorization.enabled`, then from the table property. The batch size is taken from the read option `batch-size`, then from the table property; it has no session setting.<Ref name="readconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkReadConf.java" title="SparkReadConf.java (apache-iceberg-1.12.0, Spark 4.1 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sparkconf" url="https://iceberg.apache.org/docs/latest/spark-configuration/" title="Spark Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The read options apply to whichever format is read, Parquet or ORC.<Ref name="readconf" />
+
+```python
+# Turn vectorized reads off for the whole session
+spark.conf.set("spark.sql.iceberg.vectorization.enabled", "false")
+
+# Or for one read, with a smaller batch
+df = (spark.read
+      .option("vectorization-enabled", "true")
+      .option("batch-size", "2048")
+      .table("lake.db.events"))
+```
+
+The Parquet property is already present in Iceberg 0.10.0, with the default `false`,<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-0.10.0/core/src/main/java/org/apache/iceberg/TableProperties.java" title="TableProperties.java (apache-iceberg-0.10.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> and the default became `true` in Iceberg 0.14.0. The ORC property first appears in Iceberg 0.12.0 and has defaulted to `false` in every release since.<Ref name="tp0140" url="https://github.com/apache/iceberg/blob/apache-iceberg-0.14.0/core/src/main/java/org/apache/iceberg/TableProperties.java" title="TableProperties.java (apache-iceberg-0.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## When a scan is vectorized
+
+A scan uses vectorized reads only if every task in it qualifies; otherwise the whole scan uses the row-based reader. The conditions in Iceberg 1.12.0 are:<Ref name="sparkbatch" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkBatch.java" title="SparkBatch.java (apache-iceberg-1.12.0, Spark 4.1 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| | Parquet | ORC |
+|---|---|---|
+| Vectorization enabled | Required | Required |
+| File formats in the scan | All files Parquet | All files ORC |
+| Projected columns | Only primitive types, unshredded variant columns, or metadata columns; geometry and geography are excluded because they have no Arrow vector yet | Any |
+| Delete files | Allowed; deletes are applied inside the batch | Not allowed: any data file with delete files sends the scan to the row reader |
+
+For Parquet, a projected struct, list or map column therefore disables vectorization for the scan. Variant columns are read in batches only when the table does not write shredded variants and the column's metrics mode records bounds, and only for files that carry no bounds for that column.<Ref name="sparkbatch" />
+
+## How deletes are applied in a batch
+
+With [merge-on-read](/wiki/Copy-on-write_and_merge-on-read) tables, a batch can contain rows that [position deletes](/wiki/Iceberg_position_delete), [deletion vectors](/wiki/Deletion_vector) or [equality deletes](/wiki/Iceberg_equality_delete) have removed. The Parquet batch reader builds a mapping of the live row positions in each batch and hides the deleted rows from Spark, without copying the column data. Columns read only to evaluate equality deletes are dropped from the batch before it is returned.<Ref name="batchutil" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/data/vectorized/ColumnarBatchUtil.java" title="ColumnarBatchUtil.java (apache-iceberg-1.12.0, Spark 4.1 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## The DataFusion Comet reader
+
+Iceberg 1.8.0 added an alternative Parquet reader backed by Apache DataFusion Comet (PR 9841), selected with `spark.sql.iceberg.parquet.reader-type` set to `COMET`; the default stayed `ICEBERG`.<Ref name="sql180" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.8.0/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/SparkSQLProperties.java" title="SparkSQLProperties.java (apache-iceberg-1.8.0, Spark 3.5 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://github.com/apache/iceberg/pull/9841" title="Iceberg/Comet integration POC (#9841)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /> PR 15674, merged in March 2026, removed the integration, the setting and the `ParquetReaderType` enum from all Spark modules. The PR said that the integration was broken by shading issues and that Comet was moving to integrate with the Rust implementation of Iceberg.<Ref name="pr15674" url="https://github.com/apache/iceberg/pull/15674" title="Spark: Remove Apache DataFusion Comet integration (#15674)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /> The removal is part of Iceberg 1.11.0 and later; the 1.10.x patch releases, up to 1.10.2, still include the Comet reader.<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.10.2/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/SparkSQLProperties.java" title="SparkSQLProperties.java (apache-iceberg-1.10.2, Spark 3.5 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## See also
+
+- [Vectorized execution](/wiki/Vectorized_execution)
+- [Columnar execution](/wiki/Columnar_execution)
+- [Apache Arrow](/wiki/Apache_Arrow)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Apache ORC](/wiki/Apache_ORC)
+- [Iceberg Spark configuration](/wiki/Iceberg_Spark_configuration)
+
+## References
+
+<References />

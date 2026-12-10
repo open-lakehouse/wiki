@@ -3,8 +3,8 @@ title: Default column values
 description: A default column value is the value a table gives a column when a row does not supply one. Apache Iceberg v3 tracks two defaults per field, initial-default for rows written before the column existed and write-default for new rows; Delta Lake stores a write-time SQL expression.
 categories: [Concepts, Glossary terms, Table formats]
 verified:
-  date: "2026-12-08"
-  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Default values, Schema Evolution, Appendix C and Appendix E) and the Iceberg release notes (1.9.0, 1.10.0), PROTOCOL.md at Delta Lake tag v4.4.1 (Default Columns) and the Delta Lake "Delta default column values" page, the Apache Avro 1.12.0 specification (schema resolution), SQLConf.scala at Apache Spark tag v4.3.0, and the Trino 484 ALTER TABLE page
+  date: "2026-12-10"
+  against: Spark3Util.java and TypeToSparkType.java (Spark 4.1) at apache-iceberg-1.12.0, apache/iceberg PR 14407, the Trino 480 release notes and TestIcebergV3.java at Trino tag 484, PyIceberg 0.12.0 (io/pyarrow.py, table/update/schema.py), iceberg-rust 0.11.0 (record_batch_transformer.rs and release notes), the DuckDB-Iceberg v1.5.3 features post; earlier, the Iceberg table spec at tag apache-iceberg-1.12.0 (Default values, Schema Evolution, Appendix C and Appendix E) and the Iceberg release notes (1.9.0, 1.10.0), PROTOCOL.md at Delta Lake tag v4.4.1 (Default Columns) and the Delta Lake "Delta default column values" page, the Apache Avro 1.12.0 specification (schema resolution), SQLConf.scala at Apache Spark tag v4.3.0, and the Trino 484 ALTER TABLE page; Iceberg format version 4 default value expressions against the spec at main commit 7c62568c67c8
 infobox:
   type: concept
   also_known_as: Column defaults, DEFAULT constraint
@@ -55,6 +55,23 @@ Defaults are literal values, serialized as JSON in the schema, as in this field 
 
 **Implementation status.** The Iceberg Java library's `UpdateSchema` API supports default values from release 1.9.0. In 1.10.0, the Spark integration was changed to throw an unsupported-operation exception for `ADD COLUMN` with a default value.<Ref name="icerel" url="https://iceberg.apache.org/releases/" title="Apache Iceberg releases" publisher="Apache Software Foundation" accessDate="2026-12-08" />
 
+**Format version 4.** The spec for Iceberg format version 4, which is under development and not adopted, lets `write-default` be a value expression, such as `current_timestamp()`, that is evaluated when a row is written; `initial-default` stays a literal. See [Iceberg default value expressions](/wiki/Iceberg_default_value_expressions).<Ref name="icev4" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+### Engine support for Iceberg defaults
+
+Support for Iceberg default values differs between reading them, which fills old rows, and setting them in DDL:
+
+| Engine or library | Reads `initial-default` | Sets defaults | Source |
+|---|---|---|---|
+| Spark (Iceberg 1.12.0 runtime) | Yes, from Parquet files since Iceberg 1.8.0 | No: `ADD COLUMN ... DEFAULT` fails on Spark 3.5, 4.0 and 4.1; on Spark 4.0 and 4.1, existing Iceberg defaults appear as Spark column defaults since 1.11.0 | Release notes and source<Ref name="icerel" /><Ref name="sparkutil" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/Spark3Util.java" title="Spark3Util.java, Spark 4.1 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr14407" url="https://github.com/apache/iceberg/pull/14407" title="Spark 4.0: Add schema conversion support for default values (#14407)" publisher="GitHub" accessDate="2026-12-10" /> |
+| Flink (Iceberg runtime) | Yes, Parquet since 1.8.0 and Avro since 1.9.0 | Not documented | Release notes<Ref name="icerel" /> |
+| [Trino](/wiki/Trino) | Yes, for v3 tables since release 480 | Yes, including `ALTER COLUMN ... SET DEFAULT` and `DROP DEFAULT` | Release notes and tests<Ref name="trino480" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/release/release-480.md" title="Release 480 (24 Mar 2026)" publisher="Trino Software Foundation" accessDate="2026-12-10" /><Ref name="trinotest" url="https://github.com/trinodb/trino/blob/484/plugin/trino-iceberg/src/test/java/io/trino/plugin/iceberg/TestIcebergV3.java" title="TestIcebergV3.java (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-10" /> |
+| [PyIceberg](/wiki/PyIceberg) 0.12.0 | Yes | `add_column` takes a `default_value` | Source<Ref name="pyarrow" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyiceberg/io/pyarrow.py" title="io/pyarrow.py (pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pyschema" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyiceberg/table/update/schema.py" title="table/update/schema.py (pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| [iceberg-rust](/wiki/Iceberg-rust) 0.11.0 | Yes; a required field absent from a file with no default is an error | Not documented | Source and release notes<Ref name="rustreader" url="https://github.com/apache/iceberg-rust/blob/v0.11.0/crates/iceberg/src/arrow/record_batch_transformer.rs" title="record_batch_transformer.rs (iceberg-rust v0.11.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="rust" url="https://github.com/apache/iceberg-rust/releases/tag/v0.11.0" title="Release v0.11.0" publisher="GitHub" accessDate="2026-12-10" /> |
+| [DuckDB](/wiki/DuckDB) 1.5.3 | Yes; schema-level defaults listed for reads and writes | Not documented | DuckDB blog<Ref name="duck" url="https://duckdb.org/2026/05/29/new-iceberg-features.html" title="New DuckDB-Iceberg Features in v1.5.3" publisher="DuckDB Foundation" date="2026-05-29" accessDate="2026-12-10" /> |
+
+See [Iceberg v3 engine support](/wiki/Iceberg_v3_engine_support) for the other v3 features.
+
 ## Defaults in Delta Lake
 
 Delta Lake's default columns are a writer table feature named `allowColumnDefaults`, which requires writer version 7. A column's schema metadata may hold the key `CURRENT_DEFAULT`, whose value is parsed as a SQL expression. Writers must evaluate it for every row that has no explicit value for the column, and when a statement uses the `DEFAULT` keyword.<Ref name="delta" />
@@ -91,6 +108,8 @@ Iceberg's `initial-default` resembles Avro schema resolution, in which a reader 
 - [Schema enforcement](/wiki/Schema_enforcement)
 - [Type promotion](/wiki/Type_promotion)
 - [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Iceberg v3 engine support](/wiki/Iceberg_v3_engine_support)
+- [Iceberg default value expressions](/wiki/Iceberg_default_value_expressions)
 - [Delta Lake](/wiki/Delta_Lake)
 
 ## References

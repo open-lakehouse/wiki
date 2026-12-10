@@ -1,0 +1,75 @@
+---
+title: Spark Declarative Pipelines with Delta Lake
+description: Spark Declarative Pipelines can write streaming tables and materialized views as Delta Lake tables. In Delta Lake 4.4.1 the Spark table classes lack the row-level operation interface that AUTO CDC requires, and released Delta Lake builds stop at Spark 4.2.
+categories: [Pipelines and orchestration, Table formats, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide and the Spark 4.1.0, 4.2.0 and 4.3.0 release notes; at tag v4.3.0 of apache/spark, sql/pipelines DatasetManager.scala and FlowExecution.scala and python/pyspark/pipelines/api.py; the Delta Lake 4.4.1 release notes, and at tag v4.4.1 of delta-io/delta, DeltaTableV2.scala, DeltaAnalysis.scala, DeltaV2Mode.java, spark-unified DeltaCatalog.java, spark/v2 DeltaV2Table.java, docs quick-start.mdx and delta-streaming/index.mdx; DeltaV2Table.scala on the delta-io/delta master branch; and SPARK-62028
+infobox:
+  type: concept
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Delta Lake](/wiki/Delta_Lake)"
+  key_parts: Delta catalog or format="delta", streaming tables and materialized views as Delta tables, AUTO CDC requirements
+  related: "[Spark Declarative Pipelines with Apache Iceberg](/wiki/Spark_Declarative_Pipelines_with_Apache_Iceberg), [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+**Spark Declarative Pipelines with Delta Lake** is the use of [Delta Lake](/wiki/Delta_Lake) tables as the targets of a [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) pipeline. SDP has no Delta-specific code: it creates and writes datasets through Spark's catalog API and passes a dataset's `format` to Spark, so a pipeline produces Delta tables when Delta's catalog is configured or when its datasets declare `format="delta"`.<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Streaming tables and materialized views work on Delta. [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) flows need an interface that the released Delta Lake Spark connector does not implement.
+
+## Version support
+
+Delta Lake publishes a `delta-spark` artifact for each supported Spark version. Delta Lake 4.4.1, released on 5 October 2026 and the latest release on 2026-12-10, is built for Spark 4.2.0, 4.1.0 and 4.0.1.<Ref name="rel" url="https://github.com/delta-io/delta/releases/tag/v4.4.1" title="Delta Lake 4.4.1" publisher="Delta Lake on GitHub" accessDate="2026-12-10" />
+
+| Spark | SDP features added | Released Delta Lake build |
+|---|---|---|
+| 4.1 | SDP itself<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Yes (`delta-spark_4.1_2.13`)<Ref name="rel" /> |
+| 4.2 | AUTO CDC, SCD type 1<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Yes (`delta-spark_4.2_2.13`)<Ref name="rel" /> |
+| 4.3 | AUTO CDC, SCD type 2<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | No, as of Delta Lake 4.4.1 |
+
+## Configuration
+
+Delta Lake's quick start enables Delta in a Spark session with the `io.delta:delta-spark` package and two settings: the session extension `io.delta.sql.DeltaSparkSessionExtension` and the catalog `org.apache.spark.sql.delta.catalog.DeltaCatalog` as `spark_catalog`.<Ref name="qs" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/quick-start.mdx" title="docs/src/content/docs/quick-start.mdx (tag v4.4.1)" publisher="Delta Lake on GitHub" accessDate="2026-12-10" /> The extension adds Delta's analysis rules, which is how Delta implements commands such as `TRUNCATE TABLE` and `MERGE INTO` on its tables.<Ref name="analysis" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/DeltaAnalysis.scala" title="DeltaAnalysis.scala (tag v4.4.1)" publisher="Delta Lake on GitHub" accessDate="2026-12-10" /> `spark.sql.extensions` is a static setting, fixed when the Spark application starts,<Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/StaticSQLConf.scala" title="StaticSQLConf.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> so it belongs on the server's command line rather than in the spec's `configuration`. With the server started by `spark-pipelines` itself, they can be passed as `spark-submit` options, which `spark-pipelines` accepts:<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```bash
+spark-pipelines run \
+  --packages io.delta:delta-spark_4.2_2.13:4.4.1 \
+  --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension \
+  --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
+```
+
+AUTO CDC and other incremental runs need a catalog that keeps metadata between runs, which Spark's default in-memory session catalog does not.<Ref name="guide" /> A dataset chooses the format with the `format` argument of `@dp.table`, `@dp.materialized_view` or `dp.create_streaming_table`.<Ref name="api" />
+
+## Supported operations
+
+| SDP action | Spark operation<Ref name="dsm" /><Ref name="flowexec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowExecution.scala" title="FlowExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | On Delta Lake |
+|---|---|---|
+| Create a dataset | Catalog `createTable` | A new Delta table |
+| Schema change on an incremental run | `alterTable` with the merged schema | Delta schema update |
+| Streaming flow into a table | Structured Streaming `toTable` in append mode | Delta's streaming sink in append mode<Ref name="stream" url="https://github.com/delta-io/delta/blob/v4.4.1/docs/src/content/docs/delta-streaming/index.mdx" title="docs/src/content/docs/delta-streaming/index.mdx (tag v4.4.1)" publisher="Delta Lake on GitHub" accessDate="2026-12-10" /> |
+| Materialized view, or full refresh | `TRUNCATE TABLE`, then a batch append | `TRUNCATE` is rewritten to Delta's own truncate command<Ref name="analysis" /> |
+| AUTO CDC flow | `MERGE` through the DSv2 row-level operation interface | Not supported by `DeltaTableV2` in 4.4.1; see below |
+
+A Delta table that SDP fully refreshes gets a commit that removes all its data. Delta's streaming source does not handle input that is not an append and throws an exception when the source table is modified, unless the read sets an option such as `skipChangeCommits`, which skips commits that change existing data.<Ref name="stream" /> A downstream streaming flow that reads a Delta table is therefore affected by a full refresh of that table.
+
+## AUTO CDC requirements
+
+SDP applies AUTO CDC changes to the target with `MERGE`, and requires the target's connector to implement Spark's DataSource V2 (DSv2) `SupportsRowLevelOperations` interface. The guide states that supporting the `MERGE INTO` SQL statement through a planner extension is not enough, and that a target without the interface fails when the flow starts with `AUTOCDC_TARGET_DOES_NOT_SUPPORT_MERGE`.<Ref name="guide" /> The other requirements are a streaming table target with exactly one flow, a catalog that keeps metadata between runs, and keys and a sequencing expression.<Ref name="guide" />
+
+In Delta Lake 4.4.1, the table class that Delta's catalog returns by default, `DeltaTableV2`, extends `Table`, `SupportsWrite` and `V2TableWithV1Fallback`, and does not implement `SupportsRowLevelOperations`.<Ref name="dtv2" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/catalog/DeltaTableV2.scala" title="DeltaTableV2.scala (tag v4.4.1)" publisher="Delta Lake on GitHub" accessDate="2026-12-10" /> Delta's `MERGE INTO` is implemented by its analysis rules instead, the planner-extension case the guide excludes.<Ref name="analysis" /> By SDP's stated requirement, a Delta table from the 4.4.1 connector does not qualify as an AUTO CDC target.
+
+Delta 4.4.1 also contains a second, Delta Kernel based table class, `DeltaV2Table`. The catalog returns it only when a Delta setting selects the V2 connector: in mode `AUTO` for Unity Catalog managed tables, or in mode `STRICT`, described as a testing mode, for all tables; the default, `NONE`, uses `DeltaTableV2`.<Ref name="mode" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/java/org/apache/spark/sql/delta/DeltaV2Mode.java" title="DeltaV2Mode.java (tag v4.4.1)" publisher="Delta Lake on GitHub" accessDate="2026-12-10" /><Ref url="https://github.com/delta-io/delta/blob/v4.4.1/spark-unified/src/main/java/org/apache/spark/sql/delta/catalog/DeltaCatalog.java" title="DeltaCatalog.java (tag v4.4.1)" publisher="Delta Lake on GitHub" accessDate="2026-12-10" /> In 4.4.1, `DeltaV2Table` implements `Table`, `SupportsRead`, `SupportsWrite` and `SupportsMetadataColumns`, again without `SupportsRowLevelOperations`.<Ref url="https://github.com/delta-io/delta/blob/v4.4.1/spark/v2/src/main/java/io/delta/spark/internal/v2/catalog/DeltaV2Table.java" title="DeltaV2Table.java (tag v4.4.1)" publisher="Delta Lake on GitHub" accessDate="2026-12-10" /> On Delta's master branch, the class does add `SupportsRowLevelOperations`; that work is in development and not in a release.<Ref url="https://github.com/delta-io/delta/blob/master/spark/v2/src/main/scala/org/apache/spark/sql/delta/v2/catalog/DeltaV2Table.scala" title="DeltaV2Table.scala (master branch)" publisher="Delta Lake on GitHub" accessDate="2026-12-10" />
+
+## Known issues
+
+<Warning>SPARK-62028, opened on 18 November 2026 against Spark 4.3.0 and still open, reports that a pipeline declaring a streaming table with `format="delta"` fails on its second run against a persistent catalog, during table setup, with `DELTA_CANNOT_CHANGE_PROVIDER`: SDP re-applies the declared format to the existing table as a change to the reserved `provider` property, even when the format is unchanged.<Ref url="https://issues.apache.org/jira/browse/SPARK-62028" title="SPARK-62028: Re-running a pipeline fails with DELTA_CANNOT_CHANGE_PROVIDER for an existing streaming table declared with format delta" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /></Warning>
+
+## See also
+
+- [Delta Lake](/wiki/Delta_Lake)
+- [Spark Declarative Pipelines with Apache Iceberg](/wiki/Spark_Declarative_Pipelines_with_Apache_Iceberg)
+- [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)
+- [Delta Lake MERGE](/wiki/Delta_Lake_MERGE)
+- [Spark Declarative Pipelines vs Lakeflow Declarative Pipelines](/wiki/Spark_Declarative_Pipelines_vs_Lakeflow_Declarative_Pipelines)
+
+## References
+
+<References />

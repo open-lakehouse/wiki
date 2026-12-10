@@ -1,0 +1,103 @@
+---
+title: Reattachable execution (Spark Connect)
+description: "Reattachable execution is a mode of the Spark Connect protocol in which a query keeps running on the server when its ExecutePlan response stream breaks, so the client can reconnect with ReattachExecute, resume after the last response it received, and free server buffers with ReleaseExecute."
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (base.proto, config/Connect.scala, ExecuteHolder.scala, ExecuteResponseObserver.scala, ExecuteGrpcResponseSender.scala, ExecuteThreadRunner.scala, SparkConnectExecutionManager.scala, SparkConnectReattachExecuteHandler.scala, SparkConnectReleaseExecuteHandler.scala, SparkConnectExecutePlanHandler.scala, python/pyspark/sql/connect/client/reattach.py, retries.py and core.py, the Scala client's ExecutePlanResponseReattachableIterator.scala and SparkConnectClient.scala), base.proto at tags v3.4.0 and v3.5.0, and SPARK-44421, SPARK-44423, SPARK-44424 and SPARK-44624
+infobox:
+  type: concept
+  also_known_as: Reattachable execute, ReattachExecute
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 3.5.0
+  key_parts: "`ReattachOptions`, `ReattachExecute`, `ReleaseExecute`, `response_id`, `ResultComplete`, server response buffer"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) Spark Connect server, PySpark and Scala clients"
+  related: "[ExecutePlan (Spark Connect)](</wiki/ExecutePlan_(Spark_Connect)>), [Spark Connect protocol](/wiki/Spark_Connect_protocol), [Spark Connect server](/wiki/Spark_Connect_server)"
+navbox: true
+---
+
+**Reattachable execution** is a mode of the [Spark Connect protocol](/wiki/Spark_Connect_protocol) in which a query keeps running on the server when its [ExecutePlan](</wiki/ExecutePlan_(Spark_Connect)>) response stream breaks, so the client can reconnect with `ReattachExecute`, resume after the last response it received, and free server buffers with `ReleaseExecute`.<Ref name="base" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Without it, a dropped network connection, a load balancer timeout or a proxy restart would cancel a long query and lose its results. Reattachable execution was added in Spark 3.5.0, and in Spark 4.3.0 both the PySpark and the Scala [Spark Connect clients](/wiki/Spark_Connect_client) use it by default.<Ref name="jira44421" url="https://issues.apache.org/jira/browse/SPARK-44421" title="SPARK-44421: Reattach to existing execute in Spark Connect (server mechanism)" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="pycore" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/core.py" title="pyspark/sql/connect/client/core.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="scalaclient" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/SparkConnectClient.scala" title="SparkConnectClient.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## How does a client request it?
+
+A client asks for reattachable execution by adding a `ReattachOptions` message with `reattachable = true` to the `request_options` of its `ExecutePlanRequest`.<Ref name="base" /> The server honours the request only if the static setting `spark.connect.execute.reattachable.enabled` is true, which is its default. If the setting is off, the query runs as a normal, non-reattachable execution, and the client finds out only when an attempt to reattach fails.<Ref name="conf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="holder" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/ExecuteHolder.scala" title="ExecuteHolder.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+Reattachable and non-reattachable executions end differently. A non-reattachable execution is released as soon as its ExecutePlan call ends. A reattachable one sends a `ResultComplete` response as its last message; a stream that ends without `ResultComplete` means there is more to read.<Ref name="base" /><Ref name="runner" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/execution/ExecuteThreadRunner.scala" title="ExecuteThreadRunner.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## The three RPCs
+
+| RPC | Key fields | What it does |
+|---|---|---|
+| `ExecutePlan` | `operation_id`, `ReattachOptions` | Starts the execution; every response carries a `response_id` |
+| `ReattachExecute` | `operation_id`, optional `last_response_id` | Opens a new response stream for a running operation, resuming after `last_response_id`, or from the start if it is unset |
+| `ReleaseExecute` | `operation_id`, and `release_all` or `release_until` (a `response_id`) | Tells the server it may drop buffered responses up to and including one ID, or close the whole operation |
+
+All three are defined in `base.proto`, and `ReattachExecute` and `ReleaseExecute` first appear there at tag v3.5.0.<Ref name="base" /><Ref name="base350" url="https://github.com/apache/spark/blob/v3.5.0/connector/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> `ReattachExecute` returns the same `stream ExecutePlanResponse` type as `ExecutePlan`, so the client reads both streams with the same code. `release_all` also interrupts the query if it is still running and waits for it to be torn down; `release_until` is a no-op if the response ID is no longer cached.<Ref name="base" /> `ReleaseExecute` on a non-reattachable operation fails with `INVALID_CURSOR.NOT_REATTACHABLE`.<Ref name="release" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectReleaseExecuteHandler.scala" title="SparkConnectReleaseExecuteHandler.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## What does the server keep?
+
+In a reattachable execution the query runs in its own thread and writes its responses to a buffer, and a separate sender streams them to whichever RPC is attached. Only one sender is active at a time: a new ExecutePlan or ReattachExecute for the operation interrupts the previous sender, whose stream then ends with `INVALID_CURSOR.DISCONNECTED`.<Ref name="holder" /><Ref name="sender" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/execution/ExecuteGrpcResponseSender.scala" title="ExecuteGrpcResponseSender.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> In this mode the sender also applies gRPC flow control, sending only when the client's stream is ready.<Ref name="sender" />
+
+Responses that were already sent stay in the buffer so that a client can go back to them after a failure. The size of that buffer is bounded, so a client cannot scroll back arbitrarily: asking to resume after a response that has been evicted fails with `INVALID_CURSOR.POSITION_NOT_AVAILABLE`.<Ref name="observer" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/execution/ExecuteResponseObserver.scala" title="ExecuteResponseObserver.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="base" />
+
+The server settings for reattachable execution in Spark 4.3.0 are static and all marked internal, so they do not appear on the configuration page and may change between releases:<Ref name="conf" />
+
+| Key | Default | Meaning | Since |
+|---|---|---|---|
+| `spark.connect.execute.reattachable.enabled` | true | Allow reattachable execution | 3.5.0 |
+| `spark.connect.execute.reattachable.senderMaxStreamDuration` | 2m | Time after which the server ends a response stream and the client must reattach; 0 is unlimited | 3.5.0 |
+| `spark.connect.execute.reattachable.senderMaxStreamSize` | 1g | Total response size after which the server ends a stream; 0 is unlimited | 3.5.0 |
+| `spark.connect.execute.reattachable.observerRetryBufferSize` | 10m | Size of already-sent responses kept for retries; with any value above 0 the last sent response is always kept | 3.5.0 |
+| `spark.connect.execute.manager.detachedTimeout` | 5m | Time after which an execution with no attached RPC is removed | 3.5.0 |
+
+The stream limits mean that a long query is normally served by a chain of streams, not one: the server ends each stream after two minutes or 1 GiB of responses without `ResultComplete`, and the client reattaches. This keeps any single HTTP/2 stream short, which suits proxies and load balancers with idle or request timeouts.<Ref name="conf" />
+
+When no RPC has been attached for longer than the detached timeout, the server treats the execution as abandoned, removes it and keeps a tombstone for it. A later `ReattachExecute` for that operation then fails with `INVALID_HANDLE.OPERATION_ABANDONED`, while an ID the server never saw fails with `INVALID_HANDLE.OPERATION_NOT_FOUND`.<Ref name="manager" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectExecutionManager.scala" title="SparkConnectExecutionManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="reattach" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectReattachExecuteHandler.scala" title="SparkConnectReattachExecuteHandler.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The [Spark Connect server](/wiki/Spark_Connect_server) page covers the session-level timeouts that apply on top of these.
+
+## How do the official clients retry?
+
+The PySpark client wraps each reattachable execution in an `ExecutePlanResponseReattachableIterator`; the Scala client has a class of the same name.<Ref name="pyreattach" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/reattach.py" title="pyspark/sql/connect/client/reattach.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="scalareattach" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/ExecutePlanResponseReattachableIterator.scala" title="ExecutePlanResponseReattachableIterator.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> In Spark 4.3.0 the PySpark iterator works as follows:<Ref name="pyreattach" />
+
+1. It generates the operation ID itself if the request has none, so it can reattach even before the first response arrives.
+2. It remembers the `response_id` of the last response it returned to the caller.
+3. If a stream ends without `ResultComplete`, it calls `ReattachExecute` with that ID, and keeps doing so until `ResultComplete` arrives.
+4. If a call fails with a retryable error, it retries through the client's retry policy and reattaches. If reattaching fails with `INVALID_HANDLE.OPERATION_NOT_FOUND` before any response was received, the first ExecutePlan never reached the server, so it sends ExecutePlan again. SPARK-44624 added this case in 3.5.0.<Ref name="jira44624" url="https://issues.apache.org/jira/browse/SPARK-44624" title="SPARK-44624: Spark Connect reattachable Execute when initial ExecutePlan didn't reach server" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+5. After each response it sends `ReleaseExecute` with `release_until` in a background thread, and after `ResultComplete` or an error it sends `release_all`.
+
+The default PySpark retry policy retries gRPC `UNAVAILABLE` errors, `INTERNAL` errors that contain `INVALID_CURSOR.DISCONNECTED`, and errors that carry a gRPC `RetryInfo`, with exponential backoff for up to 15 retries.<Ref name="retries" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/retries.py" title="pyspark/sql/connect/client/retries.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The 4.3.0 PySpark client also sets a 10-minute deadline on each ExecutePlan and ReattachExecute stream; when it fires, the query keeps running and the client opens a new ReattachExecute stream.<Ref name="pycore" />
+
+## Example
+
+In PySpark the mechanism is on by default and invisible to application code. The client object exposes switches to turn it off, for example to compare behaviour behind a proxy:
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+
+# Long query: survives dropped connections through ReattachExecute.
+spark.range(0, 10_000_000).selectExpr("sum(id)").show()
+
+# Turn reattachable execution off for this client, then back on.
+spark.client.disable_reattachable_execute()
+spark.range(5).show()
+spark.client.enable_reattachable_execute()
+```
+
+`disable_reattachable_execute()` and `enable_reattachable_execute()` are methods of PySpark's `SparkConnectClient`; the Scala client builder has `enableReattachableExecute()` and `disableReattachableExecute()`.<Ref name="pycore" /><Ref name="scalaclient" />
+
+## History
+
+Reattachable execution was built under three issues fixed in Spark 3.5.0: SPARK-44421 for the server mechanism, SPARK-44423 for the Scala client and SPARK-44424 for the Python client.<Ref name="jira44421" /><Ref name="jira44423" url="https://issues.apache.org/jira/browse/SPARK-44423" title="SPARK-44423: Reattach to existing execute in Spark Connect (scala client)" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="jira44424" url="https://issues.apache.org/jira/browse/SPARK-44424" title="SPARK-44424: Reattach to existing execute in Spark Connect (python client)" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The same release added the operation and response IDs to `ExecutePlanResponse`; neither the IDs nor the two RPCs exist in `base.proto` at v3.4.0.<Ref name="base340" url="https://github.com/apache/spark/blob/v3.4.0/connector/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v3.4.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="base350" />
+
+## See also
+
+- [ExecutePlan (Spark Connect)](</wiki/ExecutePlan_(Spark_Connect)>)
+- [Spark Connect protocol](/wiki/Spark_Connect_protocol)
+- [Spark Connect sessions](/wiki/Spark_Connect_sessions)
+- [Spark Connect error handling](/wiki/Spark_Connect_error_handling)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+
+## References
+
+<References />

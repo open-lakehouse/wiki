@@ -1,0 +1,106 @@
+---
+title: Iceberg partition statistics
+description: In Apache Iceberg, a partition statistics file holds one row per partition with counts of data files, records, delete files and deleted rows for one snapshot. It is optional, registered in table metadata, and lets engines get partition-level summaries without reading manifests.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Table Metadata Fields, Partition Statistics, Partition Statistics File), spark-procedures.md and maintenance.md at apache-iceberg-1.12.0, PartitionStatisticsScan.java and FileCleanupStrategy.java at apache-iceberg-1.12.0, site/docs/releases.md at apache-iceberg-1.12.0 and the Iceberg releases page (1.7.0 to 1.12.0), apache/iceberg PRs 7105, 8502, 11216, 12450, 13425 and 14640 (first release checked against tags), and the Iceberg implementation status page at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: Partition stats; partition-statistics
+  field: Table formats
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg) table spec (spec in 1.7.0; v3 field rules in format version 3)"
+  key_parts: partition-statistics list in table metadata; one Parquet or ORC file per snapshot; one row per partition tuple
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Java library and Spark integration"
+  related: "[Iceberg statistics files (Puffin)](</wiki/Iceberg_statistics_files_(Puffin)>), [Iceberg metadata tables](/wiki/Iceberg_metadata_tables), [Iceberg manifest file](/wiki/Iceberg_manifest_file)"
+navbox: true
+---
+
+In [Apache Iceberg](/wiki/Apache_Iceberg), a **partition statistics file** stores one row for each partition of a table at one snapshot, with counts such as the number of data files, records, delete files and deleted rows in that partition.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The file is optional: it is listed in the table metadata's `partition-statistics` field, readers may ignore it, and it is not needed to read or plan a scan. It is a different thing from the table-level [statistics files](</wiki/Iceberg_statistics_files_(Puffin)>) stored in Puffin.<Ref name="spec" />
+
+## How it is registered
+
+Table metadata has an optional `partition-statistics` list. Each entry names a snapshot, the file's path and its size:<Ref name="spec" />
+
+| Field | Type | Meaning |
+|---|---|---|
+| `snapshot-id` | `long` | The snapshot the statistics describe |
+| `statistics-path` | `string` | Location of the partition statistics file |
+| `file-size-in-bytes` | `long` | Size of the file |
+
+Each snapshot can have at most one partition statistics file. A writer may produce one on every write or compute it later on demand, and a file only counts once it is registered in table metadata.<Ref name="spec" />
+
+## Schema of the file
+
+The file is written in one of the table's data file formats, such as Parquet or ORC, with one row per unique partition tuple, sorted ascending by `partition` with nulls first.<Ref name="spec" />
+
+| ID | Field | v1 and v2 | v3 | Meaning |
+|---|---|---|---|---|
+| 1 | `partition` | required | required | Partition tuple, in the unified partition type |
+| 2 | `spec_id` | required | required | Partition spec ID |
+| 3 | `data_record_count` | required | required | Records in data files |
+| 4 | `data_file_count` | required | required | Data files |
+| 5 | `total_data_file_size_in_bytes` | required | required | Total size of data files |
+| 6 | `position_delete_record_count` | optional | required | Position deletes, in position delete files and deletion vectors |
+| 7 | `position_delete_file_count` | optional | required | Position delete files, not counting deletion vectors |
+| 13 | `dv_count` | | required | [Deletion vectors](/wiki/Iceberg_deletion_vectors) |
+| 8 | `equality_delete_record_count` | optional | required | Records in equality delete files |
+| 9 | `equality_delete_file_count` | optional | required | Equality delete files |
+| 10 | `total_record_count` | optional | optional | Exact record count after applying deletes |
+| 11 | `last_updated_at` | optional | optional | When the partition was last updated, in milliseconds since the epoch |
+| 12 | `last_updated_snapshot_id` | optional | optional | The snapshot that last updated the partition |
+
+<Ref name="spec" />
+
+The **unified partition type** is a struct of every partition field that has been part of any spec of the table, ordered by field ID. A table whose spec went from `{1, 2}` to `{1, 2, 3}` uses `struct<1, 2, 3>`; one that went from `{1, 2}` to `{2}` uses `struct<1, 2>`. Rows from all specs therefore fit one schema.<Ref name="spec" />
+
+## Changes in format version 3
+
+[Format version 3](/wiki/Iceberg_format_version_3) makes the delete counts required and adds `dv_count`, because v3 tables use deletion vectors. When a v2 table is upgraded, `position_delete_record_count` must cover both the remaining v2 position delete files and the deletion vectors added after the upgrade.<Ref name="spec" />
+
+`total_record_count` needs more care. With equality deletes or v2 position delete files, the exact count can only be found by reading data, so implementations may write `NULL` to mean "unknown". If a table has no deletes, or only deletion vectors, the spec encourages filling it from manifest metadata.<Ref name="spec" /> This works because a deletion vector's `record_count` is its number of deleted rows.<Ref name="spec" />
+
+## Computing and reading partition statistics
+
+The Java library and the Spark integration provide the main tooling:
+
+- **Spark procedure and action.** For a partitioned table, `compute_partition_stats` computes partition statistics up to a snapshot (the current one by default), incrementally from the last snapshot that has a partition statistics file, or in full if there is none, and registers the result in table metadata. The same work is available as the `computePartitionStats` Spark action.<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Both first shipped in Iceberg 1.10.0.<Ref name="pr12450" url="https://github.com/apache/iceberg/pull/12450" title="Spark-3.5: Add spark action to compute partition stats (#12450)" publisher="GitHub" accessDate="2026-12-10" />
+- **Scan API.** `PartitionStatisticsScan` reads the statistics for a snapshot, with `filter` and `project` methods to select partitions and fields.<Ref name="scan" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/api/src/main/java/org/apache/iceberg/PartitionStatisticsScan.java" title="PartitionStatisticsScan.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The scan API was added in 1.11.0, and `filter` and `project` were implemented in 1.12.0.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```sql
+-- Spark SQL with Iceberg 1.12.0
+CALL demo.system.compute_partition_stats('db.events');
+CALL demo.system.compute_partition_stats(table => 'db.events', snapshot_id => '5937117119577207000');
+```
+
+The Iceberg implementation status page lists "update partition statistics" only for the Java library, not for PyIceberg, Rust, Go or C++.<Ref name="status" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/site/docs/status.md" title="Implementation Status (site/docs/status.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Lifecycle
+
+When snapshots are expired, the Java file cleanup deletes partition statistics files (and table statistics files) that are no longer referenced by the remaining table metadata.<Ref name="cleanup" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/FileCleanupStrategy.java" title="FileCleanupStrategy.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Spark `rewrite_table_path` procedure does not yet support tables with partition statistics files.<Ref name="procs" />
+
+## Comparison with other statistics
+
+| | Manifest column metrics | Table statistics file | Partition statistics file |
+|---|---|---|---|
+| Scope | One data or delete file | Whole table at one snapshot | One row per partition at one snapshot |
+| Contents | Value, null and NaN counts; lower and upper bounds | Sketches such as Theta for distinct-value estimates | File, record and delete counts; sizes; last update |
+| Storage | Inside manifests | Puffin file listed in `statistics` | Table file format, listed in `partition-statistics` |
+| Required to read the table | No; optional, used to skip files | No | No |
+
+<Ref name="spec" />
+
+## History
+
+The partition statistics spec and the `partition-statistics` metadata field first shipped in Iceberg 1.7.0.<Ref name="pr7105" url="https://github.com/apache/iceberg/pull/7105" title="Spec: Add partition stats spec (#7105)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr8502" url="https://github.com/apache/iceberg/pull/8502" title="Core: Track partition statistics in TableMetadata (#8502)" publisher="GitHub" accessDate="2026-12-10" /> A core writer and reader came in 1.9.0, and 1.10.0 added deletion vector counts, incremental refresh, and the Spark action and procedure.<Ref name="releasestag" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/site/docs/releases.md" title="Releases (site/docs/releases.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> In 1.10.0 the Java library also changed the field IDs it wrote, to match the spec; the release notes list this as a behavior change.<Ref name="releasestag" /> Iceberg 1.12.0 removed partition statistics read functionality that had been deprecated in core and ORC.<Ref name="releases" />
+
+## See also
+
+- [Iceberg statistics files (Puffin)](</wiki/Iceberg_statistics_files_(Puffin)>)
+- [Iceberg metadata tables](/wiki/Iceberg_metadata_tables)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Iceberg deletion vectors](/wiki/Iceberg_deletion_vectors)
+
+## References
+
+<References />

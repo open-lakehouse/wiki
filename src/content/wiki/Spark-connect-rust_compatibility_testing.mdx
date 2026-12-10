@@ -1,0 +1,79 @@
+---
+title: spark-connect-rust compatibility testing
+description: Spark-connect-rust compatibility testing is how the Apache Spark Connect Rust client checks that it matches the reference PySpark Spark Connect client, using golden protobuf tests for plan building and Apache Spark's official Connect test files for transport and results.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: dev/design/official-tests.md, dev/design/ci.md, dev/design/test-harness.md, docs/compatibility.md, scripts/run_official_tests.py, scripts/parity_known_failures.txt, scripts/dropin_known_failures.txt, scripts/gen_parity_ledger.py, scripts/capture_functions_golden.py, dev/parity/inventory.csv, dev/parity/known-differences.md, tests/golden/functions.jsonl, crates/spark-connect/tests/functions_golden.rs and .github/workflows/build_python_connect.yml, pandas-parity.yml and pipelines-parity.yml at tag v4.3.0 of apache/spark-connect-rust
+infobox:
+  type: concept
+  also_known_as: Spark-connect-rust parity gate
+  field: Software testing, client compatibility
+  key_parts: Golden-proto tests, official Spark Connect test files (transport mode and drop-in mode), known-failure manifests, parity ledger
+  implementations: "[spark-connect-rust](/wiki/Spark-connect-rust)"
+  related: "[pyspark-client-rust](/wiki/Pyspark-client-rust), [pyspark-rs](/wiki/Pyspark-rs), [Spark Connect client](/wiki/Spark_Connect_client), [pyspark-client](/wiki/Pyspark-client)"
+navbox: true
+---
+
+**Spark-connect-rust compatibility testing** is how the Apache Spark Connect Rust client ([spark-connect-rust](/wiki/Spark-connect-rust)) checks that it matches the reference PySpark [Spark Connect client](/wiki/Spark_Connect_client), using golden protobuf tests for plan building and Apache Spark's official Connect test files for transport and results.<Ref name="compat" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/compatibility.md" title="Compatibility (docs/compatibility.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The project states its goal as full public-API parity with PySpark's Spark Connect client and identical results, and the tests are how that claim is checked in CI.<Ref name="compat" /> For release 4.3.0 the reference is PySpark 4.3.0 and a Spark 4.3.0 Connect server.<Ref name="ci" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/dev/design/ci.md" title="CI/CD Strategy (dev/design/ci.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Two gates for two halves of a client
+
+A Spark Connect client builds protobuf plans and then sends them and decodes the Arrow results. The project tests the two halves separately:<Ref name="compat" />
+
+| Gate | What it checks | How |
+|---|---|---|
+| Golden-proto tests | The plans, expressions and SQL function calls that the Rust client builds | Compared byte for byte with what the reference PySpark client builds for the same call |
+| Official Spark Connect tests | The transport and Arrow result paths, and in drop-in mode the Python API | Apache Spark's own PySpark Connect test files, run against a live server |
+
+The project's harness notes say neither gate is enough alone. In the default mode of the official tests, the reference PySpark code builds the plans, so those tests do not exercise the Rust plan builder; that is what the golden-proto tests cover.<Ref name="harness" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/dev/design/test-harness.md" title="Running the official Spark Connect tests against our client (dev/design/test-harness.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Golden-proto tests
+
+Python scripts in `scripts/`, such as `capture_golden.py` and `capture_functions_golden.py`, run the reference PySpark client, build a plan or expression for each case and record its serialized protobuf in `tests/golden/`.<Ref name="capfn" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/scripts/capture_functions_golden.py" title="scripts/capture_functions_golden.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Before recording, they clear fields that a non-Python client cannot reproduce: the session-scoped `plan_id` counter and the `origin` and `source_info` fields with Python source locations.<Ref name="capgolden" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/scripts/capture_golden.py" title="scripts/capture_golden.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+Each line of `tests/golden/functions.jsonl` holds a function name, typed argument specifications that the Rust side can rebuild, the protobuf as base64 and as text.<Ref name="jsonl" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/tests/golden/functions.jsonl" title="tests/golden/functions.jsonl (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Rust tests in `crates/spark-connect/tests/`, such as `functions_golden.rs`, build the same calls with the Rust API and compare the bytes.<Ref name="fngolden" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/tests/functions_golden.rs" title="crates/spark-connect/tests/functions_golden.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Other golden files cover whole plans (`plans.jsonl`), expressions (`exprs.jsonl`), readers and writers, windows, higher-order functions, statistics and many ML estimators and models.<Ref name="goldendir" url="https://github.com/apache/spark-connect-rust/tree/v4.3.0/tests/golden" title="tests/golden (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## The official Spark Connect test files
+
+`scripts/run_official_tests.py` runs the official Spark 4.3.0 Connect test files against a live Spark 4.3.0 Connect server, in one of two modes:<Ref name="official" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/dev/design/official-tests.md" title="Official Spark Connect Tests (dev/design/official-tests.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+- **Transport mode** (the `connect-parity` CI job). The test files run on the reference `pyspark` from a v4.3.0 checkout of Apache Spark, and a pytest plugin, `scripts/rust_transport_plugin.py`, replaces the gRPC stub of its client with the Rust transport of [pyspark-rs](/wiki/Pyspark-rs). Every `test_*.py` whose path contains `/sql/tests/connect/` is run.
+- **Drop-in mode** (the `connect-dropin` job). The test files run against the project's own `pyspark` package, the one published as [pyspark-client-rust](/wiki/Pyspark-client-rust). Every `test_*.py` in the Connect suites of `pyspark/sql`, `pyspark/ml`, `pyspark/errors` and `pyspark/logger` is run.
+
+Both modes find test files on disk instead of reading a fixed module list. Three files need a local-cluster server (`test_artifact.py`, `test_artifact_localcluster.py` and `test_parity_resources.py`), so CI excludes them from the main run and runs them after restarting the server in `local-cluster[2, 4, 1024]` mode.<Ref name="official" /> The pandas API on Spark and Spark Declarative Pipelines test suites run in separate workflows, `pandas-parity.yml` and `pipelines-parity.yml`, which use the same Rust transport.<Ref name="official" /><Ref name="pipelines" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/.github/workflows/pipelines-parity.yml" title=".github/workflows/pipelines-parity.yml (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The CI jobs use Python 3.11 and JDK 17, download the Spark 4.3.0 binary distribution with the Connect server, clone Apache Spark at tag `v4.3.0` for the test files, and run files one at a time.<Ref name="ci" /> A run locally looks like this:<Ref name="official" />
+
+```bash
+cargo build -p pyspark-rs --release
+cp target/release/lib_pyspark.so python/pyspark/_pyspark.so
+export RUST_PYSPARK_SO=$PWD/python/pyspark/_pyspark.so
+
+python3 scripts/run_official_tests.py --spark /path/to/spark \
+    --only pyspark.sql.tests.connect.test_parity_dataframe
+```
+
+## Known failures, retries and drift
+
+Tests that are expected to fail are listed in two manifests, one per mode: `scripts/parity_known_failures.txt` and `scripts/dropin_known_failures.txt`. A line with a test id deselects that test, and a line with a file path skips the whole file; each line carries a reason.<Ref name="official" /> At tag v4.3.0 the transport manifest has one entry, a test that needs a test-only catalog class that the Spark distribution does not include.<Ref name="parityknown" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/scripts/parity_known_failures.txt" title="scripts/parity_known_failures.txt (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The drop-in manifest lists 14 whole files and 7 single tests, and its header allows only by-design and environmental entries; the whole files include `test_client.py`, which tests `grpcio` channel internals that the Rust transport replaces.<Ref name="dropinknown" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/scripts/dropin_known_failures.txt" title="scripts/dropin_known_failures.txt (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+After each run, a drift check re-runs every manifest entry and reports those that now pass, so the lists can shrink; it never fails the run. Only the event-timing-driven streaming files, such as `test_parity_streaming.py` and `test_parity_listener.py`, are retried, by default twice. Each file has a 360-second timeout, raised to 1,200 seconds for the Arrow Python UDF and UDTF files.<Ref name="official" /><Ref name="runner" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/scripts/run_official_tests.py" title="scripts/run_official_tests.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Behavior that differs from PySpark on purpose, or that is waiting for a fix, is recorded separately in `dev/parity/known-differences.md`, with a JIRA reference where there is one.<Ref name="knowndiff" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/dev/parity/known-differences.md" title="Known behavior differences from PySpark Connect (dev/parity/known-differences.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## The parity ledger
+
+`scripts/gen_parity_ledger.py` parses the reference PySpark source with Python's `ast` module and writes one row per public class, function and method to `dev/parity/inventory.csv`. It covers `pyspark/sql/connect` and a few shared files: `sql/types.py`, `sql/column.py` and the Connect and base exception modules. When it regenerates the ledger, it keeps the status and notes already recorded for each symbol.<Ref name="ledger" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/scripts/gen_parity_ledger.py" title="scripts/gen_parity_ledger.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+At tag v4.3.0 the ledger has 2,255 rows: 1,340 methods, 616 functions and 299 classes. Of these, 1,009 are marked `done`, 835 `verified` and 411 `n/a`, meaning the behavior is provided by the Rust core and the reference symbol, often private or generated, is not mirrored one to one.<Ref name="inventory" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/dev/parity/inventory.csv" title="dev/parity/inventory.csv (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The project calls the ledger a development tracking tool, and the official test suite the authoritative gate.<Ref name="compat" />
+
+## See also
+
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+- [pyspark-client-rust](/wiki/Pyspark-client-rust)
+- [pyspark-rs](/wiki/Pyspark-rs)
+- [Choosing a Spark Connect client](/wiki/Choosing_a_Spark_Connect_client)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+
+## References
+
+<References />

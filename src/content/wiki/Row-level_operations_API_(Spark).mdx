@@ -1,0 +1,137 @@
+---
+title: Row-level operations API (Spark)
+description: In Apache Spark, the row-level operations API is the set of Data Source V2 interfaces that lets a connector run SQL DELETE, UPDATE and MERGE, either by replacing groups of rows or by writing a delta of changed rows.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (SupportsRowLevelOperations.java, RowLevelOperation.java, RowLevelOperationBuilder.java, RowLevelOperationInfo.java, SupportsDelta.java, DeltaWriter.java, DeltaWriteBuilder.java, SupportsDeleteV2.java, MergeSummary.java, BatchWrite.java, RewriteMergeIntoTable.scala, OptimizeMetadataOnlyDeleteFromTable.scala, SQLConf.scala, docs/sql-v2-data-sources.md), the SPARK-35801 SPIP and its sub-tasks in the ASF JIRA (fix versions), Apache Iceberg 1.12.0 source (SparkTable.java, SparkRowLevelOperationBuilder.java, SparkCopyOnWriteOperation.java, SparkPositionDeltaOperation.java, TableProperties.java, MetadataColumns.java) and Spark writes docs, and Delta Lake v4.4.1 source (DeltaTableV2.scala, DeltaV2Table.java, DeltaAnalysis.scala)
+infobox:
+  type: concept
+  also_known_as: Row-level DML in DSv2, SupportsRowLevelOperations
+  field: Data source connectors
+  introduced: Apache Spark 3.3.0 (group-based DELETE); delta-based operations from 3.4.0; UPDATE and MERGE from 3.5.0
+  key_parts: SupportsRowLevelOperations, RowLevelOperation, SupportsDelta, DeltaWriter, SupportsDeleteV2
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark runtime"
+  related: "[Data Source V2](/wiki/Data_Source_V2), [MERGE INTO (Spark SQL)](</wiki/MERGE_INTO_(Spark_SQL)>), [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)"
+navbox: true
+---
+
+<Status state="experimental" since="Apache Spark 3.3.0">The core interfaces (`SupportsRowLevelOperations`, `RowLevelOperation`, `SupportsDelta`, `DeltaWriter`) are still annotated `@Experimental` at the v4.3.0 tag.<Ref name="srlo" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/SupportsRowLevelOperations.java" title="SupportsRowLevelOperations.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="rlo" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/write/RowLevelOperation.java" title="RowLevelOperation.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The SQL statements built on them are not experimental.</Status>
+
+In [Apache Spark](/wiki/Apache_Spark), the **row-level operations API** is the set of [Data Source V2](/wiki/Data_Source_V2) interfaces that lets a connector run SQL `DELETE`, `UPDATE` and `MERGE`, either by replacing groups of rows or by writing a delta of changed rows.<Ref name="dsv2doc" url="https://spark.apache.org/docs/4.3.0/sql-v2-data-sources.html" title="Data Source V2 (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Spark parses and plans the statement, joins the target table with the change condition or the merge source, and hands the connector a stream of rows to write; the connector decides how those rows become files and commits. The API lets [open table formats](/wiki/Open_table_format) such as [Apache Iceberg](/wiki/Apache_Iceberg) support row-level SQL without writing their own planner rules for each statement.
+
+## What problem does the API solve?
+
+Spark could parse `DELETE`, `UPDATE` and `MERGE INTO` from Spark 3.0.0, which added the logical plans for them (SPARK-28351, SPARK-28892, SPARK-28893).<Ref url="https://issues.apache.org/jira/browse/SPARK-28893" title="SPARK-28893: support MERGE INTO in the parser and add the corresponding logical plan" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Spark itself had no way to execute `UPDATE` or `MERGE` against a connector; each table format added its own analyzer and planner rules through session extensions. Spark 4.3 still fails an `UPDATE` or `MERGE` that no rule rewrote with `UNSUPPORTED_FEATURE.TABLE_OPERATION`.<Ref name="strategies" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala" title="SparkStrategies.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The SPIP SPARK-35801, "Row-level operations in Data Source V2", moved that rewrite into Spark. Spark builds the plan that finds affected rows and computes their new values, and a connector only describes how it can read and write them.<Ref name="spip" url="https://issues.apache.org/jira/browse/SPARK-35801" title="SPARK-35801: SPIP: Row-level operations in Data Source V2" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## History
+
+The SPIP was delivered in sub-tasks across three releases, according to their fix versions in the ASF JIRA:<Ref name="spip" />
+
+| Spark release | What was added | Issues |
+|---|---|---|
+| 3.3.0 | APIs for group-based operations; `DELETE` for group-based sources | SPARK-38625, SPARK-38085 |
+| 3.4.0 | Runtime group filtering; APIs for delta-based operations; `DELETE` for delta-based sources | SPARK-38959, SPARK-40551, SPARK-40550 |
+| 3.5.0 | `UPDATE` and `MERGE` for group-based and delta-based sources; updates represented as delete plus insert | SPARK-43975, SPARK-43963, SPARK-43324, SPARK-43885, SPARK-43775 |
+
+Later releases extended the API. `DeltaWriter.reinsert` is marked `@since 4.0.0`, `MergeSummary` (row counts reported to the connector at commit) `@since 4.1.0`, and the options-aware `SupportsDeleteV2.deleteWhere(predicates, options)`, which receives a `DELETE ... WITH (key = value)` clause, `@since 4.3.0`.<Ref name="deltawriter" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/write/DeltaWriter.java" title="DeltaWriter.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="mergesummary" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/write/MergeSummary.java" title="MergeSummary.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="deletev2" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/SupportsDeleteV2.java" title="SupportsDeleteV2.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## The interfaces
+
+| Interface | Kind | Role |
+|---|---|---|
+| `SupportsRowLevelOperations` | `Table` mix-in | `newRowLevelOperationBuilder(info)`; Spark calls it when planning a `DELETE`, `UPDATE` or `MERGE` that must rewrite data<Ref name="srlo" /> |
+| `RowLevelOperationInfo` | Input | The command (`DELETE`, `UPDATE` or `MERGE`) and the options the user gave<Ref name="rloinfo" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/write/RowLevelOperationInfo.java" title="RowLevelOperationInfo.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| `RowLevelOperationBuilder` | Builder | `build()` returns the `RowLevelOperation`<Ref name="rlob" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/write/RowLevelOperationBuilder.java" title="RowLevelOperationBuilder.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| `RowLevelOperation` | Operation | `command()`, `newScanBuilder(options)`, `newWriteBuilder(info)` and `requiredMetadataAttributes()`<Ref name="rlo" /> |
+| `SupportsDelta` | `RowLevelOperation` mix-in | Marks a delta-based operation; adds `rowId()` and `representUpdateAsDeleteAndInsert()` (default `false`)<Ref name="supportsdelta" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/write/SupportsDelta.java" title="SupportsDelta.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| `DeltaWriteBuilder`, `DeltaWrite`, `DeltaBatchWrite`, `DeltaWriterFactory` | Write path | The delta counterparts of `WriteBuilder`, `Write`, `BatchWrite` and `DataWriterFactory`, all `@since 3.4.0`<Ref name="dwb" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/write/DeltaWriteBuilder.java" title="DeltaWriteBuilder.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| `DeltaWriter` | Task writer | `delete(metadata, id)`, `update(metadata, id, row)`, `insert(row)` and `reinsert(metadata, row)`<Ref name="deltawriter" /> |
+| `SupportsDeleteV2` | `Table` mix-in | Metadata-only deletes by predicate: `canDeleteWhere` and `deleteWhere`<Ref name="deletev2" /> |
+
+Spark configures the scan first and the write second, so a connector can pass information from one to the other. The `RowLevelOperation` Javadoc gives the example of a scan that reports which condition it used to read data, for a write that needs it under some isolation levels.<Ref name="rlo" />
+
+`requiredMetadataAttributes()` names [metadata columns](</wiki/Metadata_columns_(Spark)>) that Spark must project from the scan so the connector can write the data back, such as a file path or partition. For a delta-based operation, `rowId()` names the columns that identify a row; `DeltaWriter.delete` and `update` receive that ID together with the other metadata values.<Ref name="rlo" /><Ref name="supportsdelta" /><Ref name="deltawriter" />
+
+## Group-based and delta-based operations
+
+Data sources fall into two kinds. The terms map onto the [copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read) strategies of table formats.<Ref name="dsv2doc" />
+
+|  | Group-based | Delta-based |
+|---|---|---|
+| **Also called** | Copy-on-write | Merge-on-read |
+| **How the connector signals it** | Returns a plain `RowLevelOperation`<Ref name="rlo" /> | Returns a `RowLevelOperation` that also implements `SupportsDelta`<Ref name="supportsdelta" /> |
+| **What the scan must return** | Every row of each affected group (for example a file or partition), including unchanged rows, so the group can be rewritten<Ref name="rlo" /> | Only the rows that change; there are no requirements on the scan<Ref name="rlo" /> |
+| **What the write receives** | The new contents of the affected groups | A stream of deletes, updates and inserts keyed by row ID<Ref name="deltawriter" /> |
+| **Logical plan Spark builds** | `ReplaceData`<Ref name="v2commands" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/v2Commands.scala" title="v2Commands.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | `WriteDelta`<Ref name="v2commands" /> |
+
+The `RowLevelOperation` Javadoc spells out the scan rule for group-based sources. A source that can only replace partitions must return every row of a partition even when a filter narrows the change to one file; a source that can swap single files must return every row of each file that holds at least one changed row.<Ref name="rlo" />
+
+With `representUpdateAsDeleteAndInsert()` set to `true`, Spark splits each update into a delete and an insert. The Javadoc gives two reasons: to cluster and order the incoming rows better, or to make the write simpler.<Ref name="supportsdelta" /> The insert half of such an update reaches the writer through `reinsert`, which by default calls `insert`.<Ref name="deltawriter" />
+
+## Runtime filtering of groups
+
+A group-based source can prune whole groups with the filters Spark pushes into its scan. Not every condition converts to a data source filter, and some (for example subqueries) only Spark can evaluate. If the row-level scan implements `SupportsRuntimeV2Filtering`, Spark first runs a regular scan to find which records match the condition and passes the result back, so the source rewrites only the groups that contain matches.<Ref name="rlo" /> The setting `spark.sql.optimizer.runtime.rowLevelOperationGroupFilter.enabled` (default `true`, since 3.4.0) turns this on; in 4.3 it applies to both group-based and delta-based operations.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> This is related to [runtime filters](/wiki/Runtime_filter) and [dynamic partition pruning](/wiki/Dynamic_partition_pruning) in joins.
+
+## Metadata-only deletes
+
+Some deletes need no rewrite at all: dropping whole partitions or files that match a predicate. A table that implements `SupportsDeleteV2` can take those. When planning a `DELETE`, Spark translates the condition into V2 predicates and calls `canDeleteWhere`; if it returns `true` and the condition has no subquery, Spark calls `deleteWhere` instead of building a row-level plan. If it returns `false`, Spark falls back to the row-level rewrite.<Ref name="deletev2" /><Ref name="metadelete" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/OptimizeMetadataOnlyDeleteFromTable.scala" title="OptimizeMetadataOnlyDeleteFromTable.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> `SupportsDeleteV2` is annotated `@Evolving`, not `@Experimental`.<Ref name="deletev2" />
+
+## How Spark plans a MERGE
+
+The analyzer rule `RewriteMergeIntoTable` turns a [`MERGE INTO`](</wiki/MERGE_INTO_(Spark_SQL)>) into a join of the source and the target, followed by a `MergeRows` node that applies the `WHEN` clauses. For a group-based source it builds a `ReplaceData` plan; the join is a left outer join, or a full outer join if the statement has `WHEN NOT MATCHED` clauses. If the table's operation implements `SupportsDelta`, it builds a `WriteDelta` plan instead.<Ref name="rewritemerge" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/RewriteMergeIntoTable.scala" title="RewriteMergeIntoTable.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+A `MERGE` that has only `WHEN NOT MATCHED` clauses does not use the row-level API. Spark rewrites it to a left anti join of the source against the target, followed by an ordinary append of the unmatched source rows.<Ref name="rewritemerge" />
+
+From 4.1, a connector's `BatchWrite.commit(messages, summary)` can receive a `MergeSummary` with the rows copied, deleted, updated and inserted, collected on a best-effort basis.<Ref name="mergesummary" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/write/BatchWrite.java" title="BatchWrite.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Who implements it?
+
+**Apache Iceberg.** In Iceberg 1.12.0, `SparkTable` implements `SupportsRowLevelOperations` and `SupportsDeleteV2`. The table properties `write.delete.mode`, `write.update.mode` and `write.merge.mode` choose the operation for each command; all three default to `copy-on-write`.<Ref name="icetable" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.2/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java" title="SparkTable.java (Iceberg 1.12.0, Spark 4.2 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="iceprops" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableProperties.java" title="TableProperties.java (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Copy-on-write maps to `SparkCopyOnWriteOperation`, a group-based operation that requires the `_file` metadata column (and `_pos` for `DELETE` and `UPDATE`). Merge-on-read maps to `SparkPositionDeltaOperation`, which implements `SupportsDelta` with the row ID `_file` and `_pos`, writes [position deletes](/wiki/Iceberg_position_delete), and represents updates as deletes and inserts.<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.2/spark/src/main/java/org/apache/iceberg/spark/source/SparkPositionDeltaOperation.java" title="SparkPositionDeltaOperation.java (Iceberg 1.12.0, Spark 4.2 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.2/spark/src/main/java/org/apache/iceberg/spark/source/SparkCopyOnWriteOperation.java" title="SparkCopyOnWriteOperation.java (Iceberg 1.12.0, Spark 4.2 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/MetadataColumns.java" title="MetadataColumns.java (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg's documentation still lists its Spark SQL extensions as required for `MERGE INTO`, `UPDATE` and row-level `DELETE`.<Ref name="icewrites" url="https://iceberg.apache.org/docs/latest/spark-writes/" title="Spark Writes (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+**Delta Lake.** In Delta Lake 4.4.1, neither `DeltaTableV2` nor the Kernel-based `DeltaV2Table` implements `SupportsRowLevelOperations`. Delta's own analyzer rule, `DeltaAnalysis`, converts Spark's `DeleteFromTable`, `UpdateTable` and `MergeIntoTable` plans into Delta commands (`DeltaDelete`, `DeltaUpdateTable`, `DeltaMergeInto`).<Ref url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/catalog/DeltaTableV2.scala" title="DeltaTableV2.scala (Delta Lake v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-10" /><Ref url="https://github.com/delta-io/delta/blob/v4.4.1/spark/v2/src/main/java/io/delta/spark/internal/v2/catalog/DeltaV2Table.java" title="DeltaV2Table.java (Delta Lake v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-10" /><Ref url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/DeltaAnalysis.scala" title="DeltaAnalysis.scala (Delta Lake v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-10" /> See [Delta Lake MERGE](/wiki/Delta_Lake_MERGE).
+
+## Example
+
+A minimal delta-based operation in Java, for a source that identifies rows by a primary key column `id` (the write builder is omitted):<Ref name="supportsdelta" /><Ref name="rlo" />
+
+```java
+class KeyedDeltaOperation implements SupportsDelta {
+  private final Command command;
+
+  KeyedDeltaOperation(RowLevelOperationInfo info) {
+    this.command = info.command();
+  }
+
+  @Override public Command command() { return command; }
+
+  @Override public ScanBuilder newScanBuilder(CaseInsensitiveStringMap options) {
+    return new KeyedScanBuilder(options);
+  }
+
+  @Override public DeltaWriteBuilder newWriteBuilder(LogicalWriteInfo info) {
+    return new KeyedDeltaWriteBuilder(info);
+  }
+
+  @Override public NamedReference[] rowId() {
+    return new NamedReference[] { Expressions.column("id") };
+  }
+}
+```
+
+The table returns it from `newRowLevelOperationBuilder(info)` as `() -> new KeyedDeltaOperation(info)`, since `RowLevelOperationBuilder` has a single `build()` method.<Ref name="rlob" />
+
+## See also
+
+- [Data Source V2](/wiki/Data_Source_V2)
+- [MERGE INTO (Spark SQL)](</wiki/MERGE_INTO_(Spark_SQL)>)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)
+- [Iceberg position delete](/wiki/Iceberg_position_delete)
+- [Delta Lake MERGE](/wiki/Delta_Lake_MERGE)
+
+## References
+
+<References />

@@ -1,0 +1,116 @@
+---
+title: spark-connect-macros (Rust crate)
+description: apache-spark-connect-macros is the procedural macro crate of the Apache Spark Connect Rust client; its #[spark_wasm_udf] attribute turns a module of plain Rust functions into Spark UDFs compiled to WebAssembly, with the companion apache-spark-connect-build crate compiling the module.
+categories: [Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: crates/spark-connect-macros and crates/spark-connect-build at tag v4.3.0 of apache/spark-connect-rust (Cargo.toml and src/lib.rs of each), crates/spark-connect/Cargo.toml and docs/udfs.md at v4.3.0, the crate manifests at tag v4.2.0, and the crates.io version lists of apache-spark-connect-macros and apache-spark-connect-build
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation) (Apache Spark project)"
+  initial_release: "2026-11-16 (4.3.0)"
+  latest_release: "4.3.0"
+  latest_release_date: "2026-11-16"
+  written_in: Rust
+  type_of: Procedural macro crate
+  license: Apache License 2.0
+  repo: "[github.com/apache/spark-connect-rust](https://github.com/apache/spark-connect-rust/tree/v4.3.0/crates/spark-connect-macros)"
+  related: "[WASM UDFs (spark-connect-rust)](</wiki/WASM_UDFs_(spark-connect-rust)>), [apache-spark-connect (Rust crate)](</wiki/Apache-spark-connect_(Rust_crate)>), [spark-connect-rust](/wiki/Spark-connect-rust)"
+navbox: true
+---
+
+**apache-spark-connect-macros** is the procedural macro crate of the [Apache Spark Connect Rust client](/wiki/Spark-connect-rust). At v4.3.0 it provides one macro, the attribute `#[spark_wasm_udf]`, which turns a module of plain Rust functions into Spark user-defined functions (UDFs) that are compiled to WebAssembly and run on the executors.<Ref name="macros" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect-macros/src/lib.rs" title="crates/spark-connect-macros/src/lib.rs (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Its companion crate, **apache-spark-connect-build**, is a `build.rs` helper that compiles the module to WebAssembly so that the macro can embed it.<Ref name="build" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect-build/src/lib.rs" title="crates/spark-connect-build/src/lib.rs (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The crates' sources are in `crates/spark-connect-macros` and `crates/spark-connect-build`, and their library names are `spark_connect_macros` and `spark_connect_build`.
+
+## Releases
+
+Both crates are in the repository at tag v4.2.0, but crates.io has only version 4.3.0 of each, published on 16 November 2026.<Ref name="cratem" url="https://crates.io/crates/apache-spark-connect-macros" title="apache-spark-connect-macros" publisher="crates.io" accessDate="2026-12-10" /><Ref name="crateb" url="https://crates.io/crates/apache-spark-connect-build" title="apache-spark-connect-build" publisher="crates.io" accessDate="2026-12-10" /> The macro crate depends on `syn` 2 and `quote`.<Ref name="mcargo" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect-macros/Cargo.toml" title="crates/spark-connect-macros/Cargo.toml (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## What #[spark_wasm_udf] generates
+
+The attribute is applied to a `mod`. For each free function in the module, the macro:
+
+- keeps the function callable as ordinary Rust;
+- when compiling for `wasm32`, adds a `#[no_mangle] extern "C"` export that decodes the arguments and encodes the result in a length-prefixed binary format (`spark_connect::wasm_udf::AbiType`);
+- on other targets, generates a constructor `udf::<name>(col0, col1, ...)` that returns a `Result<Column>`, with one column per argument and the number of arguments checked at compile time, and a builder `udf::<name>_udf()` that returns a `UserDefinedFunction` for further settings, such as marking it nondeterministic.
+
+The Spark signature is inferred from the Rust signature, and the compiled module is embedded with `include_bytes!` from the path in the `WASM_UDFS_MODULE` environment variable.<Ref name="macros" />
+
+## Supported types
+
+| Rust type | Spark SQL type |
+|---|---|
+| `i32` | `IntegerType` |
+| `i64` | `LongType` |
+| `f32` | `FloatType` |
+| `f64` | `DoubleType` |
+| `bool` | `BooleanType` |
+| `String` | `StringType` |
+| `Vec<u8>` | `BinaryType` |
+| `Vec<T>` | `ArrayType` of `T` |
+| `Option<T>` | nullable `T` |
+
+The types nest, and arguments must be owned: a function that takes `&str` is rejected at compile time with a message that suggests `String`.<Ref name="macros" /><Ref name="udfs" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/udfs.md" title="Rust UDFs via WebAssembly (docs/udfs.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> When every argument and the result is a scalar, a `String`, a `Vec<u8>` or a single `Option` of one of these, the macro also emits a batch export, and the builder sends the function as a scalar Arrow UDF that Spark calls once per Arrow batch. Other functions are called once per row, and the builder's `with_eval_type` can choose the per-row form for any function.<Ref name="macros" />
+
+## The build helper
+
+`spark_connect_build::embed_wasm_udf(src_file)` compiles the given source file as a separate crate for `wasm32-unknown-unknown`, then emits `cargo:rustc-env=WASM_UDFS_MODULE=<path>` and a `rerun-if-changed` line. `embed_wasm_udf_for(src_file, WasmTarget::Wasip1)` compiles for `wasm32-wasip1` instead, so that a UDF can read the environment of the Spark Python worker through WASI; with `wasm32-unknown-unknown`, `std::env::var` always fails and `std::fs` and `std::time` are not available.<Ref name="build" />
+
+The build machine needs the WebAssembly target installed with `rustup target add`, and the macro crate must also be a build dependency of the calling crate. Host-only code, such as the client and the generated constructors, must be behind `#[cfg(not(target_arch = "wasm32"))]`, so that the WebAssembly build keeps only the exported functions.<Ref name="build" />
+
+## Example
+
+A minimal project, following the WebAssembly UDF guide at v4.3.0:<Ref name="udfs" />
+
+```toml
+# Cargo.toml
+[dependencies]
+spark-connect-macros = { package = "apache-spark-connect-macros", version = "4.3" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+spark-connect = { package = "apache-spark-connect", version = "4.3", features = ["wasm-udf"] }
+
+[build-dependencies]
+spark-connect-build = { package = "apache-spark-connect-build", version = "4.3" }
+spark-connect-macros = { package = "apache-spark-connect-macros", version = "4.3" }
+```
+
+```rust
+// build.rs
+fn main() {
+    spark_connect_build::embed_wasm_udf("src/main.rs");
+}
+```
+
+```rust
+// src/main.rs
+use spark_connect_macros::spark_wasm_udf;
+
+#[spark_wasm_udf]
+mod udfs {
+    pub fn add_one(x: i64) -> i64 { x + 1 }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use spark_connect::{col, SparkSession};
+
+    let spark = SparkSession::builder()
+        .remote("sc://localhost:15002")
+        .get_or_create()?;
+    spark.range(5)?.select([udf::add_one(col("id"))?]).show(20)?;
+    Ok(())
+}
+```
+
+The `wasm-udf` feature of [apache-spark-connect](</wiki/Apache-spark-connect_(Rust_crate)>) is required on the client side. It is off by default because it needs a Python packer on the client and the `wasmtime` Python package on the executors.<Ref name="sccargo" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/Cargo.toml" title="crates/spark-connect/Cargo.toml (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> How the module reaches the executors and runs there is described in [WASM UDFs (spark-connect-rust)](</wiki/WASM_UDFs_(spark-connect-rust)>).
+
+## See also
+
+- [WASM UDFs (spark-connect-rust)](</wiki/WASM_UDFs_(spark-connect-rust)>)
+- [apache-spark-connect (Rust crate)](</wiki/Apache-spark-connect_(Rust_crate)>)
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+- [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>)
+
+## References
+
+<References />

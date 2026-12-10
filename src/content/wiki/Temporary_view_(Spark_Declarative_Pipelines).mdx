@@ -1,0 +1,93 @@
+---
+title: Temporary view (Spark Declarative Pipelines)
+description: In Spark Declarative Pipelines, a temporary view is a named query scoped to one pipeline run; flows in the pipeline can read it, but it is not stored and cannot be read outside the pipeline.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/api.py and block_session_mutations.py, and in sql/pipelines FlowAnalysis.scala, GraphIdentifierManager.scala, GraphValidations.scala, DatasetManager.scala and SqlGraphRegistrationContext.scala; SPARK-52855, SPARK-53651, SPARK-62584, SPARK-62585 and SPARK-62739
+infobox:
+  type: concept
+  also_known_as: dp.temporary_view, CREATE TEMPORARY VIEW
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: A single-part name, a defining query, no stored data
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Materialized view (Spark Declarative Pipelines)](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>), [Streaming table](/wiki/Streaming_table), [Flow (Spark Declarative Pipelines)](</wiki/Flow_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), a **temporary view** is a named query scoped to one run of a pipeline: flows in the pipeline can read it, but it is not stored and cannot be read outside the pipeline.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It is one of the three SDP dataset types, with the [streaming table](/wiki/Streaming_table) and the [materialized view](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>). The guide describes it as useful for encapsulating transformations and intermediate entities that several other parts of the pipeline depend on.<Ref name="guide" />
+
+## Declaring one
+
+In Python, a function decorated with `@dp.temporary_view` defines the view; at the v4.3.0 tag the decorator takes `name` (default: the function's name), `comment` and `spark_conf`, and none of the storage arguments that tables take.<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> In SQL, the statement is `CREATE TEMPORARY VIEW name AS query`.<Ref name="guide" />
+
+The name must be a single identifier. Because a temporary view is not written to a catalog, a qualified name such as `db.v` fails with `MULTIPART_TEMPORARY_VIEW_NAME_NOT_SUPPORTED`.<Ref name="ids" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphIdentifierManager.scala" title="GraphIdentifierManager.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## How it works
+
+A temporary view is a node in the pipeline's [dataflow graph](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>) with one [flow](</wiki/Flow_(Spark_Declarative_Pipelines)>), its defining query. When SDP creates tables and views before a run, it creates tables and persisted views only; it creates nothing for a temporary view.<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> When another flow reads the view, SDP puts the view's query plan into that flow's plan and merges the view's Spark settings into the flow's settings.<Ref name="analysis" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowAnalysis.scala" title="FlowAnalysis.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The view is therefore computed as part of each flow that reads it, not once for the run.
+
+The view's query may be streaming or batch. Readers must match it: at the v4.3.0 tag, a streaming read of a batch view fails with `INCOMPATIBLE_BATCH_VIEW_READ`, and a batch read of a streaming view fails with `INCOMPATIBLE_STREAMING_VIEW_READ`.<Ref name="analysis" /> A temporary view cannot be the target of an [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) flow.<Ref name="validations" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphValidations.scala" title="GraphValidations.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## When to use one
+
+A temporary view fits logic that several datasets share but that does not need to be kept or queried by others: a cleaned or joined input read by more than one table, or a lookup derived from reference data. The guide's examples use two temporary views, a join of orders and customers and a join of nations and regions, as inputs to a set of per-region tables.<Ref name="guide" /> Because nothing is stored, a temporary view adds no table to maintain and no data to refresh, at the cost of recomputing its query in each reader.
+
+A dataset that readers outside the pipeline need, or that is expensive to compute and read many times, is a better fit for a [materialized view](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>) or a streaming table, which are stored.
+
+## Temporary, persisted and materialized views compared
+
+Since Spark 4.1.0, a pipeline SQL file can also declare a **persisted view** with `CREATE VIEW`, which SDP creates in the catalog; this is available only in SQL.<Ref name="jira53651" url="https://issues.apache.org/jira/browse/SPARK-53651" title="SPARK-53651: Add support for persistent views in pipelines" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="sqlreg" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SqlGraphRegistrationContext.scala" title="SqlGraphRegistrationContext.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| | Temporary view | Persisted view | Materialized view |
+|---|---|---|---|
+| **Declared with** | `@dp.temporary_view`, `CREATE TEMPORARY VIEW`<Ref name="guide" /> | `CREATE VIEW` (SQL only)<Ref name="jira53651" /> | `@dp.materialized_view`, `CREATE MATERIALIZED VIEW`<Ref name="guide" /> |
+| **In the catalog** | No<Ref name="dsm" /> | Yes, as a view<Ref name="dsm" /> | Yes, as a table<Ref name="dsm" /> |
+| **Stores data** | No | No | Yes |
+| **Readable outside the pipeline** | No<Ref name="guide" /> | Yes | Yes |
+| **Query** | Streaming or batch<Ref name="validations" /> | Batch only<Ref name="validations" /> | Batch only<Ref name="validations" /> |
+| **Name** | Single-part<Ref name="ids" /> | Fully qualified<Ref name="ids" /> | Qualified with the pipeline defaults<Ref name="sqlreg" /> |
+
+A persisted view cannot read a temporary view; that fails with `INVALID_TEMP_OBJ_REFERENCE`, because a view in the catalog cannot depend on an object that exists only during the run.<Ref name="validations" /> Three bugs in persisted views were open as of December 2026: they are always created in the session catalog (SPARK-62739), a changed definition has no effect once the view exists (SPARK-62585), and a failure to create one does not fail the run (SPARK-62584).<Ref url="https://issues.apache.org/jira/browse/SPARK-62739" title="SPARK-62739: Persisted views in a pipeline are incorrectly always created in the session catalog" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref url="https://issues.apache.org/jira/browse/SPARK-62585" title="SPARK-62585: Changing the definition of a persisted view in a pipeline takes no effect once the view exists" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref url="https://issues.apache.org/jira/browse/SPARK-62584" title="SPARK-62584: Persisted view flow failures should also fail the run" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Not a Spark session temporary view
+
+An SDP temporary view is not the same as a Spark session temporary view created with `DataFrame.createOrReplaceTempView`. In a pipeline's Python files, the session methods that create or drop temporary views are blocked and raise `SESSION_MUTATION_IN_DECLARATIVE_PIPELINE`, so a pipeline shares intermediate results through `@dp.temporary_view` instead.<Ref name="block" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/block_session_mutations.py" title="python/pyspark/pipelines/block_session_mutations.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://issues.apache.org/jira/browse/SPARK-52855" title="SPARK-52855: Prevent creating and dropping temp views on the session within Pipelines Python definition files" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Example
+
+A temporary view that cleans raw events, read by a streaming table and, through a batch read of that table, by a materialized view:
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+from pyspark.sql.functions import col
+
+@dp.temporary_view
+def clean_events() -> DataFrame:
+    return (
+        spark.readStream.table("raw.events")
+        .where(col("user_id").isNotNull())
+    )
+
+@dp.table
+def events() -> DataFrame:
+    return spark.readStream.table("clean_events")
+
+@dp.materialized_view
+def events_per_user() -> DataFrame:
+    return spark.table("events").groupBy("user_id").count()
+```
+
+## See also
+
+- [Materialized view (Spark Declarative Pipelines)](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>)
+- [Streaming table](/wiki/Streaming_table)
+- [Flow (Spark Declarative Pipelines)](</wiki/Flow_(Spark_Declarative_Pipelines)>)
+- [Python API (Spark Declarative Pipelines)](</wiki/Python_API_(Spark_Declarative_Pipelines)>)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+
+## References
+
+<References />

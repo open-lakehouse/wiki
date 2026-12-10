@@ -1,0 +1,101 @@
+---
+title: Iceberg Spark SQL extensions
+description: The Iceberg Spark SQL extensions are a Spark session extension, IcebergSparkSessionExtensions, that adds Iceberg-specific SQL commands to Apache Spark, such as partition evolution, write order, identifier fields and branch and tag DDL, and on Spark 3.5 the CALL statement for procedures.
+categories: [Concepts, Glossary terms, Apache Spark, Table formats]
+verified:
+  date: "2026-12-10"
+  against: IcebergSparkSessionExtensions.scala, IcebergSqlExtensions.g4 and ResolveBranch.scala in spark/v3.5, v4.0, v4.1 and v4.2 at the apache-iceberg-1.12.0 tag, the same files for Spark 3.2 to 3.5 at apache-iceberg-1.4.0, the Iceberg 1.12.0 Spark docs, StaticSQLConf.scala and SqlBaseParser.g4 at Spark v4.1.0, SPARK-48781, SPARK-48782 and apache/iceberg issue 16625
+infobox:
+  type: concept
+  also_known_as: IcebergSparkSessionExtensions
+  field: Table formats, SQL
+  introduced: Iceberg 0.11.0
+  key_parts: An SQL parser extension, analyzer rules, an optimizer rule and a planner strategy
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark integration"
+  related: "[Iceberg Spark runtime](/wiki/Iceberg_Spark_runtime), [SparkCatalog and SparkSessionCatalog (Iceberg)](</wiki/SparkCatalog_and_SparkSessionCatalog_(Iceberg)>), [Iceberg Spark procedures](/wiki/Iceberg_Spark_procedures)"
+navbox: true
+---
+
+The **Iceberg Spark SQL extensions** are a Spark session extension, `org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions`, that adds [Apache Iceberg](/wiki/Apache_Iceberg) commands to [Apache Spark](/wiki/Apache_Spark) SQL which Spark's own grammar does not have, such as `ALTER TABLE ... ADD PARTITION FIELD` and `ALTER TABLE ... WRITE ORDERED BY`.<Ref name="conf" url="https://iceberg.apache.org/docs/1.12.0/spark-configuration/" title="Spark Configuration (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg has shipped the extensions since 0.11.0, and they are enabled with the Spark property `spark.sql.extensions`. They are separate from the Iceberg catalogs: an Iceberg catalog alone is enough to create, read and write Iceberg tables, and the extensions add the extra syntax and analysis rules on top.
+
+## How to enable them
+
+The extensions are registered through Spark's `spark.sql.extensions` property, with the class name as its value.<Ref name="conf" /> In Spark this is a static SQL configuration, so it has to be set before the Spark session starts and cannot be changed with `SET` at runtime.<Ref name="static" url="https://github.com/apache/spark/blob/v4.1.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/StaticSQLConf.scala" title="StaticSQLConf.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The class is in the [Iceberg Spark runtime](/wiki/Iceberg_Spark_runtime) JAR.
+
+```bash
+spark-sql --packages org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0 \
+    --conf spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions \
+    --conf spark.sql.catalog.lake=org.apache.iceberg.spark.SparkCatalog \
+    --conf spark.sql.catalog.lake.type=rest \
+    --conf spark.sql.catalog.lake.uri=http://localhost:8181
+```
+
+When several extensions are listed, Spark applies them in order, and each parser can delegate to the one before it.<Ref name="static" /> The Iceberg parser handles its own statements and passes everything else to the parser it wraps.
+
+## SQL commands it adds
+
+In Iceberg 1.12.0, the extension grammar adds these statements for every supported Spark version:<Ref name="g4-41" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark-extensions/src/main/antlr/org.apache.spark.sql.catalyst.parser.extensions/IcebergSqlExtensions.g4" title="IcebergSqlExtensions.g4 (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="ddl" url="https://iceberg.apache.org/docs/1.12.0/spark-ddl/" title="Spark DDL (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Statement | What it does |
+|---|---|
+| `ALTER TABLE t ADD PARTITION FIELD <transform> [AS name]` | Adds a field to the partition spec ([partition evolution](/wiki/Iceberg_partition_evolution)) |
+| `ALTER TABLE t DROP PARTITION FIELD <transform>` | Removes a partition field |
+| `ALTER TABLE t REPLACE PARTITION FIELD <transform> WITH <transform> [AS name]` | Replaces one partition field with another |
+| `ALTER TABLE t WRITE ORDERED BY ...`, `WRITE LOCALLY ORDERED BY ...`, `WRITE DISTRIBUTED BY PARTITION`, `WRITE UNORDERED` | Sets the table's [sort order](/wiki/Iceberg_sort_order) and [write distribution](/wiki/Iceberg_write_distribution_modes) |
+| `ALTER TABLE t SET IDENTIFIER FIELDS ...`, `DROP IDENTIFIER FIELDS ...` | Sets or removes the schema's identifier fields, which Flink SQL upserts use as the row key |
+| `ALTER TABLE t CREATE [OR REPLACE] BRANCH`, `REPLACE BRANCH`, `DROP BRANCH` | Manages [branches](/wiki/Iceberg_branching_and_tagging), with optional `AS OF VERSION`, `RETAIN` and `WITH SNAPSHOT RETENTION` clauses |
+| `ALTER TABLE t CREATE [OR REPLACE] TAG`, `REPLACE TAG`, `DROP TAG` | Manages tags, with optional `AS OF VERSION` and `RETAIN` clauses |
+| `CALL catalog.system.procedure(...)` | Runs an [Iceberg procedure](/wiki/Iceberg_Spark_procedures); in the Spark 3.5 grammar only |
+
+## Rules it adds, by Spark version
+
+Besides the parser, the extension class injects analyzer, optimizer and planner rules. The set differs between the Spark integrations in Iceberg 1.12.0:<Ref name="ext35" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v3.5/spark-extensions/src/main/scala/org/apache/iceberg/spark/extensions/IcebergSparkSessionExtensions.scala" title="IcebergSparkSessionExtensions.scala (apache-iceberg-1.12.0, Spark 3.5)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="ext40" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.0/spark-extensions/src/main/scala/org/apache/iceberg/spark/extensions/IcebergSparkSessionExtensions.scala" title="IcebergSparkSessionExtensions.scala (apache-iceberg-1.12.0, Spark 4.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="ext41" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark-extensions/src/main/scala/org/apache/iceberg/spark/extensions/IcebergSparkSessionExtensions.scala" title="IcebergSparkSessionExtensions.scala (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Rule | Spark 3.5 | Spark 4.0 | Spark 4.1 and 4.2 | Purpose |
+|---|---|---|---|---|
+| Iceberg SQL parser | Yes | Yes | Yes | The statements above |
+| `ResolveProcedures`, `ProcedureArgumentCoercion` | Yes | No | No | Resolve `CALL` and its arguments |
+| `ResolveViews`, `CheckViews` | Yes | Yes | Yes | Resolve and check Iceberg views |
+| `RewriteUpdateTableForRowLineage`, `RewriteMergeIntoTableForRowLineage`, `RemoveRowLineageOutputFromOriginalTable` | Yes | No | No | Carry [row lineage](/wiki/Iceberg_row_lineage) fields through `UPDATE` and `MERGE` |
+| `ResolveBranch` | No | No | Yes | Pins the branch of a read or write during analysis |
+| `ReplaceStaticInvoke` | Yes | Yes | Yes | Lets filters that call Iceberg `system` functions be pushed down to the scan |
+| `ExtendedDataSourceV2Strategy` | Yes | Yes | Yes | Plans the added DDL and view commands |
+
+The `ResolveBranch` rule's source comment says it exists because Spark's Data Source V2 API does not give connectors all read and write options at table loading time, and refers to SPARK-55842.<Ref name="rb" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark-extensions/src/main/scala/org/apache/spark/sql/catalyst/analysis/ResolveBranch.scala" title="ResolveBranch.scala (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## When the extensions are needed
+
+**Procedures.** On Spark 3.x, `CALL` works only with the extensions. Spark 4.0 added `CALL` to its own grammar and a `ProcedureCatalog` API for catalogs (SPARK-48781, SPARK-48782), so on Spark 4.0 and later Iceberg procedures run without the extensions; the Iceberg documentation notes that procedure names are case-sensitive in Spark 4.0.<Ref name="proc" url="https://iceberg.apache.org/docs/1.12.0/spark-procedures/" title="Spark Procedures (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sparkg4" url="https://github.com/apache/spark/blob/v4.0.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v4.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="s48782" url="https://issues.apache.org/jira/browse/SPARK-48782" title="SPARK-48782: Add support for loading stored procedures in catalogs" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+**Iceberg DDL.** Partition evolution, write order and distribution, identifier fields, and branch and tag DDL need the extensions on every Spark version, because Spark's grammar has no such statements.<Ref name="ddl" /> Standard DDL such as `CREATE TABLE`, `ALTER TABLE ... ADD COLUMN` and `ALTER TABLE ... SET TBLPROPERTIES` works without them.<Ref name="ddl" />
+
+**Row-level commands.** The Iceberg integrations for Spark 3.2 to 3.4 rewrote `UPDATE` and `MERGE INTO` (and, for Spark 3.2 and 3.3, row-level `DELETE`) inside the extensions.<Ref name="ext34" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.4.0/spark/v3.4/spark-extensions/src/main/scala/org/apache/iceberg/spark/extensions/IcebergSparkSessionExtensions.scala" title="IcebergSparkSessionExtensions.scala (apache-iceberg-1.4.0, Spark 3.4)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Spark 3.5 and 4.x integrations have no such rewrite rules, apart from the Spark 3.5 rules that carry row lineage fields, which matter for format version 3 tables.<Ref name="ext35" /><Ref name="ext41" /> The 1.12.0 writes page still marks `MERGE INTO`, `UPDATE` and row-level `DELETE` as requiring the extensions.<Ref name="writes" url="https://iceberg.apache.org/docs/1.12.0/spark-writes/" title="Spark Writes (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Known issues
+
+In Iceberg 1.11.0 on Spark 4.1, enabling the extensions made parameterized queries (`spark.sql(sql, args=...)`, in classic PySpark and in [Spark Connect](/wiki/Spark_Connect)) fail with `UNBOUND_SQL_PARAMETER`, because the extension parser did not pass the parameters on to Spark. The fix (pull request 16626) is in Iceberg 1.12.0.<Ref name="i16625" url="https://github.com/apache/iceberg/issues/16625" title="Spark: parameterized queries fail with UNBOUND_SQL_PARAMETER when Iceberg SQL extensions are enabled (#16625)" publisher="apache/iceberg on GitHub" accessDate="2026-12-10" /><Ref name="pr16626" url="https://github.com/apache/iceberg/pull/16626" title="Spark 4.1: Bind parameters in IcebergSparkSqlExtensionsParser (#16626)" publisher="apache/iceberg on GitHub" accessDate="2026-12-10" />
+
+## Example
+
+With the extensions enabled, Iceberg DDL runs as ordinary SQL:<Ref name="ddl" />
+
+```sql
+ALTER TABLE lake.db.events ADD PARTITION FIELD days(event_ts);
+ALTER TABLE lake.db.events WRITE ORDERED BY category ASC NULLS LAST, id;
+ALTER TABLE lake.db.events SET IDENTIFIER FIELDS id;
+ALTER TABLE lake.db.events CREATE BRANCH audit RETAIN 7 DAYS;
+ALTER TABLE lake.db.events CREATE TAG `eoy-2025` AS OF VERSION 1234567890123 RETAIN 365 DAYS;
+```
+
+## See also
+
+- [Iceberg Spark runtime](/wiki/Iceberg_Spark_runtime)
+- [SparkCatalog and SparkSessionCatalog (Iceberg)](</wiki/SparkCatalog_and_SparkSessionCatalog_(Iceberg)>)
+- [Iceberg Spark procedures](/wiki/Iceberg_Spark_procedures)
+- [Iceberg partition evolution](/wiki/Iceberg_partition_evolution)
+- [Iceberg branching and tagging](/wiki/Iceberg_branching_and_tagging)
+- [Iceberg row-level operations in Spark](/wiki/Iceberg_row-level_operations_in_Spark)
+
+## References
+
+<References />

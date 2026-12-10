@@ -1,0 +1,75 @@
+---
+title: Iceberg with Spark Connect
+description: Using Apache Iceberg with Spark Connect means configuring the Iceberg Spark runtime, catalogs and SQL extensions on the Spark Connect server, because Connect clients send logical plans and SQL to a server-side Spark driver and cannot change its static configuration.
+categories: [Concepts, Apache Spark, Table formats]
+verified:
+  date: "2026-12-10"
+  against: docs/spark-connect-overview.md, sbin/start-connect-server.sh, StaticSQLConf.scala, Catalogs.scala, BaseSessionStateBuilder.scala, SparkConnectSessionManager.scala and Connect.scala at Spark v4.1.0 (and the overview at v3.5.0); the Iceberg 1.12.0 Spark docs; apache/iceberg issues 16625 and 18377 and pull requests 16626, 16695, 18378 and 19100
+infobox:
+  type: concept
+  field: Distributed data processing, table formats
+  key_parts: Server-side runtime JAR, catalog properties, spark.sql.extensions
+  implementations: "[Apache Spark](/wiki/Apache_Spark) Connect server with the [Iceberg Spark runtime](/wiki/Iceberg_Spark_runtime)"
+  related: "[Spark Connect](/wiki/Spark_Connect), [Spark Connect server](/wiki/Spark_Connect_server), [SparkCatalog and SparkSessionCatalog (Iceberg)](</wiki/SparkCatalog_and_SparkSessionCatalog_(Iceberg)>)"
+navbox: true
+---
+
+Using **Iceberg with Spark Connect** means running [Apache Iceberg](/wiki/Apache_Iceberg) tables through a [Spark Connect](/wiki/Spark_Connect) server, where the Iceberg runtime, catalogs and SQL extensions are configured on the server and clients only send queries. Spark Connect separates the client from the Spark driver: the client sends logical plans over the network and has no access to the driver's static configuration or its `SparkContext`.<Ref name="overview" url="https://spark.apache.org/docs/4.1.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg's Spark integration runs inside the driver and executors, so the setup is the same as for any Spark application, done once on the server. The Iceberg 1.12.0 documentation has no page dedicated to Spark Connect.
+
+## Configuring the server
+
+`sbin/start-connect-server.sh` passes its options to `spark-submit`, so the usual `--packages`, `--jars` and `--conf` options apply to the Connect server.<Ref name="script" url="https://github.com/apache/spark/blob/v4.1.0/sbin/start-connect-server.sh" title="start-connect-server.sh (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Three things go there:
+
+1. **The runtime JAR.** The [Iceberg Spark runtime](/wiki/Iceberg_Spark_runtime) for the server's Spark minor version and Scala version, for example `iceberg-spark-runtime-4.1_2.13` for Spark 4.1.<Ref name="gs" url="https://iceberg.apache.org/docs/1.12.0/spark-getting-started/" title="Spark Getting Started (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> On Spark 3.5, the Connect server itself was also added as a package (`org.apache.spark:spark-connect_2.12`); the Spark 4.1 guide starts the server without one.<Ref name="overview35" url="https://spark.apache.org/docs/3.5.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="overview" />
+2. **The SQL extensions.** `spark.sql.extensions` is a static SQL configuration in Spark, so it must be set when the server starts.<Ref name="static" url="https://github.com/apache/spark/blob/v4.1.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/StaticSQLConf.scala" title="StaticSQLConf.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A Connect client cannot add it later. See [Iceberg Spark SQL extensions](/wiki/Iceberg_Spark_SQL_extensions) for what it adds.
+3. **The catalogs.** `spark.sql.catalog.<name>` set to `org.apache.iceberg.spark.SparkCatalog` or `SparkSessionCatalog`, with `type`, `uri`, `warehouse` and credentials under the same prefix.<Ref name="conf" url="https://iceberg.apache.org/docs/1.12.0/spark-configuration/" title="Spark Configuration (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Catalog properties are not static configuration. Spark reads a catalog's class and options from the session's SQL configuration when the catalog name is first used in that session.<Ref name="catalogs" url="https://github.com/apache/spark/blob/v4.1.0/sql/catalyst/src/main/scala/org/apache/spark/sql/connector/catalog/Catalogs.scala" title="Catalogs.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The catalog class must still be on the server's classpath.
+
+## Sessions and catalog instances
+
+The Connect server gives each client session its own Spark session, created with `SparkSession.newSession()`.<Ref name="sm" url="https://github.com/apache/spark/blob/v4.1.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectSessionManager.scala" title="SparkConnectSessionManager.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Each Spark session has its own catalog manager, so every Connect session that uses an Iceberg catalog creates its own Iceberg catalog instance, with its own table cache and, for a REST catalog using OAuth2, its own authentication manager.<Ref name="bssb" url="https://github.com/apache/spark/blob/v4.1.0/sql/core/src/main/scala/org/apache/spark/sql/internal/BaseSessionStateBuilder.scala" title="BaseSessionStateBuilder.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="i18377" url="https://github.com/apache/iceberg/issues/18377" title="Core: AuthSessionCache's exiting evictor pool registers a never-removed JVM shutdown hook per OAuth2Manager (#18377)" publisher="apache/iceberg on GitHub" accessDate="2026-12-10" /> Idle sessions are removed after a timeout, 60 minutes by default in Spark 4.1 (`spark.connect.session.manager.defaultSessionTimeout`, an internal setting).<Ref name="connectconf" url="https://github.com/apache/spark/blob/v4.1.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Session isolation in general is covered in [Spark Connect server](/wiki/Spark_Connect_server).
+
+## Known issues
+
+- **Closed sessions kept in memory (REST catalog with OAuth2).** Issue 18377 reports that, on a long-lived Spark 4.1 Connect server with a REST catalog using OAuth2 authentication, each catalog instance registered a JVM shutdown hook that was never removed and kept the Spark session that created it reachable, so closed Connect sessions were not garbage collected. It was reported against Iceberg 1.11.0 and closed by pull request 18378, merged on 12 November 2026.<Ref name="i18377" /><Ref name="pr18378" url="https://github.com/apache/iceberg/pull/18378" title="Core: Only set an eviction executor on AuthSessionCache when one is passed in (#18378)" publisher="apache/iceberg on GitHub" accessDate="2026-12-10" /> A related change, pull request 19100 (merged 25 November 2026), makes the per-catalog REST metrics reporter thread added in 1.12.0 exit when idle, because Connect does not close catalogs when it releases idle sessions.<Ref name="pr19100" url="https://github.com/apache/iceberg/pull/19100" title="Core: exit idle REST metrics reporter threads (#19100)" publisher="apache/iceberg on GitHub" accessDate="2026-12-10" /><Ref name="pr16695" url="https://github.com/apache/iceberg/pull/16695" title="Core: Fix RESTMetricsReporter.report() blocking the calling thread (#16695)" publisher="apache/iceberg on GitHub" accessDate="2026-12-10" /> Both fixes were merged after Iceberg 1.12.0 and are not in a release as of the check date.
+- **Parameterized queries.** In Iceberg 1.11.0 on Spark 4.1, parameterized SQL (`spark.sql(sql, args=...)`) failed with `UNBOUND_SQL_PARAMETER` whenever the Iceberg SQL extensions were enabled, in classic PySpark and in Spark Connect; Iceberg 1.12.0 contains the fix.<Ref name="i16625" url="https://github.com/apache/iceberg/issues/16625" title="Spark: parameterized queries fail with UNBOUND_SQL_PARAMETER when Iceberg SQL extensions are enabled (#16625)" publisher="apache/iceberg on GitHub" accessDate="2026-12-10" /><Ref name="pr16626" url="https://github.com/apache/iceberg/pull/16626" title="Spark 4.1: Bind parameters in IcebergSparkSqlExtensionsParser (#16626)" publisher="apache/iceberg on GitHub" accessDate="2026-12-10" />
+
+## Example
+
+Start a Spark 4.1 Connect server with the Iceberg 1.12.0 runtime, the SQL extensions and a REST catalog named `lake`. Property names follow the Iceberg documentation.<Ref name="conf" /><Ref name="script" />
+
+```bash
+./sbin/start-connect-server.sh \
+  --packages org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0 \
+  --conf spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions \
+  --conf spark.sql.catalog.lake=org.apache.iceberg.spark.SparkCatalog \
+  --conf spark.sql.catalog.lake.type=rest \
+  --conf spark.sql.catalog.lake.uri=http://localhost:8181
+```
+
+A Python client then needs only a Connect session; SQL text and DataFrame plans run on the server, where the Iceberg catalog lives.<Ref name="overview" />
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://localhost").getOrCreate()
+
+spark.sql("CREATE TABLE IF NOT EXISTS lake.db.events (id BIGINT, ts TIMESTAMP) USING iceberg")
+spark.sql("INSERT INTO lake.db.events VALUES (1, current_timestamp())")
+spark.table("lake.db.events").show()
+spark.sql("SELECT * FROM lake.db.events.snapshots").show()
+```
+
+## See also
+
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Iceberg Spark runtime](/wiki/Iceberg_Spark_runtime)
+- [Iceberg Spark SQL extensions](/wiki/Iceberg_Spark_SQL_extensions)
+- [SparkCatalog and SparkSessionCatalog (Iceberg)](</wiki/SparkCatalog_and_SparkSessionCatalog_(Iceberg)>)
+- [Iceberg REST catalog with Spark](/wiki/Iceberg_REST_catalog_with_Spark)
+
+## References
+
+<References />

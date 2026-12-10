@@ -1,0 +1,100 @@
+---
+title: Variant shredding (Spark)
+description: In Apache Spark, variant shredding is the storage of selected fields of a VARIANT column as separate typed Parquet columns; Spark 4.1.0 and later infer a shredding schema per file when writing Parquet and read only the shredded fields a query needs.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: SQLConf.scala at the v4.0.0, v4.1.0 and v4.3.0 tags of apache/spark, and at v4.3.0 InferVariantShreddingSchema.scala, ParquetOutputWriterWithVariantShredding.scala, ParquetOptions.scala, ParquetUtils.scala and PushVariantIntoScan.scala; the Spark 4.1.0 and 4.3.0 release notes; JIRA SPARK-53659 and SPARK-54454; the Delta Lake PROTOCOL.md at v4.4.1 and the Delta Lake 4.0.0 and 4.3.0 release notes; the Iceberg table spec and configuration docs and TableProperties.java at apache-iceberg-1.12.0, and the Iceberg 1.12.0 release notes; the DuckDB 1.5.2 release notes
+infobox:
+  type: concept
+  also_known_as: Shredded variant
+  field: File formats and semi-structured data
+  introduced: Apache Spark 4.1.0 (on by default)
+  key_parts: typed_value columns, shredding schema inference, spark.sql.variant.writeShredding.enabled, spark.sql.variant.inferShreddingSchema, spark.sql.variant.allowReadingShredded
+  implementations: "[Apache Spark](/wiki/Apache_Spark), [Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg), [DuckDB](/wiki/DuckDB)"
+  related: "[Variant type](/wiki/Variant_type), [Apache Parquet](/wiki/Apache_Parquet), [Column pruning](/wiki/Column_pruning), [Data skipping](/wiki/Data_skipping)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark), **variant shredding** is the storage of selected fields of a `VARIANT` column as separate typed [Parquet](/wiki/Apache_Parquet) columns; Spark 4.1.0 and later infer a shredding schema per file when writing Parquet and read only the shredded fields a query needs.<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="infer" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/parquet/InferVariantShreddingSchema.scala" title="InferVariantShreddingSchema.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The on-disk layout follows the Parquet variant shredding specification, described on the [Variant type](/wiki/Variant_type#Shredding) page, so other engines that implement that specification can read the files. Shredding changes only how a variant is stored; queries return the same values whether a file is shredded or not.
+
+## Status by Spark version
+
+Spark 4.0.0 contained shredding code behind internal configurations that were off by default. SPARK-54454, in Spark 4.1.0, turned them on, and the 4.1.0 release notes describe VARIANT as generally available "with shredding for faster reads on semi-structured data".<Ref name="r410" /><Ref name="j54454" url="https://issues.apache.org/jira/browse/SPARK-54454" title="SPARK-54454: Enable variant logical type and shredding configs by default" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The same release added schema inference in the Parquet writer (SPARK-53659), annotation of variant columns with the Parquet `VARIANT` logical type on write (SPARK-54306) and reading of that logical type (SPARK-54410).<Ref name="r410" />
+
+| Configuration | 4.0.0 default | 4.1.0 and 4.3.0 default | What it does |
+|---|---|---|---|
+| `spark.sql.variant.writeShredding.enabled` | false | true | Allows the Parquet writer to write shredded variants; a global switch for the settings below |
+| `spark.sql.variant.inferShreddingSchema` | not present | true | Infers a shredding schema when writing variant columns to Parquet (added in 4.1.0) |
+| `spark.sql.variant.allowReadingShredded` | false | true | Allows the Parquet reader to read shredded variants; when false, it reads only unshredded ones |
+| `spark.sql.variant.pushVariantIntoScan` | false | true | Replaces a variant column in the scan schema with a struct of the fields the query requests |
+| `spark.sql.parquet.variant.annotateLogicalType.enabled` | not present | true | Annotates variant groups written to Parquet with the Parquet `VARIANT` logical type (added in 4.1.0) |
+
+All five are internal configurations. The defaults and descriptions are from `SQLConf.scala` at the v4.0.0, v4.1.0 and v4.3.0 tags.<Ref name="conf400" url="https://github.com/apache/spark/blob/v4.0.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="conf410" url="https://github.com/apache/spark/blob/v4.1.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="conf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## How Spark chooses a shredding schema
+
+Spark does not ask the user for a shredding schema. Each Parquet output file infers its own, from the first rows written to it:
+
+1. **Buffering.** The writer holds back rows until it has 4,096 rows or 64 MiB of buffered data, whichever comes first, then picks a schema, writes the buffered rows and continues with that schema for the rest of the file.<Ref name="writer" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/parquet/ParquetOutputWriterWithVariantShredding.scala" title="ParquetOutputWriterWithVariantShredding.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+2. **Which columns.** Inference covers `VARIANT` columns at the top level or nested in structs. A variant inside an array or map is not shredded.<Ref name="infer" />
+3. **Which fields.** For each variant column, Spark walks the buffered values and records each field's type and how many rows contain it. A field is kept only if it appears in at least one tenth of the non-null variant values (rounded up).<Ref name="infer" />
+4. **Which types.** A field whose values have the same type gets that type; integers are widened to `BIGINT`, and decimals of different scales are merged. If the types conflict, the field is left as an untyped variant value.<Ref name="infer" />
+5. **Limits.** At most 300 shredded fields are created per file (`spark.sql.variant.shredding.maxSchemaWidth`), and values deeper than 50 levels (`spark.sql.variant.shredding.maxSchemaDepth`) are stored as a single binary. Both are internal configurations added in 4.1.0.<Ref name="conf" />
+
+Because the schema is chosen per file, two files of the same table can shred different fields, and a field that is rare in the first rows of a file stays unshredded in that file. Readers handle this, because the shredding specification requires readers to reconstruct each value from the typed columns and the binary `value` column together.<Ref name="shred" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/VariantShredding.md" title="Variant Shredding (VariantShredding.md, parquet-format 2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A writer can turn inference off for one write with the data source option `spark.sql.variant.inferShreddingSchema=false`, which takes precedence over the session setting; if `spark.sql.variant.writeShredding.enabled` is false, no shredding happens regardless of the option.<Ref name="opts" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/parquet/ParquetOptions.scala" title="ParquetOptions.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## How Spark reads shredded variants
+
+On read, the optimizer rule behind `spark.sql.variant.pushVariantIntoScan` looks at the extractions a query makes from a variant column, such as `variant_get(v, '$.id', 'bigint')`, and asks the scan for a struct of just those paths instead of the whole variant.<Ref name="push" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/PushVariantIntoScan.scala" title="PushVariantIntoScan.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> When those paths are shredded in a file, the Parquet reader can read them from their typed columns instead of decoding the whole variant, which is the read benefit that the shredding specification describes.<Ref name="shred" />
+
+Spark 4.3.0 extended this. It pushes variant extractions through aggregates, sorts and joins (SPARK-58089, configuration `spark.sql.variant.pushVariantIntoScan.pullOutExtractions`, default true), and pushes `variant_get` filters down to Data Source V2 sources (SPARK-55617).<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="conf" />
+
+## Example
+
+PySpark on Spark 4.3. With the default settings, the write below infers a shredding schema with the fields `id` and `name`, and the read requests only `id`:<Ref name="infer" /><Ref name="push" />
+
+```python
+df = spark.range(10000).selectExpr(
+    "parse_json(format_string('{\"id\": %d, \"name\": \"user%d\"}', id, id)) AS v")
+df.write.mode("overwrite").parquet("/tmp/events_variant")
+
+(spark.read.parquet("/tmp/events_variant")
+     .selectExpr("variant_get(v, '$.id', 'bigint') AS id")
+     .where("id > 9990")
+     .show())
+
+# Write the same data without shredding
+df.write.mode("overwrite") \
+    .option("spark.sql.variant.inferShreddingSchema", "false") \
+    .parquet("/tmp/events_variant_unshredded")
+```
+
+## Support in table formats and engines
+
+| Project | Shredded variant support | Source |
+|---|---|---|
+| Apache Spark | Reads and writes shredded Parquet by default from 4.1.0; schema inferred per file | Spark 4.1.0 release notes and `SQLConf.scala`<Ref name="r410" /><Ref name="conf410" /> |
+| [Delta Lake](/wiki/Delta_Lake) | `variantShredding` table feature, which depends on `variantType` and is enabled with the table property `delta.enableVariantShredding=true`; files of one table may mix shredded and unshredded variants. Preview in Delta Lake 4.0.0; the Variant Shredding RFC was accepted into the protocol in 4.3.0, which also collects min/max statistics for variant columns on write | PROTOCOL.md at v4.4.1 and Delta Lake release notes<Ref name="dproto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md#variant-shredding" title="Delta Transaction Log Protocol: Variant Shredding (v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-10" /><Ref name="d400" url="https://github.com/delta-io/delta/releases/tag/v4.0.0" title="Delta Lake 4.0.0 release notes" publisher="GitHub" accessDate="2026-12-10" /><Ref name="d430" url="https://github.com/delta-io/delta/releases/tag/v4.3.0" title="Delta Lake 4.3.0 release notes" publisher="GitHub" accessDate="2026-12-10" /> |
+| [Apache Iceberg](/wiki/Apache_Iceberg) | The v3 `variant` type maps to the Parquet `VARIANT` type and points to the Parquet shredding encoding; shredding is not supported in Avro or ORC. In Iceberg 1.12.0, writers shred only when the table property `write.parquet.shred-variants` is true (default false), inferring the layout per file from `write.parquet.variant-inference-buffer-size` buffered rows (default 100) | Iceberg spec and configuration docs at 1.12.0<Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="icecfg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Iceberg configuration (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| [DuckDB](/wiki/DuckDB) | The Parquet writer shreds `VARIANT` values; the 1.5.2 release allows partial shredding and reads shredded variant files produced by Snowflake | DuckDB 1.5.2 release notes<Ref name="duck" url="https://github.com/duckdb/duckdb/releases/tag/v1.5.2" title="DuckDB 1.5.2 release notes" publisher="GitHub" accessDate="2026-12-10" /> |
+
+Iceberg 1.12.0 lists support for writing shredded variants from Flink among its changes.<Ref name="ice112" url="https://github.com/apache/iceberg/releases/tag/apache-iceberg-1.12.0" title="Apache Iceberg 1.12.0 release notes" publisher="GitHub" accessDate="2026-12-10" />
+
+## Limitations
+
+- Variants nested in arrays or maps are not shredded by Spark's inference.<Ref name="infer" />
+- The schema comes from the first rows of each file, so it reflects those rows rather than the whole dataset.<Ref name="writer" />
+- The shredding configurations are marked internal, and their defaults changed between 4.0.0 and 4.1.0.<Ref name="conf400" /><Ref name="conf410" />
+
+## See also
+
+- [Variant type](/wiki/Variant_type)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Parquet nested data](/wiki/Parquet_nested_data)
+- [Column pruning](/wiki/Column_pruning)
+- [Delta table features](/wiki/Delta_table_features)
+
+## References
+
+<References />

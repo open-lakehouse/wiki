@@ -1,0 +1,79 @@
+---
+title: Project Feather (Apache Spark)
+description: Project Feather is the informal name for the Apache Spark improvement proposal "Faster queries in local laptop mode" (SPARK-56978), which reduces the fixed overhead of small queries when Spark runs on one machine.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: SPARK-56978, SPARK-57268, SPARK-57851 and SPARK-57399 in the ASF JIRA (REST API); the dev@spark.apache.org DISCUSS, VOTE and VOTE RESULT threads; the August 2026 Spark board report draft; the Spark 4.3.0 release notes; the v4.3.0 tag and master branch of apache/spark (SQLConf.scala, docs/sql-arrow-cache-format.md); the spark.apache.org news page
+infobox:
+  type: concept
+  also_known_as: "SPIP: Faster queries in local laptop mode for Apache Spark; SPARK-56978"
+  field: Query execution
+  introduced: SPIP accepted May 2026; first features in Spark 4.3.0
+  key_parts: "[Arrow cache format](</wiki/Arrow_cache_format_(Spark)>), [shuffle-free single-task execution](/wiki/Shuffle-free_single-task_execution), [local repartition](</wiki/Local_repartition_(Spark)>)"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Spark local mode](/wiki/Spark_local_mode), [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark), [Spark on a laptop](/wiki/Spark_on_a_laptop)"
+navbox: true
+---
+
+<Status state="active" since="Apache Spark 4.3.0">The SPIP was accepted in May 2026. Two of its parts, the Arrow cache format and shuffle-free single-task execution, shipped as opt-in features in Spark 4.3.0. The third, local repartition, is merged for Spark 4.4.0, which has not been released, and is experimental.<Ref name="jira" url="https://issues.apache.org/jira/browse/SPARK-56978" title="SPARK-56978: SPIP: Faster queries in local laptop mode for Apache Spark" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="rel430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /></Status>
+
+**Project Feather** is the informal name for the [Apache Spark](/wiki/Apache_Spark) improvement proposal (SPIP) "Faster queries in local laptop mode for Apache Spark", tracked as SPARK-56978, which reduces the fixed overhead of small queries when Spark runs on one machine.<Ref name="jira" /><Ref name="tsai" url="https://www.linkedin.com/posts/dbtsai_apache-spark-is-getting-lighter-on-laptops-activity-7462242587534442496-Mq2h" title="Apache Spark is getting lighter on laptops" author="DB Tsai" publisher="LinkedIn" accessDate="2026-12-10" /> The proposal starts from the observation that Spark's execution model is built for distributed work, so a simple query on a small dataset can take seconds in [local mode](/wiki/Spark_local_mode).<Ref name="discuss" url="https://lists.apache.org/thread/t948bg470kcw6zwjcy9bsq213p5qdjyd" title="[DISCUSS] SPIP: Faster queries in local laptop mode for Apache Spark" author="Daniel Tenedorio" publisher="dev@spark.apache.org" date="2026-05-04" accessDate="2026-12-10" /> It adds opt-in changes to caching, planning and shuffles. It does not add a new engine.
+
+## Name
+
+The ASF JIRA, the dev mailing list and the Spark release notes use only the SPIP's title, "Faster queries in local laptop mode". None of them uses the name "Project Feather".<Ref name="jira" /><Ref name="rel430" /> The name appears in public posts by members of the Spark community, including DB Tsai, who cast a binding vote on the SPIP.<Ref name="tsai" /><Ref name="result" url="https://lists.apache.org/thread/k5zfj6ym5695poqb21ryh7dgz6p8j49h" title="[VOTE][RESULT] SPIP: Faster queries in local laptop mode for Apache Spark" author="Daniel Tenedorio" publisher="dev@spark.apache.org" date="2026-05-20" accessDate="2026-12-10" />
+
+## Goals
+
+The SPIP was proposed by Daniel Tenedorio and Liang-Chi Hsieh on the Spark dev mailing list on 4 May 2026. It notes that Spark's distributed execution model adds noticeable overhead for small datasets, with datasets under 100 MB given as an example, and that this pushes users toward other single-node tools for interactive and exploratory work. The aim is lower latency for small queries in local mode, to make Spark easier to start with and quicker to iterate with.<Ref name="discuss" />
+
+The vote email lists three groups of improvements:<Ref name="vote" url="https://lists.apache.org/thread/5nox5f3mj1sjs48gdqhykwcwwx4yypcb" title="[VOTE] SPIP: Faster queries in local laptop mode for Apache Spark" author="Daniel Tenedorio" publisher="dev@spark.apache.org" date="2026-05-14" accessDate="2026-12-10" />
+
+- optimizations for scans of a single file;
+- a new implementation of `df.cache` based on [Apache Arrow](/wiki/Apache_Arrow);
+- shuffle-free local execution of small queries.
+
+The background on where the fixed latency comes from is in [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark).
+
+## Sub-tasks
+
+The JIRA umbrella has three sub-tasks, all resolved as of 10 December 2026:<Ref name="jira" />
+
+| Sub-task | JIRA | Fix version | What it adds | Default |
+|---|---|---|---|---|
+| [Arrow cache format](</wiki/Arrow_cache_format_(Spark)>) | SPARK-57268 | 4.3.0 | `ArrowCachedBatchSerializer`, a cache serializer that stores cached data as Arrow record batches<Ref name="j57268" url="https://issues.apache.org/jira/browse/SPARK-57268" title="SPARK-57268: Add Apache Arrow as a native cache format for in-memory Dataset caching" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> | Off; selected with `spark.sql.cache.serializer`<Ref name="arrowdoc" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-arrow-cache-format.md" title="Apache Arrow Cache Format (docs/sql-arrow-cache-format.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| [Shuffle-free single-task execution](/wiki/Shuffle-free_single-task_execution) | SPARK-57851 | 4.3.0 | An optimizer rule that runs small single-partition queries without a shuffle<Ref name="j57851" url="https://issues.apache.org/jira/browse/SPARK-57851" title="SPARK-57851: Shuffle-free single-task execution for small queries" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> | Off; `spark.sql.optimizer.singleTaskExecution.enabled` is `false`<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| [Local repartition](</wiki/Local_repartition_(Spark)>) | SPARK-57399 | 4.4.0 (unreleased) | An in-process channel that replaces shuffle files between stages in local mode<Ref name="j57399" url="https://issues.apache.org/jira/browse/SPARK-57399" title="SPARK-57399: Local repartition: in-process replacement for shuffle exchange on a single executor" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> | Off; internal, experimental settings |
+
+## History
+
+| Date | Event | Source |
+|---|---|---|
+| 4 May 2026 | DISCUSS thread opened on dev@spark.apache.org | <Ref name="discuss" /> |
+| 14 May 2026 | Vote called | <Ref name="vote" /> |
+| 20 May 2026 | Vote passed with 24 +1 votes (12 binding), no 0 or -1 votes; umbrella JIRA SPARK-56978 created | <Ref name="result" /><Ref name="jira" /> |
+| 9 July 2026 | Shuffle-free single-task execution committed | <Ref name="c57851" url="https://github.com/apache/spark/commit/f521d01350d4cee793aec98e2975b81f87c575ba" title="[SPARK-57851][SQL] Shuffle-free single-task execution for small queries" publisher="GitHub (apache/spark)" accessDate="2026-12-10" /> |
+| 20 July 2026 | Arrow cache format committed | <Ref name="c57268" url="https://github.com/apache/spark/commit/2347165770e806ecc515486c4af22f5fba980f1c" title="[SPARK-57268][SQL] Add Apache Arrow as a native cache format for in-memory Dataset caching" publisher="GitHub (apache/spark)" accessDate="2026-12-10" /> |
+| August 2026 | The Spark board report draft lists the SPIP among the SPIPs accepted in the quarter | <Ref name="board" url="https://lists.apache.org/thread/l59yz370j4227j0x1374jzyvr6h5wn03" title="Draft ASF board report for August" author="Matei Zaharia" publisher="dev@spark.apache.org" date="2026-08-08" accessDate="2026-12-10" /> |
+| 14 September 2026 | Local repartition committed to the master branch | <Ref name="c57399" url="https://github.com/apache/spark/commit/6232f2191437d30f2077cdaab06398e789d74e0b" title="[SPARK-57399][CORE][SQL] Local repartition: in-process pipelined channel shuffle for a single executor" publisher="GitHub (apache/spark)" accessDate="2026-12-10" /> |
+| 30 October 2026 | Spark 4.3.0 released; its release notes list both features under "Faster queries on small data" | <Ref name="news" url="https://spark.apache.org/news/index.html" title="Spark News" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="rel430" /> |
+| 4 December 2026 | Umbrella JIRA resolved as Fixed, with no fix version of its own | <Ref name="jira" /> |
+
+## Status in releases
+
+In Spark 4.3.0, both shipped features are off by default, and the defaults of the rest of the engine do not change. The release notes describe them as "opt-in shuffle-free single-task execution for small queries and Arrow-native Dataset caching".<Ref name="rel430" />
+
+Local repartition is not in Spark 4.3.0. Its settings carry the version 4.4.0 in the master branch, and all of them are internal.<Ref name="j57399" /><Ref name="c57399" /> As of 10 December 2026 no Spark 4.4.0 release exists, so local repartition is in development.
+
+## See also
+
+- [Spark local mode](/wiki/Spark_local_mode)
+- [Spark on a laptop](/wiki/Spark_on_a_laptop)
+- [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark)
+- [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+
+## References
+
+<References />
