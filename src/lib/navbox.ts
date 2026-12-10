@@ -55,6 +55,23 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "Iceberg format version 3",
+    links: [
+      ["Iceberg v2 vs v3", "v2 vs v3"],
+      ["Upgrading Iceberg tables to v3", "Upgrading to v3"],
+      ["Iceberg v3 engine support", "Engine support"],
+      ["Iceberg v3 in Spark", "v3 in Spark"],
+      ["Iceberg deletion vectors", "Deletion vectors"],
+      ["Iceberg sequence numbers", "Sequence numbers"],
+      ["Iceberg row lineage in Spark", "Row lineage in Spark"],
+      ["Iceberg variant shredding", "Variant shredding"],
+      ["Iceberg unknown type", "Unknown type"],
+      ["Iceberg multi-argument transforms", "Multi-argument transforms"],
+      ["Iceberg table encryption", "Table encryption"],
+      ["Iceberg partition statistics", "Partition statistics"],
+    ],
+  },
+  {
     group: "Delta Lake in depth",
     links: [
       ["Delta Lake transaction log", "Transaction log"],

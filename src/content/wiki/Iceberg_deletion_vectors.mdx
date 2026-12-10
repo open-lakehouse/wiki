@@ -1,0 +1,104 @@
+---
+title: Iceberg deletion vectors
+description: In Apache Iceberg format version 3, a deletion vector (DV) is a Roaring bitmap of deleted row positions for exactly one data file, stored as a deletion-vector-v1 blob in a Puffin file and tracked in delete manifests. It replaces position delete files.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec and Puffin spec at tag apache-iceberg-1.12.0 (Delete Formats, Deletion Vectors, Data File Fields, Scan Planning, Appendix E; deletion-vector-v1 blob type), configuration.md and RewritePositionDeleteFilesSparkAction.java (Spark 4.1) at apache-iceberg-1.12.0, the Iceberg releases page (1.8.0 to 1.12.0) and PRs 11561 and 12250, the Trino 480 and 484 release notes and Iceberg connector docs, deletion_vector.py in PyIceberg 0.12.0, the iceberg-rust 0.11.0 release notes, and the DuckDB 1.5.3 Iceberg blog post
+infobox:
+  type: concept
+  also_known_as: DV; deletion-vector-v1
+  field: Table formats
+  introduced: "[Iceberg format version 3](/wiki/Iceberg_format_version_3)"
+  key_parts: deletion-vector-v1 Puffin blob, 64-bit Roaring bitmap, referenced_data_file, content_offset, content_size_in_bytes
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Java library (from 1.8.0), [Trino](/wiki/Trino), [PyIceberg](/wiki/PyIceberg) (read), [iceberg-rust](/wiki/Iceberg-rust) (read), [DuckDB](/wiki/DuckDB)"
+  related: "[Deletion vector](/wiki/Deletion_vector), [Iceberg position delete](/wiki/Iceberg_position_delete), [Puffin file format](/wiki/Puffin_file_format), [Iceberg sequence numbers](/wiki/Iceberg_sequence_numbers)"
+navbox: true
+---
+
+In [Apache Iceberg](/wiki/Apache_Iceberg) [format version 3](/wiki/Iceberg_format_version_3), a **deletion vector** (DV) is a bitmap of deleted row positions for exactly one data file: a set bit at position P means the row at position P is deleted.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Deletion vectors are stored as `deletion-vector-v1` blobs in [Puffin](/wiki/Puffin_file_format) files and replace v2 [position delete files](/wiki/Iceberg_position_delete), which writers may no longer add to a v3 table.<Ref name="spec" /> This page covers the Iceberg format and its implementations; the general idea, and the Delta Lake version, are in [Deletion vector](/wiki/Deletion_vector).
+
+## Why version 3 added them
+
+A v2 position delete file lists `(file_path, pos)` pairs and can cover many data files, so a reader may have to open several delete files and merge their contents before it can read one data file. The spec describes deletion vectors as a binary representation of the deletes for a single data file that is more efficient at execution time than position delete files.<Ref name="spec" /> Because there is at most one vector per data file in a snapshot, a reader needs at most one blob to know which rows of a file are gone.<Ref name="spec" />
+
+## The deletion-vector-v1 blob
+
+The Puffin spec defines the serialized blob, field by field:<Ref name="puffin" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/puffin-spec.md" title="Puffin file format (format/puffin-spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Part | Size and byte order | Content |
+|---|---|---|
+| Length | 4 bytes, big-endian | Combined length of the magic bytes and the vector |
+| Magic | 4 bytes | `D1 D3 39 64` |
+| Vector | Variable, little-endian | The bitmap in the Roaring "portable" format for 64-bit values: an 8-byte count of 32-bit bitmaps, then for each one a 4-byte key and a 32-bit Roaring bitmap, ordered by key |
+| Checksum | 4 bytes, big-endian | CRC-32 of the magic bytes and the vector |
+
+Positions are 64-bit, but most fit in 32 bits, so the vector is a set of 32-bit Roaring bitmaps. The high 4 bytes of a position select a bitmap (the key) and the low 4 bytes are looked up in it; if no bitmap exists for the key, the position is not deleted.<Ref name="puffin" /> The big-endian length and checksum were chosen for compatibility with existing deletion vectors in Delta tables.<Ref name="puffin" />
+
+The blob's Puffin properties must include `referenced-data-file`, the location of the data file, and `cardinality`, the number of deleted rows, and must omit `compression-codec`, because the blob is never compressed. The blob's `snapshot-id` and `sequence-number` are written as -1, since neither is known when the Puffin file is written.<Ref name="puffin" />
+
+## How deletion vectors are tracked
+
+Deletion vectors live in delete manifests next to other delete files, and each vector gets its own manifest entry. Version 3 added two `data_file` fields for this, and made a third, added as optional in v2, required for DVs:<Ref name="spec" />
+
+| Field | Meaning for a deletion vector |
+|---|---|
+| `file_path`, `file_format` | The Puffin file that holds the blob; the format is `puffin` |
+| `referenced_data_file` (143) | The data file the vector applies to; required for DVs |
+| `content_offset` (144) | Start of the blob in the Puffin file; must match the offset in the Puffin footer |
+| `content_size_in_bytes` (145) | Length of the blob; must match the length in the Puffin footer |
+| `record_count` | The cardinality of the vector |
+
+One Puffin file can hold vectors for any data files; the spec puts no restriction on which data files share a file.<Ref name="spec" />
+
+## Rules for writers
+
+- **One vector per data file.** A snapshot may contain at most one deletion vector for a data file. A writer that deletes more rows must merge them with the existing vector and with any v2 position delete files for that file, then write a new vector.<Ref name="spec" />
+- **No new position delete files.** Writers must not add position delete files to a v3 table. Existing ones from before an upgrade stay valid until they are merged into a vector; a position delete file that covers several data files stays in metadata until all of them have vectors.<Ref name="spec" />
+- **Removing a data file removes its vector.** When a data file is removed, writers must remove any vector for it from the delete manifests, but do not have to rewrite the Puffin file that holds it.<Ref name="spec" />
+
+[Equality delete files](/wiki/Iceberg_equality_delete) are not affected and are still allowed in v3.<Ref name="spec" />
+
+## Rules for readers
+
+During scan planning, a deletion vector applies to a data file when the data file's path equals the vector's `referenced_data_file`, the data file's data [sequence number](/wiki/Iceberg_sequence_numbers) is less than or equal to the vector's, and both have the same partition spec and values.<Ref name="spec" /> The "less than or equal" means a commit can delete rows that it added itself. When a vector applies, readers can ignore position delete files for the same data file, because the vector already contains their deletes.<Ref name="spec" />
+
+## Implementations
+
+| Implementation | Deletion vector support | Source |
+|---|---|---|
+| Iceberg Java (core) | Reading and writing from 1.8.0 | Release notes<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| Iceberg Spark integration | Merge-on-read deletes on v3 tables write DVs from 1.8.0; `rewrite_position_delete_files` converts leftover v2 position deletes to DVs from 1.9.0 | PRs 11561 and 12250<Ref name="pr11561" url="https://github.com/apache/iceberg/pull/11561" title="Spark: Write DVs for V3 MoR tables (#11561)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr12250" url="https://github.com/apache/iceberg/pull/12250" title="Spark: Rewrite V2 deletes to V3 DVs (#12250)" publisher="GitHub" accessDate="2026-12-10" /> |
+| Iceberg Flink integration | `IcebergSink` writes DVs from 1.11.0; the `ConvertEqualityDeletes` maintenance task turns equality deletes into DVs from 1.12.0 | Release notes<Ref name="releases" /> |
+| [Trino](/wiki/Trino) | Row-level updates and deletes on v3 tables write DVs (v3 support is experimental); writes to v3 tables from release 480 | Trino docs and release notes<Ref name="trinodoc" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-10" /><Ref name="trino480" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/release/release-480.md" title="Release 480 (24 Mar 2026)" publisher="Trino Software Foundation" accessDate="2026-12-10" /> |
+| [PyIceberg](/wiki/PyIceberg) 0.12.0 | Reads DVs from Puffin files when scanning | Source<Ref name="pydv" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyiceberg/table/deletion_vector.py" title="deletion_vector.py (pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| [iceberg-rust](/wiki/Iceberg-rust) 0.11.0 | Decodes `deletion-vector-v1` blobs and applies them in scans | Release notes<Ref name="rust" url="https://github.com/apache/iceberg-rust/releases/tag/v0.11.0" title="Release v0.11.0" publisher="GitHub" accessDate="2026-12-10" /> |
+| [DuckDB](/wiki/DuckDB) 1.5.3 | Deletes on v3 tables are written as DVs | DuckDB blog<Ref name="duck" url="https://duckdb.org/2026/05/29/new-iceberg-features.html" title="New DuckDB-Iceberg Features in v1.5.3" publisher="DuckDB Foundation" date="2026-05-29" accessDate="2026-12-10" /> |
+
+## Example
+
+In Spark SQL with the Iceberg runtime, a `DELETE` on a v3 table in merge-on-read mode writes a deletion vector, which shows up in the `delete_files` metadata table as a Puffin entry. `write.delete.mode` defaults to `copy-on-write`, which rewrites data files instead.<Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```sql
+-- Spark 4.1 with Iceberg 1.12.0
+CREATE TABLE demo.db.events (id BIGINT, kind STRING) USING iceberg
+TBLPROPERTIES ('format-version' = '3', 'write.delete.mode' = 'merge-on-read');
+
+INSERT INTO demo.db.events VALUES (1, 'click'), (2, 'view'), (3, 'click');
+DELETE FROM demo.db.events WHERE id = 2;
+
+SELECT file_format, referenced_data_file, content_offset, content_size_in_bytes, record_count
+FROM demo.db.events.delete_files;
+```
+
+## See also
+
+- [Deletion vector](/wiki/Deletion_vector)
+- [Iceberg position delete](/wiki/Iceberg_position_delete)
+- [Iceberg equality delete](/wiki/Iceberg_equality_delete)
+- [Puffin file format](/wiki/Puffin_file_format)
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+
+## References
+
+<References />

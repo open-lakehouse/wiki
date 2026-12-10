@@ -1,0 +1,129 @@
+---
+title: Iceberg v2 vs v3
+description: A field-by-field comparison of Apache Iceberg table spec versions 2 and 3, covering types, default values, schema evolution, partition and sort fields, deletes, row lineage, encryption and statistics, with the rules for reading and writing each version.
+categories: [Concepts, Table formats]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Format Versioning, Primitive Types, Default values, Schema Evolution, Reserved Field IDs, Row Lineage, Partitioning, Data File Fields, Bounds for Geometry and Geography, Bounds for Variant, Snapshots, Manifest Lists, Scan Planning, Table Metadata Fields, Partition Statistics, Encryption Keys, Delete Formats, Appendix A, Appendix C, Appendix E and Appendix F) and the Puffin spec at the same tag
+infobox:
+  type: concept
+  also_known_as: Iceberg format version 2 vs 3
+  field: Table formats
+  key_parts: Types, defaults, deletion vectors, row lineage, source-ids, encryption keys
+  related: "[Iceberg table spec versions](/wiki/Iceberg_table_spec_versions), [Iceberg format version 3](/wiki/Iceberg_format_version_3), [Upgrading Iceberg tables to v3](/wiki/Upgrading_Iceberg_tables_to_v3)"
+navbox: true
+---
+
+[Apache Iceberg](/wiki/Apache_Iceberg) **format version 2** added row-level deletes to the table spec; **[format version 3](/wiki/Iceberg_format_version_3)** extends the types and metadata with new data types, column defaults, multi-argument transforms, row lineage, binary deletion vectors and table encryption keys.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Both versions are complete and adopted. This page lists every difference between them that the 1.12.0 spec records, as a set of comparison tables; [Iceberg table spec versions](/wiki/Iceberg_table_spec_versions) gives the overview of all versions, including the proposed version 4.
+
+## Summary
+
+| Area | Version 2 | Version 3 |
+|---|---|---|
+| Spec title | Row-level Deletes | Extended Types and Capabilities |
+| New types | None | `variant`, `geometry`, `geography`, `unknown`, `timestamp_ns`, `timestamptz_ns` |
+| Column defaults | Not supported | `initial-default` and `write-default` |
+| Type promotion | `int` to `long`, `float` to `double`, wider decimal precision | Adds `unknown` to any type, `date` to `timestamp` or `timestamp_ns` |
+| Position deletes | Position delete files | [Deletion vectors](/wiki/Iceberg_deletion_vectors); new position delete files not allowed |
+| Equality deletes | Equality delete files | Unchanged |
+| Row lineage | None | Required: `_row_id`, `_last_updated_sequence_number`, `next-row-id` |
+| Partition and sort fields | `source-id` | `source-id`, or `source-ids` for multi-argument transforms |
+| Unknown partition transforms | Readers should ignore them | Readers must ignore them |
+| Encryption keys in metadata | None | `encryption-keys` list; snapshot `key-id` |
+
+<Ref name="spec" />
+
+## Types and schemas
+
+| Change | Version 2 | Version 3 |
+|---|---|---|
+| Primitive types | 14 types, from `boolean` to `binary` | Adds `unknown`, `timestamp_ns`, `timestamptz_ns`, `geometry(C)` and `geography(C, A)` |
+| Semi-structured types | None | `variant`, defined by the Parquet project's Variant encoding |
+| Defaults | No | `initial-default` for rows written before a field was added; `write-default` for new rows that omit it |
+| Types that must default to null | Not applicable | `unknown`, `variant`, `geometry`, `geography` |
+| Promotions | `int`→`long`, `float`→`double`, `decimal(P,S)`→`decimal(P',S)` with P' > P | All of v2, plus `unknown`→any type and `date`→`timestamp` or `timestamp_ns`; a `date` partition source cannot be promoted if its transform would then give a different value |
+| File representation | | `variant` is a group, record or struct of `metadata` and `value` in Parquet, Avro and ORC (shredding only in Parquet); `geometry` and `geography` are WKB binary; `unknown` is omitted from data files |
+
+<Ref name="spec" />
+
+Using a v3 type in a v1 or v2 table can break forward compatibility, because older readers do not know it.<Ref name="spec" />
+
+## Partitioning and sorting
+
+| Change | Version 2 | Version 3 |
+|---|---|---|
+| `source-id` in partition and sort field JSON | Required | Optional; written for single-argument transforms |
+| `source-ids` | Not present | Optional; written only for multi-argument transforms |
+| Partition fields with unknown transforms | Readers should ignore them when filtering | Readers are required to ignore them when filtering |
+| Transforms on new types | | `bucket`, `year`, `month`, `day` and `hour` accept `timestamp_ns` and `timestamptz_ns`; `identity` accepts any primitive except `geometry` and `geography` |
+
+<Ref name="spec" /> The 1.12.0 spec defines no multi-argument transform; see [Iceberg multi-argument transforms](/wiki/Iceberg_multi-argument_transforms).
+
+## Row-level deletes
+
+| Change | Version 2 | Version 3 |
+|---|---|---|
+| Position deletes | Position delete files (`file_path`, `pos`, optional `row`) | Deletion vectors: `deletion-vector-v1` blobs in Puffin files |
+| Adding position delete files | Allowed | Not allowed; existing ones from v2 stay valid |
+| Deletes per data file | Any number of position delete files | At most one deletion vector per data file in a snapshot |
+| Merging | Not required | Writers must merge new deletes with the existing vector and with v2 position delete files |
+| Reader shortcut | | Position delete files can be ignored for a data file that has a deletion vector |
+| `referenced_data_file` (143) | Optional, for a position delete file that covers one data file | Required for deletion vectors |
+| `content_offset` (144), `content_size_in_bytes` (145) | Not present | Offset and length of a deletion vector blob; must match the Puffin footer |
+| `file_format` for delete files | `avro`, `orc` or `parquet` | Also `puffin` |
+| Removing a data file | | Its deletion vector must also be removed from delete manifests |
+
+<Ref name="spec" /><Ref name="puffin" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/puffin-spec.md" title="Puffin file format (format/puffin-spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Row lineage
+
+| Field | Where | Version 3 rule |
+|---|---|---|
+| `next-row-id` | Table metadata | Required; higher than every assigned row ID; set to 0 on upgrade |
+| `first-row-id` | Snapshot | Required; the table's `next-row-id` at each commit attempt |
+| `added-rows` | Snapshot | Required; upper bound of rows assigned IDs in the snapshot |
+| `first_row_id` (520) | Manifest list entry | Optional; assigned to new data manifests; always null for delete manifests |
+| `first_row_id` (142) | Data file | Optional; null for new files, inherited from the manifest; always null for delete files |
+| `_row_id`, `_last_updated_sequence_number` | Rows | Reserved field IDs 2147483540 and 2147483539; null in new files and inherited on read; copied when a row moves to a new file |
+
+None of these fields exist in v2. In v3, writers must maintain them for all new rows, and rows changed through equality deletes are treated as removed and re-added.<Ref name="spec" /> See [Iceberg row lineage](/wiki/Iceberg_row_lineage).
+
+## Encryption
+
+| Field | Where | Version 2 | Version 3 |
+|---|---|---|---|
+| `encryption-keys` | Table metadata | Not present | Optional list of `key-id`, `encrypted-key-metadata`, `encrypted-by-id` and `properties` |
+| `key-id` | Snapshot | Not present | Optional; the key that encrypts the manifest list key metadata |
+| `key_metadata` (131, 519), `key-metadata` | Data file, manifest list entry, statistics file | Optional | Optional (unchanged) |
+
+<Ref name="spec" /> See [Iceberg table encryption](/wiki/Iceberg_table_encryption).
+
+## Statistics and metrics
+
+| Change | Version 2 | Version 3 |
+|---|---|---|
+| `distinct_counts` (111) in `data_file` | Optional, deprecated ("do not write") | Not part of the v3 schema |
+| Bounds for `geometry` and `geography` | Not applicable | Bounding-box points with X, Y and optional Z and M; for `geography`, xmin may be greater than xmax, in which case the box wraps around in X |
+| Bounds for `variant` | Not applicable | Variant objects keyed by normalized JSON path |
+| Partition statistics delete counts (fields 6 to 9) | Optional | Required |
+| Partition statistics `dv_count` (13) | Not present | Required |
+
+<Ref name="spec" /> See [Iceberg partition statistics](/wiki/Iceberg_partition_statistics).
+
+## Reading and writing across versions
+
+- **Format version check.** Implementations must throw an exception if a table's version is higher than they support.<Ref name="spec" />
+- **Defaults and old readers.** A table with `initial-default` reads correctly in an older reader only if the default is null for every optional field; otherwise the old reader fills optional columns with null, and fails on required fields filled by `initial-default`. `write-default` is forward compatible, but old writers fail because the field is missing.<Ref name="spec" />
+- **No current snapshot.** The Java reference implementation writes `-1` for "no current snapshot" in v1 and v2 tables, and writes `null` instead for v3 and later; the spec notes that other implementations can accept `-1` as `null`.<Ref name="spec" />
+- **Upgrades.** Existing v2 position delete files stay valid after an upgrade. Rows in snapshots from before the upgrade have no row IDs, and v2 position delete files are merged into deletion vectors over time.<Ref name="spec" /> See [Upgrading Iceberg tables to v3](/wiki/Upgrading_Iceberg_tables_to_v3).
+
+## See also
+
+- [Iceberg table spec versions](/wiki/Iceberg_table_spec_versions)
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+- [Upgrading Iceberg tables to v3](/wiki/Upgrading_Iceberg_tables_to_v3)
+- [Iceberg v3 engine support](/wiki/Iceberg_v3_engine_support)
+
+## References
+
+<References />

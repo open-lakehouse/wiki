@@ -1,0 +1,70 @@
+---
+title: Iceberg unknown type
+description: In Apache Iceberg format version 3, unknown is a primitive type for a column whose real type is not yet known. An unknown column must be optional, is always null, is never stored in data files, and can later be promoted to any type.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Primitive Types, Default values, Schema Evolution, Appendix A, Appendix B, Appendix C, Appendix D, Appendix E), Schema.java and spark-getting-started.md at apache-iceberg-1.12.0, the Iceberg releases page (1.8.0 to 1.10.0) and PR 13445, the Trino 484 Iceberg connector docs, PyIceberg 0.12.0 api.md, datatypes.rs in iceberg-rust 0.11.0, and the DuckDB 1.5.3 Iceberg blog post
+infobox:
+  type: concept
+  also_known_as: UnknownType; null type
+  field: Table formats
+  introduced: "[Iceberg format version 3](/wiki/Iceberg_format_version_3)"
+  key_parts: Optional only, null defaults, omitted from data files, promotable to any type
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Java library (API from 1.8.0), [Trino](/wiki/Trino), [PyIceberg](/wiki/PyIceberg)"
+  related: "[Iceberg schema evolution](/wiki/Iceberg_schema_evolution), [Iceberg format version 3](/wiki/Iceberg_format_version_3), [Logical type](/wiki/Logical_type)"
+navbox: true
+---
+
+In [Apache Iceberg](/wiki/Apache_Iceberg) [format version 3](/wiki/Iceberg_format_version_3), **`unknown`** is a primitive type for a column whose more specific type is not yet known; the spec describes it as the "default / null column type".<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> An `unknown` column must be optional, holds only nulls, and is never written to data files. Because v3 allows `unknown` to be [promoted](/wiki/Iceberg_schema_evolution) to any type, such a column can take a concrete type later without rewriting data.<Ref name="spec" />
+
+## Why it exists
+
+Many engines and libraries have a type for a column that holds only nulls, and `unknown` gives Iceberg a type to map it to. The Iceberg Spark integration maps `unknown` to Spark's `null` type, and PyIceberg maps it to and from the PyArrow `pa.null()` type.<Ref name="sparktypes" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-getting-started.md" title="Spark Getting Started (docs/docs/spark-getting-started.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pyapi" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/mkdocs/docs/api.md" title="Python API (mkdocs/docs/api.md at pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> An `unknown` field has a name and field ID like any other, and the rule that it can be promoted to any type lets the column take a concrete type later.<Ref name="spec" />
+
+## Rules
+
+The spec sets the following rules for `unknown`:<Ref name="spec" />
+
+- **Optional only.** An `unknown` field must be optional.
+- **Null defaults.** Its `initial-default` and `write-default` must be null; non-null defaults are invalid. The same rule applies to `variant`, `geometry` and `geography`.
+- **Not stored.** It is omitted from Parquet and ORC data files, and in Avro it is `null` or omitted. A reader must ignore any column it finds for an `unknown` field and return nulls.
+- **No single-value serialization.** The binary single-value encoding used for bounds and partition values does not support `unknown`, so the type has no column bounds.
+- **No bucketing.** `unknown` is not a valid source for the `bucket` transform; Appendix B notes that its hash would always be null if that changed.
+- **JSON name.** In a schema, the type is serialized as the string `"unknown"`.
+
+## Promotion
+
+From version 3, `unknown` can be promoted to any type. It is the only type with that rule; the other v3 promotions are `int` to `long`, `float` to `double`, wider decimal precision, and `date` to `timestamp` or `timestamp_ns`.<Ref name="spec" /> Promotion is safe because no data file holds a value for the column. Files written while the column was `unknown` have no column for it, so after promotion they read as null, like any optional field missing from a file.<Ref name="spec" />
+
+```text
+Schema 0:  3: optional unknown   tag
+Schema 1:  3: optional string    tag    -- promoted; older files read tag as null
+```
+
+## Format version
+
+`unknown` is one of six types added in v3, with `variant`, `geometry`, `geography`, `timestamp_ns` and `timestamptz_ns`.<Ref name="spec" /> The Iceberg Java library rejects a schema that uses any of them in a v1 or v2 table, with the error that the type "is not supported until v3".<Ref name="schemajava" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/api/src/main/java/org/apache/iceberg/Schema.java" title="Schema.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Support
+
+| Implementation | Support for `unknown` | Source |
+|---|---|---|
+| Iceberg Java | `UnknownType` in the API from 1.8.0; core, Parquet and ORC support in 1.9.0 | Release notes<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| Iceberg Spark integration | Read and write in 1.10.0; maps to Spark `null` on Spark 4.0 and later | PR 13445 and the Spark type table<Ref name="pr13445" url="https://github.com/apache/iceberg/pull/13445" title="Spark: Read/Write UnknownType (#13445)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="sparktypes" /> |
+| Iceberg Flink integration | Avro and Parquet support in 1.9.0 | Release notes<Ref name="releases" /> |
+| [Trino](/wiki/Trino) 484 | `UNKNOWN`, for v3 tables only | Connector docs<Ref name="trino" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-10" /> |
+| [PyIceberg](/wiki/PyIceberg) 0.12.0 | `UnknownType`, mapped to `pa.null()`, format version 3 only | API docs<Ref name="pyapi" /> |
+| [iceberg-rust](/wiki/Iceberg-rust) 0.11.0 | No `unknown` variant in its primitive types | Source<Ref name="rust" url="https://github.com/apache/iceberg-rust/blob/v0.11.0/crates/iceberg/src/spec/datatypes.rs" title="datatypes.rs (iceberg-rust v0.11.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| [DuckDB](/wiki/DuckDB) 1.5.3 | Not yet supported in the Iceberg extension | DuckDB blog<Ref name="duck" url="https://duckdb.org/2026/05/29/new-iceberg-features.html" title="New DuckDB-Iceberg Features in v1.5.3" publisher="DuckDB Foundation" date="2026-05-29" accessDate="2026-12-10" /> |
+
+## See also
+
+- [Iceberg schema evolution](/wiki/Iceberg_schema_evolution)
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+- [Iceberg v2 vs v3](/wiki/Iceberg_v2_vs_v3)
+- [Default column values](/wiki/Default_column_values)
+
+## References
+
+<References />

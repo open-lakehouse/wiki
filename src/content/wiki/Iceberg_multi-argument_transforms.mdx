@@ -1,0 +1,81 @@
+---
+title: Iceberg multi-argument transforms
+description: Iceberg format version 3 lets a partition field or sort field name several source columns through a source-ids list, for transforms that take more than one argument. As of Iceberg 1.12.0 the spec defines no such transform and the Java library does not read source-ids.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Partitioning, Partition Transforms, Sorting, Schema Evolution, Appendix C Partition Specs and Sort Orders, Appendix E), PartitionSpecParser.java and SortOrderParser.java at apache-iceberg-1.12.0, apache/iceberg PRs 8259, 8579, 9661, 9662, 12161, 12644, 12897 and 12948, the Iceberg releases page (1.9.0), and partitioning.py and sorting.py in PyIceberg 0.12.0
+infobox:
+  type: concept
+  also_known_as: Multi-arg transforms; source-ids
+  field: Table formats
+  introduced: "[Iceberg format version 3](/wiki/Iceberg_format_version_3) (metadata field only)"
+  key_parts: source-ids in partition fields and sort fields; source-id for single-argument transforms
+  implementations: None as of Iceberg 1.12.0
+  related: "[Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning), [Iceberg sort order](/wiki/Iceberg_sort_order), [Iceberg partition evolution](/wiki/Iceberg_partition_evolution)"
+navbox: true
+---
+
+<Status state="active">The `source-ids` field is part of the adopted format version 3 spec, and no release deprecates it. As of Iceberg 1.12.0, though, the spec's transform table defines no transform that takes more than one argument, the Java library reads and writes only `source-id`, and the pull request that adds `source-ids` to the Java partition spec (apache/iceberg#12897) is still open.<Ref name="pr12897" url="https://github.com/apache/iceberg/pull/12897" title="Core: Implement source-ids to deal with multi arguments transforms (#12897)" publisher="GitHub" accessDate="2026-12-10" /></Status>
+
+In [Apache Iceberg](/wiki/Apache_Iceberg), a **multi-argument transform** is a partition or sort transform that is computed from more than one source column. [Format version 3](/wiki/Iceberg_format_version_3) prepares the metadata for them: a partition field or sort field may list its source columns in a `source-ids` array instead of naming one column in `source-id`.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The spec lists multi-argument transforms among the six v3 additions, but its transform table does not yet define any transform that takes more than one column.<Ref name="spec" />
+
+## What the spec defines
+
+A partition field has a source column ID or a list of source column IDs, a partition field ID, a transform and a name; a sort field likewise has a source column ID or a list, a transform, a direction and a null order.<Ref name="spec" /> The JSON serialization has one rule for both:<Ref name="spec" />
+
+| Field | v1 | v2 | v3 | Written when |
+|---|---|---|---|---|
+| `source-id` | required | required | optional | The transform takes one argument |
+| `source-ids` | | | optional | The transform takes more than one argument |
+
+For a single-argument transform only `source-id` is written, and for a multi-argument transform only `source-ids`.<Ref name="spec" /> The source columns must be primitive types and cannot be inside a map or list, though they may be nested in a struct. The type-promotion rule also names both fields: a column referenced by `source-id` or `source-ids` cannot be promoted if the partition transform would give a different result for the promoted type.<Ref name="spec" />
+
+The transform table in the 1.12.0 spec lists `identity`, `bucket[N]`, `truncate[W]`, `year`, `month`, `day`, `hour` and `void`, all of which take one source column.<Ref name="spec" />
+
+## Unknown transforms
+
+A partition spec that uses a transform a reader does not know must still be readable in v3. In v1 and v2 readers should ignore partition fields with unknown transforms when filtering files; version 3 makes this required.<Ref name="spec" /> For an unknown transform, the inclusive projection of a filter is `true`, so no files are skipped on that field, but its values still count when comparing partitions for delete files.<Ref name="spec" /> Writers must not commit data with a spec that contains an unknown transform.<Ref name="spec" />
+
+## History
+
+| Date | Change |
+|---|---|
+| August 2023 | A pull request for an initial multi-argument `bucket` in the Java core is opened; it was closed without merging in September 2024.<Ref name="pr8259" url="https://github.com/apache/iceberg/pull/8259" title="core: initial support of multi-arg bucket (#8259)" publisher="GitHub" accessDate="2026-12-10" /> |
+| January 2024 | Multi-argument transform support is added to the spec.<Ref name="pr8579" url="https://github.com/apache/iceberg/pull/8579" title="Spec: add multi-arg transform support (#8579)" publisher="GitHub" accessDate="2026-12-10" /> |
+| February 2024 | The spec clarifies how multi-argument transforms behave in each format version.<Ref name="pr9661" url="https://github.com/apache/iceberg/pull/9661" title="Spec: Clarify multi-arg transform behavior for different versions (#9661)" publisher="GitHub" accessDate="2026-12-10" /> A Java pull request proposing a z-order transform as the first multi-argument transform is opened; it was closed without merging in October 2024.<Ref name="pr9662" url="https://github.com/apache/iceberg/pull/9662" title="API, Core: add multi-arg transform and add zOrder as the first one (#9662)" publisher="GitHub" accessDate="2026-12-10" /> |
+| February 2025 | `source-ids` is removed from the v1 and v2 columns of the spec.<Ref name="pr12161" url="https://github.com/apache/iceberg/pull/12161" title="spec: Remove source-ids for V{1,2} tables (#12161)" publisher="GitHub" accessDate="2026-12-10" /> |
+| April 2025 | The spec allows `source-id` in v3, so single-argument fields keep the old form (listed in the Iceberg 1.9.0 release notes).<Ref name="pr12644" url="https://github.com/apache/iceberg/pull/12644" title="Spec: Allow the use of source-id in V3 (#12644)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="releasestag" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/site/docs/releases.md" title="Releases (site/docs/releases.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Java pull request to implement `source-ids` is opened.<Ref name="pr12897" /> |
+| May 2025 | A misleading statement about `source-ids` is removed from the spec.<Ref name="pr12948" url="https://github.com/apache/iceberg/pull/12948" title="Spec: Remove misleading statement about source-ids (#12948)" publisher="GitHub" accessDate="2026-12-10" /> |
+
+## Implementation status
+
+- **Iceberg Java 1.12.0.** `PartitionSpecParser` and `SortOrderParser` write `source-id` and read it as a required field; neither handles `source-ids`.<Ref name="psparser" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/PartitionSpecParser.java" title="PartitionSpecParser.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="soparser" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/SortOrderParser.java" title="SortOrderParser.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The open pull request would store source IDs as a list internally and accept either JSON form.<Ref name="pr12897" />
+- **PyIceberg 0.12.0.** A partition or sort field with a one-element `source-ids` list is read as `source-id`; a longer list is rejected with "Multi argument transforms are not yet supported".<Ref name="pypart" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyiceberg/partitioning.py" title="partitioning.py (pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pysort" url="https://github.com/apache/iceberg-python/blob/pyiceberg-0.12.0/pyiceberg/table/sorting.py" title="sorting.py (pyiceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Example
+
+A v3 partition spec in table metadata, with a single-argument field in the form every current writer uses and a hypothetical multi-argument field in the form the spec reserves. The transform name `example_transform` is a placeholder, not a defined transform.
+
+```json
+{
+  "spec-id": 1,
+  "fields": [
+    { "source-id": 4, "field-id": 1000, "name": "ts_day", "transform": "day" },
+    { "source-ids": [2, 3], "field-id": 1001, "name": "xy", "transform": "example_transform" }
+  ]
+}
+```
+
+Under the v3 rules, a reader that does not know `example_transform` must still read the table and ignore the `xy` field when filtering files.<Ref name="spec" />
+
+## See also
+
+- [Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning)
+- [Iceberg partition evolution](/wiki/Iceberg_partition_evolution)
+- [Iceberg sort order](/wiki/Iceberg_sort_order)
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+
+## References
+
+<References />

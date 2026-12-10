@@ -1,0 +1,91 @@
+---
+title: Iceberg sequence numbers
+description: In Apache Iceberg, a sequence number is a monotonically increasing number assigned to each commit. Every data and delete file carries a data sequence number and a file sequence number, which decide which deletes apply to which files and feed row lineage in format version 3.
+categories: [Concepts, Glossary terms, Table formats]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Sequence Numbers, Manifest Entry Fields, Sequence Number Inheritance, Snapshots, Manifest Lists, Scan Planning, Table Metadata Fields, Row Lineage, Appendix E) and spark-procedures.md at apache-iceberg-1.12.0 (rewrite_data_files options)
+infobox:
+  type: concept
+  also_known_as: Data sequence number; file sequence number
+  field: Table formats
+  introduced: Iceberg format version 2
+  key_parts: last-sequence-number, snapshot sequence-number, manifest sequence_number and min_sequence_number, entry sequence_number and file_sequence_number
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg)"
+  related: "[Iceberg snapshot](/wiki/Iceberg_snapshot), [Iceberg manifest file](/wiki/Iceberg_manifest_file), [Iceberg deletion vectors](/wiki/Iceberg_deletion_vectors), [Iceberg row lineage](/wiki/Iceberg_row_lineage)"
+navbox: true
+---
+
+In [Apache Iceberg](/wiki/Apache_Iceberg), a **sequence number** is a monotonically increasing number assigned to every successful commit, which records the relative age of the table's data and delete files.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Sequence numbers were added in format version 2 together with row-level deletes, because a delete must apply to rows written before it and not to rows written after it.<Ref name="spec" /> Each file carries two of them, a data sequence number and a file sequence number, and in [format version 3](/wiki/Iceberg_format_version_3) the data sequence number also becomes a row's `_last_updated_sequence_number` for [row lineage](/wiki/Iceberg_row_lineage).<Ref name="spec" />
+
+## Where sequence numbers are stored
+
+| Level | Field | Meaning |
+|---|---|---|
+| Table metadata | `last-sequence-number` | The highest sequence number assigned so far |
+| Snapshot | `sequence-number` | The sequence number of the commit that created the snapshot |
+| Manifest list entry | `sequence_number` | The sequence number when the manifest was added to the table |
+| Manifest list entry | `min_sequence_number` | The lowest data sequence number of the live files in the manifest |
+| Manifest entry | `sequence_number` | The file's **data sequence number** |
+| Manifest entry | `file_sequence_number` | The file's **file sequence number** |
+
+<Ref name="spec" />
+
+All of these are required in v2 and v3 metadata except the two manifest entry fields, which may be null so that they can be inherited. When v1 metadata is read, sequence numbers default to 0.<Ref name="spec" />
+
+## Data and file sequence numbers
+
+The two per-file numbers usually match, but they mean different things.<Ref name="spec" />
+
+- The **data sequence number** is the relative age of the file's content. It is used to decide which delete files apply to a data file, and it must never change after the file is added.
+- The **file sequence number** is the sequence number of the snapshot that added the file. It also never changes, but it cannot be used to prune delete files, because the file's data may be older than the commit that added it.
+
+They differ when a commit adds a file whose rows logically belong to an older point in the table's history. The spec allows a writer to set an older data sequence number explicitly in that case, while the file sequence number is always the new commit's.<Ref name="spec" /> Compaction is the common example. The Spark `rewrite_data_files` procedure has the option `use-starting-sequence-number`, default `true`, which gives the rewritten files the sequence number of the snapshot at the start of compaction instead of the new snapshot's.<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Equality deletes committed while the compaction ran then still apply to the rewritten files, as they would have to the originals.
+
+## Inheritance
+
+A commit's sequence number is assigned optimistically when its snapshot is created, and is assigned again if the commit fails and is retried.<Ref name="spec" /> To avoid rewriting files on every retry, new manifest entries store `null` in place of the sequence numbers, and readers replace the null with the manifest's `sequence_number` from the manifest list. A retry then only rewrites the manifest list, which has to be rewritten anyway.<Ref name="spec" />
+
+Inheritance applies only to entries with status `ADDED`. When an existing file is written into a new manifest, or marked deleted, both numbers must be written explicitly with the values the file already had, so they never change once inherited.<Ref name="spec" /> Format version 3 uses the same mechanism to assign row IDs through `first_row_id`; see [Iceberg row lineage](/wiki/Iceberg_row_lineage).<Ref name="spec" />
+
+## Which deletes apply to which files
+
+Scan planning compares the data sequence numbers of data files and delete files:<Ref name="spec" />
+
+| Delete type | Applies to a data file when the data file's data sequence number is | Other conditions |
+|---|---|---|
+| [Deletion vector](/wiki/Iceberg_deletion_vectors) (v3) | Less than or equal to the vector's | Same path as `referenced_data_file`; same partition |
+| [Position delete file](/wiki/Iceberg_position_delete) | Less than or equal to the delete file's | Same partition; same path if `referenced_data_file` is set; no deletion vector for the data file |
+| [Equality delete file](/wiki/Iceberg_equality_delete) | Strictly less than the delete file's | Same partition, or the delete file is unpartitioned (a global delete) |
+
+The spec gives the reason for the "or equal" in the position delete rules: position deletes, as vectors or files, must apply to data files from the same commit, so that a commit can delete rows it added itself. Equality deletes, with their strict comparison, never apply to data files from their own commit.<Ref name="spec" />
+
+The manifest list's `min_sequence_number` lets a planner skip work: if a delete manifest's files are all older than the data in question, they cannot apply.<Ref name="spec" />
+
+## Role in row lineage
+
+In a v3 table, a row whose `_last_updated_sequence_number` is null in the data file reads as the file's data sequence number. When a writer copies an unchanged row into a new file, as compaction does, it copies the row's existing value, so the row keeps the sequence number of the commit that last changed it. When it modifies a row, it writes null, so the row inherits the new commit's number.<Ref name="spec" /> Rows updated through equality deletes are treated as removed and re-added.<Ref name="spec" />
+
+## Example
+
+A v2 or v3 table goes through three commits:
+
+| Commit | Sequence number | Adds | Applies to |
+|---|---|---|---|
+| 1 | 1 | Data file A | |
+| 2 | 2 | Data file B and an equality delete `id = 7` | A (1 is less than 2), not B (2 is not less than 2) |
+| 3 | 3 | A deletion vector for B (v3) or a position delete file for B (v2) | B (2 is less than or equal to 3) |
+
+If a compaction that started at sequence number 1 rewrites A into A′ and commits as sequence number 4 with `use-starting-sequence-number`, A′ gets data sequence number 1 and file sequence number 4, so the equality delete from commit 2 still applies to it.<Ref name="spec" /><Ref name="procs" />
+
+## See also
+
+- [Iceberg snapshot](/wiki/Iceberg_snapshot)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Iceberg row lineage](/wiki/Iceberg_row_lineage)
+- [Iceberg deletion vectors](/wiki/Iceberg_deletion_vectors)
+- [Iceberg equality delete](/wiki/Iceberg_equality_delete)
+
+## References
+
+<References />
