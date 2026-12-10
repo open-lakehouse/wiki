@@ -1,0 +1,85 @@
+---
+title: spark-connect-jni
+description: spark-connect-jni is an experimental, unpublished Rust crate in apache/spark-connect-rust that embeds the Rust Spark Connect server frontend in a Spark JVM through JNI, with a Java adapter that plans and executes queries with Spark.
+categories: [Apache Spark, Experimental]
+verified:
+  date: "2026-12-10"
+  against: crates/spark-connect-server/README.md, crates/spark-connect-server/jni/Cargo.toml, the Java adapter sources under crates/spark-connect-server/jvm and the workspace Cargo.toml of apache/spark-connect-rust at master commit 728281b69c0f85b05eb7657a8f693c107bb6a393; SECURITY.md at the same commit; SPARK-61384 in the ASF JIRA; the v4.3.0 tag; crates.io (no spark-connect-jni or apache-spark-connect-jni crate)
+infobox:
+  type: software
+  name: spark-connect-jni
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation)"
+  written_in: Rust, Java, C
+  type_of: JNI host for an embedded Spark Connect server (experimental)
+  license: Apache License 2.0
+  repo: "[apache/spark-connect-rust](https://github.com/apache/spark-connect-rust/tree/master/crates/spark-connect-server/jni)"
+  related: "[spark-connect-server (Rust)](</wiki/Spark-connect-server_(Rust)>), [spark-connect-rust](/wiki/Spark-connect-rust), [Spark Connect server](/wiki/Spark_Connect_server)"
+navbox: true
+---
+
+<Status state="experimental">The README describes the embedded server as a prototype and a work in progress for local trusted workloads, and SPARK-61384 added it as experimental and opt-in. It is not in any release: the crate is absent from the v4.3.0 tag, sets `publish = false`, has its own version 0.1.0, and its JARs are development CI artifacts with no Maven Central publication. The JIRA fix version is the unreleased `connect-rust-4.4.0`. It is not deprecated.<Ref name="readme" url="https://github.com/apache/spark-connect-rust/blob/728281b69c0f85b05eb7657a8f693c107bb6a393/crates/spark-connect-server/README.md" title="crates/spark-connect-server/README.md (master, commit 728281b)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="jira" url="https://issues.apache.org/jira/browse/SPARK-61384" title="SPARK-61384: Add experimental embedded Rust Spark Connect server with Spark JVM engine" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /></Status>
+
+**spark-connect-jni** is an experimental Rust crate in the [spark-connect-rust](/wiki/Spark-connect-rust) repository that embeds the Rust [Spark Connect](/wiki/Spark_Connect) server frontend, [spark-connect-server](</wiki/Spark-connect-server_(Rust)>), inside a Spark JVM through the Java Native Interface (JNI). It builds the native library that the JVM loads, and comes with a Java adapter that calls Spark's planning and execution APIs in the same process.<Ref name="readme" /><Ref name="cargo" url="https://github.com/apache/spark-connect-rust/blob/728281b69c0f85b05eb7657a8f693c107bb6a393/crates/spark-connect-server/jni/Cargo.toml" title="crates/spark-connect-server/jni/Cargo.toml (master, commit 728281b)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The result is a Spark Connect endpoint whose gRPC listener and protocol state are in Rust while Spark does the query work. The crate exists only on the master branch.
+
+## How the Rust frontend and the JVM divide the work
+
+In this design, Rust owns request decoding, protocol sessions, operation IDs, response framing and stream lifetimes. The Java side is an execution backend reached through an in-process engine interface; Spark Connect service requests, responses and operation registries are not passed to Java.<Ref name="readme" /> SPARK-61384 states the same split and notes that the design does not forward traffic to a second Spark Connect listener.<Ref name="jira" />
+
+For each query, the frontend sends the serialized `Relation` message across JNI. The Java adapter decodes it with Spark's own protobuf classes and builds a Catalyst plan with `SparkConnectPlanner`, and Spark executes that plan in the JVM that hosts the Rust listener. Results come back across JNI as Arrow data; Arrow IPC payloads returned through JNI are capped at 64 MiB. The adapter JAR must also be on the executors, where its Java code converts result rows to Arrow. Executors do not load the native library.<Ref name="readme" />
+
+The Java classes are in the package `org.apache.spark.sql.connect.nativebridge.engine`. They include `EmbeddedSparkEngine` (the launcher's main class), `NativeEngineServer` (the server handle that a host creates), `SparkJvmEngine`, `ArrowPartitionConverter` and `NativeLibraryLoader`.<Ref name="java" url="https://github.com/apache/spark-connect-rust/tree/728281b69c0f85b05eb7657a8f693c107bb6a393/crates/spark-connect-server/jvm/src/main/java/org/apache/spark/sql/connect/nativebridge/engine" title="Java adapter sources (master, commit 728281b)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Requirements and compatibility
+
+| Requirement | Value stated in the README |
+|---|---|
+| Rust | 1.88 or newer, with `protoc` 3.15 or newer |
+| Java | JDK 21, with JNI headers; `JAVA_HOME` set |
+| Native toolchain | A C compiler with C11 and pthread support |
+| Operating system | macOS or Linux; Windows is not supported |
+| Spark | A compatible Spark assembly with the shaded Connect protobuf and gRPC jars; `SPARK_HOME` set |
+
+<Ref name="readme" />
+
+The workspace `Cargo.toml` also names JDK 21 as the validated adapter and CI baseline.<Ref name="workspace" url="https://github.com/apache/spark-connect-rust/blob/728281b69c0f85b05eb7657a8f693c107bb6a393/Cargo.toml" title="Cargo.toml (workspace, master, commit 728281b)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The README says the JNI implementation was developed and validated with a Spark `4.2.0-SNAPSHOT` build, Scala 2.13.17 and JDK 21.0.10, and depends on internal Spark APIs such as `SessionHolder`, `SparkConnectPlanner` and `QueryExecution`. It states that this validation does not establish compatibility with a Spark 4.3.0 assembly, and that other assemblies may need Java source changes.<Ref name="readme" />
+
+## What it supports
+
+The engine accepts a fixed list of relation types and their nested inputs, among them `RANGE`, `LOCAL_RELATION`, `SQL`, `PROJECT`, `FILTER`, `JOIN`, `SORT`, `AGGREGATE`, `SET_OP`, `WITH_COLUMNS`, `REPARTITION` and `READ` (named tables only). Writes, streaming execution and user-defined functions are out of scope, and SQL commands such as `SHOW`, `DESCRIBE`, `SET`, `USE` and `CACHE` are rejected. The README states that this is not full Spark SQL or Spark Connect parity.<Ref name="readme" />
+
+Each embedded engine has fixed capacities of 64 initialized JVM sessions and 64 active engine tasks, which are not configurable, and there is no idle session expiry. Exhausted capacity returns `RESOURCE_EXHAUSTED`.<Ref name="readme" />
+
+## Running it
+
+With `JAVA_HOME` and `SPARK_HOME` set, the native library is built with Cargo and started through a launcher script that compiles the Java adapter and runs `EmbeddedSparkEngine` with `spark-submit`. `SPARK_MASTER` defaults to `local[2]`. On Linux:<Ref name="readme" />
+
+```bash
+cargo build --release -p spark-connect-jni
+export NATIVE_LIBRARY="$PWD/target/release/libspark_connect_jni.so"
+crates/spark-connect-server/jvm/run-engine.sh "$NATIVE_LIBRARY" 127.0.0.1:15002
+
+# in another terminal
+SPARK_REMOTE=sc://127.0.0.1:15002 cargo run -p spark-connect-server --example rust_client
+```
+
+The README also shows a PySpark Connect client script that runs against the same endpoint. For deployment, a packaging script produces a shared adapter JAR and a native JAR per platform (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`). The native JAR carries version, ABI and SHA-256 metadata, which the loader checks before it extracts the library and calls `System.load`. Linux artifacts need glibc 2.35 or newer and macOS artifacts target macOS 11 or newer.<Ref name="readme" />
+
+## Security
+
+The repository's security policy says the embedded JVM server is for trusted local clients and query inputs. The launcher defaults to `127.0.0.1:15002`, and there is no authentication, authorization or TLS; client user and session identifiers are metadata, not verified identities. Queries run with the permissions and resource access of the hosting Spark process, and changing the listen address does not add network protection.<Ref name="security" url="https://github.com/apache/spark-connect-rust/blob/728281b69c0f85b05eb7657a8f693c107bb6a393/SECURITY.md" title="SECURITY.md (master, commit 728281b)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Performance measurements
+
+The README includes historical latency measurements comparing the JVM Spark Connect server with the embedded Rust server on one Linux ARM64 host, taken on 17 November 2026 with an earlier revision. It states that they used a different result-framing frontend, have not been reproduced with the current code, and do not establish its performance.<Ref name="readme" />
+
+## See also
+
+- [spark-connect-server (Rust)](</wiki/Spark-connect-server_(Rust)>)
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Spark Connect](/wiki/Spark_Connect)
+- [Apache Arrow](/wiki/Apache_Arrow)
+
+## References
+
+<References />
