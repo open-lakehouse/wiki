@@ -433,6 +433,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["DataFrame plotting API (PySpark)", "DataFrame plotting"],
       ["Structured logging (Spark)", "Structured logging"],
       ["Stored procedures (Spark SQL)", "Stored procedures"],
+      ["Table constraints (Spark SQL)", "Table constraints"],
     ],
   },
   {

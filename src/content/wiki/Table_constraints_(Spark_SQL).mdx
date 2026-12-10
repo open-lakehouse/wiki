@@ -1,0 +1,107 @@
+---
+title: Table constraints (Spark SQL)
+description: In Apache Spark SQL, table constraints are CHECK, PRIMARY KEY, UNIQUE and FOREIGN KEY rules declared on a Data Source V2 table; Spark enforces CHECK constraints on writes, while key constraints are informational.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (SqlBaseParser.g4, AstBuilder.scala, constraints.scala, ResolveTableConstraints.scala in analysis and util, connector/catalog/constraints/*.java, Table.java, TableInfo.java, TableChange.java, TableCatalogCapability.java, AlterTableExec.scala, ResolveSessionCatalog.scala, TableOutputResolver.scala, PreprocessTableInsertion, SQLConf.scala, error-conditions.json, CheckConstraintSuite.scala); SQLConf.scala at v4.2.0; JIRA SPARK-51207 and its subtasks (SPARK-51441, SPARK-51695, SPARK-51902, SPARK-51903, SPARK-51905, SPARK-52141, SPARK-52142, SPARK-52641, SPARK-55694) and SPARK-55716; the Spark 4.1.0 and 4.2.0 release notes; AbstractDeltaCatalog.scala and DeltaSqlBase.g4 at delta-io/delta v4.4.1; the Iceberg table spec, docs/docs/spark-ddl.md and the Spark 4.2 catalog classes at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: DSv2 constraints
+  field: SQL engines
+  introduced: "[Apache Spark](/wiki/Apache_Spark) 4.1.0"
+  key_parts: CHECK, PRIMARY KEY, UNIQUE, FOREIGN KEY, ENFORCED / NOT ENFORCED, RELY / NORELY, Table.constraints(), SUPPORT_TABLE_CONSTRAINT
+  related: "[Delta constraints](/wiki/Delta_constraints), [Data Source V2](/wiki/Data_Source_V2), [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>), [Schema enforcement](/wiki/Schema_enforcement)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark) SQL, **table constraints** are `CHECK`, `PRIMARY KEY`, `UNIQUE` and `FOREIGN KEY` rules declared on a [Data Source V2](/wiki/Data_Source_V2) table with `CREATE TABLE` or `ALTER TABLE ... ADD CONSTRAINT`. Spark 4.1.0 added them (SPARK-51207, "SPIP: Constraints in DSv2").<Ref name="spip" url="https://issues.apache.org/jira/browse/SPARK-51207" title="SPARK-51207: SPIP: Constraints in DSv2" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Spark parses the constraints and passes them to the catalog, which stores them; Spark itself enforces `CHECK` constraints on writes, while key constraints are informational. Separately, `NOT NULL` is part of a column's type and is checked on inserts.
+
+## SQL syntax
+
+A constraint can be written after a column or as a separate table element, optionally named with `CONSTRAINT name`, and followed by characteristics:<Ref name="grammar" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+- `CHECK (boolean expression)`
+- `PRIMARY KEY` or `UNIQUE`, on a column or with a column list
+- `FOREIGN KEY (columns) REFERENCES table (columns)`, or `REFERENCES table` after a column
+- `ENFORCED` or `NOT ENFORCED`, and `RELY` or `NORELY`
+
+```sql
+CREATE TABLE cat.sales.orders (
+  order_id    BIGINT,
+  customer_id BIGINT,
+  amount      DECIMAL(10, 2),
+  CONSTRAINT orders_pk PRIMARY KEY (order_id) RELY,
+  CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id)
+    REFERENCES cat.sales.customers (customer_id),
+  CONSTRAINT positive_amount CHECK (amount > 0)
+);
+
+ALTER TABLE cat.sales.orders ADD CONSTRAINT small_amount CHECK (amount < 1000000);
+ALTER TABLE cat.sales.orders DROP CONSTRAINT IF EXISTS small_amount;
+```
+
+`ALTER TABLE ... DROP CONSTRAINT` accepts `IF EXISTS` and a trailing `RESTRICT` or `CASCADE`.<Ref name="grammar" /> An unnamed constraint gets a generated name: `<table>_pk` for a primary key, and `<table>_chk_`, `<table>_uniq_` or `<table>_<referenced table>_fk_` followed by a random seven-character suffix for the others.<Ref name="cons" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/constraints.scala" title="constraints.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A table can have at most one primary key, and declaring one in `CREATE TABLE` or `REPLACE TABLE` makes its columns `NOT NULL` (SPARK-52641).<Ref name="ast" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/parser/AstBuilder.scala" title="AstBuilder.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Since 4.1.2 and 4.2.0, constraints are rejected in `CREATE TABLE ... AS SELECT` and `REPLACE TABLE ... AS SELECT` (SPARK-55694).<Ref url="https://issues.apache.org/jira/browse/SPARK-55694" title="SPARK-55694: Block constraints in CTAS/RTAS" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+`DESCRIBE TABLE` (including `AS JSON`) and `SHOW CREATE TABLE` display a table's constraints.<Ref url="https://issues.apache.org/jira/browse/SPARK-52141" title="SPARK-52141: Display constraints in DESC TABLE and DESC TABLE AS JSON commands" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref url="https://issues.apache.org/jira/browse/SPARK-52142" title="SPARK-52142: Display table constraints in SHOW CREATE TABLE COMMAND" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Characteristics and defaults
+
+Each constraint has three properties: whether it is **enforced**, whether the optimizer may **rely** on it, and a **validation status** (valid, invalid or unvalidated) that the system manages.<Ref name="iface" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/constraints/Constraint.java" title="Constraint.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Spark 4.3 assigns them as follows when it turns a parsed constraint into a connector constraint:<Ref name="cons" />
+
+| Constraint | Default | Allowed characteristics | Validation status Spark sets |
+|---|---|---|---|
+| `CHECK` | Enforced, `NORELY` | `NOT ENFORCED` is rejected (SPARK-51905) | Valid |
+| `PRIMARY KEY` | Not enforced, `NORELY` | `ENFORCED` is rejected | Unvalidated |
+| `UNIQUE` | Not enforced, `NORELY` | `ENFORCED` is rejected | Unvalidated |
+| `FOREIGN KEY` | Not enforced, `NORELY` | `ENFORCED` is rejected | Unvalidated |
+
+A rejected characteristic fails with the error condition `UNSUPPORTED_CONSTRAINT_CHARACTERISTIC`.<Ref name="cons" /><Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The API documentation for the key constraints says that Spark does not enforce them but uses them for query optimization, checking `RELY` when their validity is unknown.<Ref name="pk" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/constraints/PrimaryKey.java" title="PrimaryKey.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+`UNIQUE` uses `NULLS DISTINCT` semantics: rows with a null in any unique column never count as duplicates, and `NULLS NOT DISTINCT` is not supported.<Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/constraints/Unique.java" title="Unique.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## How CHECK is enforced
+
+A `CHECK` condition is violated when it evaluates to `FALSE`, not when it is `NULL`. It must be deterministic and cannot contain subqueries or functions such as aggregates or UDFs.<Ref name="check" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/constraints/Check.java" title="Check.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+On every Data Source V2 write, an analyzer rule reads the `CHECK` constraints the table reports through `Table.constraints()` and adds a filter that fails the write with `CHECK_CONSTRAINT_VIOLATION` when a row violates one. The rule skips delete-only row-level operations, because a delete adds no rows.<Ref name="rtc" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/ResolveTableConstraints.scala" title="ResolveTableConstraints.scala, analysis (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="errors" /> Spark's tests cover violations on `INSERT`, `INSERT OVERWRITE`, `UPDATE` and `MERGE`.<Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/test/scala/org/apache/spark/sql/execution/command/v2/CheckConstraintSuite.scala" title="CheckConstraintSuite.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Adding a `CHECK` constraint with `ALTER TABLE` first scans the existing data; if any row violates it, the command fails with `NEW_CHECK_CONSTRAINT_VIOLATION` and the constraint is not added (SPARK-51903).<Ref name="alter" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/AlterTableExec.scala" title="AlterTableExec.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="errors" />
+
+## The connector API
+
+The constraint classes are in `org.apache.spark.sql.connector.catalog.constraints`, all marked "since 4.1.0": the `Constraint` interface, and `Check`, `PrimaryKey`, `Unique` and `ForeignKey`, each built with a static builder such as `Constraint.check(name)`.<Ref name="iface" /> A `Check` always carries its condition as Spark SQL text (`predicateSql()`) and, when it can be translated, also as a V2 `Predicate`.<Ref name="check" />
+
+A catalog opts in by declaring the capability `TableCatalogCapability.SUPPORT_TABLE_CONSTRAINT`. Without it, `CREATE TABLE`, `REPLACE TABLE` and `ALTER TABLE ADD` or `DROP CONSTRAINT` fail during analysis.<Ref name="cap" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/TableCatalogCapability.java" title="TableCatalogCapability.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/util/ResolveTableConstraints.scala" title="ResolveTableConstraints.scala, util (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The catalog receives constraints in `TableInfo.constraints()` at creation and as `TableChange.AddConstraint` or `TableChange.DropConstraint` afterwards, and reports them back from `Table.constraints()`, which by default returns an empty array.<Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/TableChange.java" title="TableChange.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/Table.java" title="Table.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Tables in the built-in session catalog that use Data Source V1 or Hive do not support these constraints: `ADD CONSTRAINT`, `DROP CONSTRAINT` and constraints in `CREATE TABLE` fail with an unsupported-operation error.<Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/catalyst/analysis/ResolveSessionCatalog.scala" title="ResolveSessionCatalog.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## NOT NULL
+
+`NOT NULL` is a property of the column, not one of the constraint objects above. For Data Source V2 writes, Spark wraps a nullable value written into a non-nullable column with a runtime null check, unless `spark.sql.storeAssignmentPolicy` is `LEGACY`.<Ref name="tor" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/TableOutputResolver.scala" title="TableOutputResolver.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Data Source V1 file tables (Parquet, ORC, JSON and others) silently accepted nulls into `NOT NULL` columns, because the schema was made nullable when the table was resolved (SPARK-55716).<Ref name="jira55716" url="https://issues.apache.org/jira/browse/SPARK-55716" title="SPARK-55716: V1 file-based DataSource writes silently accept null values into NOT NULL columns" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> Spark 4.2.0 added the check behind `spark.sql.fileSource.insert.enforceNotNull`, which defaults to `false` in 4.2.0 and in 4.3.0, so the old behavior remains the default. It applies to `INSERT INTO` and `INSERT OVERWRITE` on catalog tables, not to `df.write...save()` on a path.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="jira55716" /><Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## What is enforced, and by whom?
+
+| Rule | Spark 4.x on a DSv2 catalog with `SUPPORT_TABLE_CONSTRAINT` | Delta Lake | Apache Iceberg |
+|---|---|---|---|
+| `NOT NULL` | Spark checks on write, unless `storeAssignmentPolicy` is `LEGACY`<Ref name="tor" /> | Enforced by the Delta writer from the schema's `nullable` flag; see [Delta constraints](/wiki/Delta_constraints) | Required fields in the table schema<Ref name="icespec" url="https://iceberg.apache.org/spec/" title="Iceberg Table Spec" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| `CHECK` | Spark enforces on `INSERT`, `UPDATE` and `MERGE`; validated against existing rows when added<Ref name="rtc" /><Ref name="alter" /> | Enforced by Delta, with its own `ALTER TABLE ... ADD CONSTRAINT` command<Ref name="deltag4" url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/antlr4/io/delta/sql/parser/DeltaSqlBase.g4" title="DeltaSqlBase.g4 (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-10" /> | No `CHECK` constraint in the table spec |
+| `PRIMARY KEY`, `UNIQUE` | Stored and shown, not enforced; primary key columns become `NOT NULL`<Ref name="pk" /><Ref name="ast" /> | Not in the open source grammar, which accepts only `CHECK` after `ADD CONSTRAINT`<Ref name="deltag4" /> | Identifier fields name the columns that identify a row, but the spec says uniqueness "is not guaranteed or required" and is left to engines<Ref name="icespec" /> |
+| `FOREIGN KEY` | Stored and shown, not enforced<Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/constraints/ForeignKey.java" title="ForeignKey.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Not in the open source grammar or protocol | Not in the table spec |
+
+Whether Spark's own constraint DDL works on a table depends on the catalog. At Delta Lake v4.4.1, the Delta catalog's capabilities are default values, generated columns and identity columns, without `SUPPORT_TABLE_CONSTRAINT`; Delta's `CHECK` constraints go through Delta's SQL extension instead.<Ref url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/catalog/AbstractDeltaCatalog.scala" title="AbstractDeltaCatalog.scala (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-10" /><Ref name="deltag4" /> At Iceberg 1.12.0, the Spark 4.2 `SparkCatalog` declares no catalog capabilities, so it does not accept Spark constraint DDL; Iceberg sets identifier fields with `ALTER TABLE ... SET IDENTIFIER FIELDS`, which must be `NOT NULL` columns.<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.2/spark/src/main/java/org/apache/iceberg/spark/SparkCatalog.java" title="SparkCatalog.java, spark/v4.2 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## See also
+
+- [Delta constraints](/wiki/Delta_constraints)
+- [Data Source V2](/wiki/Data_Source_V2)
+- [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)
+- [Schema enforcement](/wiki/Schema_enforcement)
+- [Default column values](/wiki/Default_column_values)
+- [Stored procedures (Spark SQL)](</wiki/Stored_procedures_(Spark_SQL)>)
+
+## References
+
+<References />
