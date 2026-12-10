@@ -1,0 +1,127 @@
+---
+title: Spark Connect server configuration
+description: Spark Connect server configuration is the set of spark.connect.* Spark configuration keys that control a Spark Connect server, such as its gRPC port, message size limits, keepalive pings and the timeouts for idle sessions and operations.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala at tags v3.5.0, v4.0.0, v4.1.0, v4.2.0 and v4.3.0 (connector/connect path at v3.4.0); ConnectCommon.scala, SparkConnectService.scala, SparkConnectClient.scala, python/pyspark/sql/connect/client/core.py and sql/connect/docs/client-connection-string.md at v4.3.0; the Spark 4.3.0 configuration page; SPARK-58094
+infobox:
+  type: concept
+  also_known_as: spark.connect.* configuration
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 3.4.0
+  key_parts: gRPC binding and message size keys, keepalive keys, session and execution manager timeouts, client connection string parameters
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Spark Connect server](/wiki/Spark_Connect_server), [Spark Connect client](/wiki/Spark_Connect_client), [Spark configuration precedence](/wiki/Spark_configuration_precedence)"
+navbox: true
+---
+
+**Spark Connect server configuration** is the set of `spark.connect.*` Spark configuration keys that control a [Spark Connect server](/wiki/Spark_Connect_server), such as its gRPC port, message size limits, keepalive pings and the timeouts for idle sessions and operations.<Ref name="conf430" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The keys are defined in one Scala file of the server module. Most are static: they are read when the Spark driver that hosts the server starts, so they are set with `--conf` on `sbin/start-connect-server.sh` or in `spark-defaults.conf`, and a [Spark Connect client](/wiki/Spark_Connect_client) cannot change them. Some limits also exist on the client side, where they are set in the `sc://` connection string or in the client builder, and the two sides must agree for large messages to pass.
+
+## Static and runtime keys
+
+In the 4.3.0 source, each key is declared either with `buildStaticConf`, which makes it a static SQL configuration fixed at startup, or with `buildConf`, which makes it a runtime SQL configuration that a session can change.<Ref name="conf430" /> The binding, message size, keepalive, timeout and extension keys are static. The runtime keys include `spark.connect.ml.backend.classes`, `spark.connect.progress.reportInterval`, `spark.sql.connect.enrichError.enabled` and `spark.sql.connect.serverStacktrace.enabled`.<Ref name="conf430" />
+
+Keys marked `.internal()` in the source are left out of the public [configuration page](https://spark.apache.org/docs/4.3.0/configuration.html). They still work, but the project does not document them for users and may change them without notice.<Ref name="conf430" /><Ref name="confdoc" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The tables below mark each key as public or internal.
+
+## Network and message size keys
+
+| Key | Default (4.3.0) | Meaning | Since | Public or internal |
+|---|---|---|---|---|
+| `spark.connect.grpc.binding.address` | (none) | Address the gRPC server binds; without it, the server binds the port on all interfaces | 4.0.0 | Public |
+| `spark.connect.grpc.binding.port` | 15002 | Port the gRPC server binds | 3.4.0 | Public |
+| `spark.connect.grpc.port.maxRetries` | 0 | Retries on the next ports if the port is taken; 0 fails fast | 4.0.0 | Public |
+| `spark.connect.grpc.maxInboundMessageSize` | 134217728 (128 MiB) | Largest gRPC request the server accepts; larger requests fail | 3.4.0 | Public |
+| `spark.connect.grpc.arrow.maxBatchSize` | 134217728 (128 MiB) | Largest Arrow batch sent to the client; the server uses 70% of it because batch sizes are estimated | 3.4.0 | Public |
+| `spark.connect.grpc.maxMetadataSize` | 1024 bytes | Largest metadata field, for example in `ErrorInfo` error details | 4.0.0 | Public |
+| `spark.connect.grpc.marshallerRecursionLimit` | 1024 | Recursion limit when decoding nested protobuf messages | 3.5.0 | Internal |
+| `spark.connect.maxPlanSize` | 512 MiB | Largest decompressed plan the server will run | 4.1.0 | Internal |
+| `spark.connect.grpc.keepAlive.enabled` | true | Server sends HTTP/2 keepalive pings to find dead client connections | 4.3.0 | Public |
+| `spark.connect.grpc.keepAlive.time` | 60s | Idle time before the server sends a ping | 4.3.0 | Public |
+| `spark.connect.grpc.keepAlive.timeout` | 20s | Wait for a ping acknowledgement before the connection is treated as dead | 4.3.0 | Public |
+| `spark.connect.grpc.interceptor.classes` | (none) | `io.grpc.ServerInterceptor` classes run on every call, after authentication | 3.4.0 | Public |
+| `spark.connect.authenticate.token` | (none) | Pre-shared bearer token that clients must send | 4.0.0 | Internal |
+
+Sources for the table: the key definitions and their `version` fields in `Connect.scala`, the default constants in `ConnectCommon.scala`, and the server builder in `SparkConnectService.scala`.<Ref name="conf430" /><Ref name="common" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/common/config/ConnectCommon.scala" title="ConnectCommon.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="service" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectService.scala" title="SparkConnectService.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The token can also be given in the `SPARK_CONNECT_AUTHENTICATE_TOKEN` environment variable.<Ref name="conf430" />
+
+The keepalive keys came from SPARK-58094, which reported that blocking calls could hang indefinitely when a NAT gateway, load balancer or proxy dropped an idle connection without closing it, because neither side configured gRPC keepalive.<Ref name="jira58094" url="https://issues.apache.org/jira/browse/SPARK-58094" title="SPARK-58094: Blocking RPCs hang forever when the connection dies mid-wait (no gRPC keepalive / no client-side deadline)" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> Separately from its own pings, the server accepts client pings no more often than every 10 seconds; a client configured to ping faster has its connection closed with `too_many_pings`.<Ref name="confdoc" /><Ref name="service" />
+
+## Session and execution timeouts
+
+All keys in this table are static and internal.<Ref name="conf430" />
+
+| Key | Default (4.3.0) | Meaning | Since |
+|---|---|---|---|
+| `spark.connect.session.manager.defaultSessionTimeout` | 60m | Removes a session that has received no RPC for this long | 4.0.0 |
+| `spark.connect.session.manager.maintenanceInterval` | 30s | How often expired sessions are looked for | 4.0.0 |
+| `spark.connect.session.manager.closedSessionsTombstonesSize` | 1000 | How many closed session IDs are remembered, so they cannot be reused | 4.0.0 |
+| `spark.connect.execute.manager.detachedTimeout` | 5m | Removes an execution that no RPC is attached to | 3.5.0 |
+| `spark.connect.execute.manager.maintenanceInterval` | 30s | How often abandoned executions are looked for | 3.5.0 |
+| `spark.connect.execute.reattachable.enabled` | true | Lets clients reattach to a running execution | 3.5.0 |
+| `spark.connect.execute.reattachable.senderMaxStreamDuration` | 2m | Ends one response stream after this long; the client reattaches | 3.5.0 |
+| `spark.connect.execute.reattachable.senderMaxStreamSize` | 1g | Ends one response stream after this many bytes; the client reattaches | 3.5.0 |
+| `spark.connect.execute.reattachable.observerRetryBufferSize` | 10m | Responses kept on the server so a reattaching client can resume | 3.5.0 |
+
+The [Spark Connect server](/wiki/Spark_Connect_server) article explains how these timeouts apply to clients.
+
+## Server keys compared with client settings
+
+Several server limits have a counterpart in the client. In the Scala client, the connection string parameters `grpc_max_message_size`, `grpc_keepalive_enabled`, `grpc_keepalive_time_ms`, `grpc_keepalive_timeout_ms` and `grpc_keepalive_without_calls` set those values.<Ref name="connstr" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/docs/client-connection-string.md" title="Connecting to Spark Connect using Clients (sql/connect/docs/client-connection-string.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="scalaclient" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/SparkConnectClient.scala" title="SparkConnectClient.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The PySpark client parses the keepalive parameters, but in 4.3.0 it does not list `grpc_max_message_size` among its parameters; it sets 128 MiB send and receive limits as default gRPC channel options, which a custom `ChannelBuilder` can override.<Ref name="pycore" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/core.py" title="pyspark/sql/connect/client/core.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| Setting | Server key | Client setting | Default on both sides (4.3.0) |
+|---|---|---|---|
+| Port | `spark.connect.grpc.binding.port` | Port in `sc://host:port` | 15002<Ref name="connstr" /> |
+| Request size (client to server) | `spark.connect.grpc.maxInboundMessageSize` | PySpark: `grpc.max_send_message_length` channel option | 128 MiB<Ref name="pycore" /> |
+| Response size (server to client) | `spark.connect.grpc.arrow.maxBatchSize` | Scala: `grpc_max_message_size`; PySpark: `grpc.max_receive_message_length` channel option | 128 MiB<Ref name="scalaclient" /><Ref name="pycore" /> |
+| Keepalive on or off | `spark.connect.grpc.keepAlive.enabled` | `grpc_keepalive_enabled` | true<Ref name="connstr" /> |
+| Idle time before a ping | `spark.connect.grpc.keepAlive.time` | `grpc_keepalive_time_ms` | 60 seconds<Ref name="connstr" /> |
+| Wait for the ping acknowledgement | `spark.connect.grpc.keepAlive.timeout` | `grpc_keepalive_timeout_ms` | 20 seconds<Ref name="connstr" /> |
+| Authentication token | `spark.connect.authenticate.token` | `token` parameter, or `SPARK_CONNECT_AUTHENTICATE_TOKEN` in PySpark | none<Ref name="pycore" /> |
+
+The client keepalive defaults mirror the Scala client's, as a comment in the PySpark source states.<Ref name="pycore" />
+
+## How defaults changed between releases
+
+| Change | Release |
+|---|---|
+| First keys: binding port, interceptor classes, Arrow batch size, inbound message size, plugin extension classes | 3.4.0<Ref name="conf340" url="https://github.com/apache/spark/blob/v3.4.0/connector/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v3.4.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| Execution manager and reattachable execution keys; Spark Connect UI retention keys | 3.5.0<Ref name="conf350" url="https://github.com/apache/spark/blob/v3.5.0/connector/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| `spark.connect.grpc.arrow.maxBatchSize` default raised from 4 MiB to 128 MiB; binding address, port retries, session manager and token keys added | 4.0.0<Ref name="conf350" /><Ref name="conf400" url="https://github.com/apache/spark/blob/v4.0.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| Plan size limit, plan compression, result chunking and ML cache keys | 4.1.0<Ref name="conf410" url="https://github.com/apache/spark/blob/v4.1.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.1.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| gRPC keepalive keys, on by default | 4.3.0<Ref name="conf430" /><Ref name="jira58094" /> |
+
+In Spark 3.4.0 and 3.5.0 the server module lived under `connector/connect`; from 4.0.0 it is under `sql/connect`.<Ref name="conf340" /><Ref name="conf400" />
+
+## Example
+
+A server that binds only the loopback interface, accepts larger requests and pings idle clients every 30 seconds:
+
+```bash
+$SPARK_HOME/sbin/start-connect-server.sh --master "local[*]" \
+  --conf spark.connect.grpc.binding.address=127.0.0.1 \
+  --conf spark.connect.grpc.binding.port=15002 \
+  --conf spark.connect.grpc.maxInboundMessageSize=268435456 \
+  --conf spark.connect.grpc.keepAlive.time=30s
+```
+
+A matching PySpark connection string keeps the client ping interval above the server's 10-second floor:
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote(
+    "sc://localhost:15002/;grpc_keepalive_time_ms=30000;grpc_keepalive_timeout_ms=10000"
+).getOrCreate()
+```
+
+## See also
+
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [Spark Connect behind a proxy or load balancer](/wiki/Spark_Connect_behind_a_proxy_or_load_balancer)
+- [Local Spark Connect server](/wiki/Local_Spark_Connect_server)
+- [Spark configuration precedence](/wiki/Spark_configuration_precedence)
+
+## References
+
+<References />

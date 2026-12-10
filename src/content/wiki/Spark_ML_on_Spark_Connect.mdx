@@ -1,0 +1,114 @@
+---
+title: Spark ML on Spark Connect
+description: Spark ML on Spark Connect is the ability, added in Apache Spark 4.0.0, to use the DataFrame-based pyspark.ml API from a Spark Connect client, with training and inference run by the Scala MLlib code on the server and fitted models held in a per-session server cache.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (python/pyspark/ml/util.py, wrapper.py, stat.py, tuning.py, connect/readwrite.py, connect/base.py; sql/connect/server .../connect/ml/MLCache.scala, MLUtils.scala, MLException.scala and config/Connect.scala; mllib/src/main/resources/META-INF/services; common/utils error-conditions.json), Connect.scala at v4.0.0 and v4.1.0, python/pyspark/ml/connect at v3.5.0, the Spark 3.5.0, 4.0.0, 4.1.0 and 4.3.0 release notes, and SPARK-49907, SPARK-50812, SPARK-50828, SPARK-51236 and SPARK-58251
+infobox:
+  type: concept
+  also_known_as: ML on Spark Connect, pyspark.ml on Connect, Spark Connect ML
+  field: Machine learning, distributed data processing
+  introduced: Apache Spark 4.0.0 (pyspark.ml on Connect); Apache Spark 3.5.0 (separate pyspark.ml.connect package, deprecated in 4.0.0)
+  key_parts: ML commands over gRPC, server-side ML handler, per-session model cache, ServiceLoader registry of operators
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (PySpark client for [Spark Connect](/wiki/Spark_Connect))"
+  related: "[MLlib](/wiki/MLlib), [Spark Connect](/wiki/Spark_Connect), [Spark Connect server](/wiki/Spark_Connect_server), [pyspark-client](/wiki/Pyspark-client)"
+navbox: true
+---
+
+**Spark ML on Spark Connect** is the ability, added in [Apache Spark](/wiki/Apache_Spark) 4.0.0, to use the DataFrame-based `pyspark.ml` API of [MLlib](/wiki/MLlib) from a [Spark Connect](/wiki/Spark_Connect) client: the client sends fit, transform and evaluate calls to the [Spark Connect server](/wiki/Spark_Connect_server), which runs the Scala MLlib implementation and keeps the fitted models in a per-session cache.<Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="util" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/ml/util.py" title="python/pyspark/ml/util.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The same `pyspark.ml` code runs in a classic session and in a Connect session. Spark 4.1.0 declared it generally available for the Python client.<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It replaced an earlier, separate package, `pyspark.ml.connect`, which Spark 3.5.0 introduced and Spark 4.0.0 deprecated.
+
+## Which version added machine learning on Spark Connect?
+
+Spark has had two designs for machine learning over Spark Connect:
+
+| | `pyspark.ml.connect` | `pyspark.ml` on Connect |
+|---|---|---|
+| **Added in** | Spark 3.5.0<Ref name="r350" url="https://spark.apache.org/releases/spark-release-3-5-0.html" title="Spark Release 3.5.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Spark 4.0.0 (SPARK-49907, SPARK-50812)<Ref name="r400" /><Ref name="jira50812" url="https://issues.apache.org/jira/browse/SPARK-50812" title="SPARK-50812: Support pyspark.ml on Connect" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+| **API** | A separate package with its own classes | The regular `pyspark.ml` classes |
+| **Where training runs** | Python code; its logistic regression trains with PyTorch through `TorchDistributor`<Ref name="cls350" url="https://github.com/apache/spark/blob/v3.5.0/python/pyspark/ml/connect/classification.py" title="python/pyspark/ml/connect/classification.py (tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | The Scala MLlib code on the server |
+| **Coverage** | In 3.5.0: `LogisticRegression`, `StandardScaler`, `MaxAbsScaler`, three evaluators, `Pipeline` and `CrossValidator`<Ref name="cls350" /><Ref url="https://github.com/apache/spark/tree/v3.5.0/python/pyspark/ml/connect" title="python/pyspark/ml/connect (tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | Most MLlib estimators, models and evaluators (see below) |
+| **Status** | Deprecated in 4.0.0 (SPARK-50828)<Ref name="jira50828" url="https://issues.apache.org/jira/browse/SPARK-50828" title="SPARK-50828: Deprecate pyspark.ml.connect" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> | Generally available for Python since 4.1.0 (SPARK-51236)<Ref name="r410" /><Ref name="jira51236" url="https://issues.apache.org/jira/browse/SPARK-51236" title="SPARK-51236: ML Connect GA" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+
+The Spark 4.1.0 release notes describe ML on Connect as generally available "for the Python client".<Ref name="r410" /> The Scala Spark Connect client in the 4.3.0 source has no ML API, so `spark.ml` from Scala still needs a classic session. See [MLlib](/wiki/MLlib) for the library itself.
+
+## How does pyspark.ml run on Spark Connect?
+
+When the session is remote, the `pyspark.ml` methods are wrapped so that they send ML commands instead of calling the JVM through Py4J. `fit()` sends the estimator's class name, its parameters and the training DataFrame's plan; the server trains the model and returns only a reference ID, and the Python model object holds that reference. `transform()`, `evaluate()`, attribute reads such as `coefficients`, and model summaries are further commands that use the reference.<Ref name="util" />
+
+On the server, the ML handler finds estimators, transformers and evaluators through Java's `ServiceLoader`. The MLlib JAR registers its built-in operators in `META-INF/services` files.<Ref name="mlutils" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/ml/MLUtils.scala" title="MLUtils.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="services" url="https://github.com/apache/spark/tree/v4.3.0/mllib/src/main/resources/META-INF/services" title="mllib/src/main/resources/META-INF/services (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Because model methods are called by reflection, the server only allows attributes on an allowlist and rejects others with `CONNECT_ML.ATTRIBUTE_NOT_ALLOWED`; the source notes that a third-party model which extends an MLlib model class inherits that class's allowed methods.<Ref name="mlutils" /><Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The `spark.connect.ml.backend.classes` setting (since 4.0.0) names plugins that replace specific Spark ML operators with a backend-specific implementation.<Ref name="conf430" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+Meta-algorithms such as `Pipeline`, `CrossValidator` and `TrainValidationSplit` are written in Python and run in the client, which calls `fit()` and `evaluate()` on their stages remotely.<Ref url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/ml/tuning.py" title="python/pyspark/ml/tuning.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Statistics helpers in `pyspark.ml.stat`, such as `ChiSquareTest`, `Correlation` and `KolmogorovSmirnovTest`, have their own remote code path.<Ref url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/ml/stat.py" title="python/pyspark/ml/stat.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Which pyspark.ml features run on Spark Connect?
+
+The operators that the server can run are the ones registered in MLlib's service files at the v4.3.0 tag:<Ref name="services" />
+
+| Area | Registered estimators (and their models) |
+|---|---|
+| Classification | `LogisticRegression`, `LinearSVC`, `NaiveBayes`, `FMClassifier`, `MultilayerPerceptronClassifier`, `DecisionTreeClassifier`, `RandomForestClassifier`, `GBTClassifier` |
+| Regression | `LinearRegression`, `GeneralizedLinearRegression`, `IsotonicRegression`, `AFTSurvivalRegression`, `FMRegressor`, `DecisionTreeRegressor`, `RandomForestRegressor`, `GBTRegressor` |
+| Clustering | `KMeans`, `BisectingKMeans`, `GaussianMixture`, `LDA`; `PowerIterationClustering` through a helper |
+| Recommendation and frequent patterns | `ALS`, `FPGrowth` |
+| Feature estimators | `StringIndexer`, `OneHotEncoder`, `TargetEncoder`, `VectorIndexer`, `Imputer`, `StandardScaler`, `MinMaxScaler`, `MaxAbsScaler`, `RobustScaler`, `QuantileDiscretizer`, `PCA`, `IDF`, `Word2Vec`, `CountVectorizer`, `RFormula`, `ChiSqSelector`, `UnivariateFeatureSelector`, `VarianceThresholdSelector`, `BucketedRandomProjectionLSH`, `MinHashLSH` |
+| Feature transformers | `VectorAssembler`, `Tokenizer`, `RegexTokenizer`, `StopWordsRemover`, `NGram`, `HashingTF`, `FeatureHasher`, `Binarizer`, `Bucketizer`, `Normalizer`, `PolynomialExpansion`, `DCT`, `ElementwiseProduct`, `Interaction`, `IndexToString`, `SQLTransformer`, `VectorSlicer`, `VectorSizeHint` |
+| Evaluators | `RegressionEvaluator`, `BinaryClassificationEvaluator`, `MulticlassClassificationEvaluator`, `MultilabelClassificationEvaluator`, `ClusteringEvaluator`, `RankingEvaluator` |
+
+The RDD-based `pyspark.mllib` API does not run on Connect, because Spark Connect has no RDD API.<Ref name="overview" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> See [spark.mllib](</wiki/Spark.mllib_(RDD-based_API)>).
+
+## Where are models stored?
+
+A model fitted or loaded over Spark Connect lives on the server, in the ML cache of the client's session, and the client holds only its reference ID. When the Python model object is garbage-collected or deleted with `del`, the client asks the server to remove the model from the cache. When the session closes, the server clears its ML cache.<Ref name="util" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/ml/wrapper.py" title="python/pyspark/ml/wrapper.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="mlcache" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/ml/MLCache.scala" title="MLCache.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+Spark 4.1.0 added memory control for this cache: the server limits model size and cache size, and moves models that are not in use from memory to the driver's local disk, under `spark_connect_model_cache/<session ID>` in the JVM temporary directory, loading them back on the next use.<Ref name="mlcache" /><Ref name="conf410" url="https://github.com/apache/spark/blob/v4.1.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.1.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> These settings are marked internal, are read from the session configuration and are not listed on the configuration page:<Ref name="conf430" />
+
+| Key (prefix `spark.connect.session.connectML.mlCache.memoryControl.`) | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Turns on offloading and the size limits |
+| `maxInMemorySize` | One quarter of the driver's maximum heap | In-memory size of one session's cache before the least recently used models are offloaded to disk |
+| `offloadingTimeout` | 15 minutes | Idle time after which a model is offloaded to disk |
+| `maxModelSize` | `1g` | Largest single model |
+| `maxStorageSize` | `10g` | Largest total size of the cache, in memory and on disk |
+
+All five keys first appear at the v4.1.0 tag; the v4.0.0 configuration has none of them.<Ref name="conf410" /><Ref url="https://github.com/apache/spark/blob/v4.0.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The limits rely on each model's size estimate; Spark 4.3.0 added estimates for nearly all models (SPARK-58251).<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+A model that is too large fails with `CONNECT_ML.MODEL_SIZE_OVERFLOW_EXCEPTION`, and a full cache fails with `CONNECT_ML.ML_CACHE_SIZE_OVERFLOW_EXCEPTION`, whose message tells the user to delete cached models with `del model`. A training summary is not kept when its model is offloaded. The server then reports `CONNECT_ML.MODEL_SUMMARY_LOST`, and the PySpark client handles it by asking the server to rebuild the summary from the training data and retrying the call.<Ref name="errors" /><Ref name="util" />
+
+`model.write().save(path)` and `load(path)` work over Connect, but the server does the writing and reading, so the path is resolved by the server, not on the client machine.<Ref url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/ml/connect/readwrite.py" title="python/pyspark/ml/connect/readwrite.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Example
+
+The following code is the same for a classic and a Spark Connect session; with Spark 4.0.0 or later and a remote session, training runs on the server.
+
+```python
+from pyspark.sql import SparkSession
+from pyspark.ml import Pipeline
+from pyspark.ml.feature import VectorAssembler
+from pyspark.ml.classification import LogisticRegression
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+
+df = spark.createDataFrame(
+    [(1.0, 0.1, 1.2), (0.0, 2.2, 0.3), (1.0, 0.4, 1.8), (0.0, 1.9, 0.1)],
+    ["label", "x1", "x2"],
+)
+pipeline = Pipeline(stages=[
+    VectorAssembler(inputCols=["x1", "x2"], outputCol="features"),
+    LogisticRegression(maxIter=10),
+])
+model = pipeline.fit(df)
+model.transform(df).select("label", "prediction").show()
+del model  # lets the client release the models cached on the server
+```
+
+## See also
+
+- [MLlib](/wiki/MLlib)
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [pyspark-client](/wiki/Pyspark-client)
+- [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark)
+
+## References
+
+<References />

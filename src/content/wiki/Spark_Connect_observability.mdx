@@ -1,0 +1,122 @@
+---
+title: Spark Connect observability
+description: Spark Connect observability is the set of ways to see what a Spark Connect server is doing, such as the Connect tab in the Spark UI, Spark listener events for sessions and operations, job and operation tags, operation IDs, progress reports and REST endpoints.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (sql/connect/server service/ExecuteEventsManager.scala, SessionEventsManager.scala, SparkConnectService.scala, ExecuteHolder.scala, ui/SparkConnectServerTab.scala, SparkConnectServerPage.scala, SparkConnectServerListener.scala, META-INF/services, config/Connect.scala; core SparkContext.scala; python/pyspark/sql/session.py, metrics.py, connect/client/core.py, errors/exceptions/connect.py; docs/configuration.md and docs/monitoring.md), the event classes at v3.5.0 and v4.0.0, the Spark 3.5.0 and 4.3.0 release notes, SPARK-43923, SPARK-44394, SPARK-57941, SPARK-58547 and apache/spark PR 57747
+infobox:
+  type: concept
+  also_known_as: Monitoring Spark Connect
+  field: Distributed data processing, monitoring
+  introduced: Apache Spark 3.5.0 (listener events and Connect UI tab)
+  key_parts: Connect tab in the Spark UI, `SparkListenerConnect*` events, job tags, session tags, operation IDs, progress reports, `/connect/` REST endpoints
+  implementations: "[Apache Spark](/wiki/Apache_Spark) ([Spark Connect server](/wiki/Spark_Connect_server))"
+  related: "[Spark UI](/wiki/Spark_UI), [Spark listener](/wiki/Spark_listener), [Spark event log](/wiki/Spark_event_log), [Spark History Server](/wiki/Spark_History_Server)"
+navbox: true
+---
+
+**Spark Connect observability** is the set of ways to see what a [Spark Connect server](/wiki/Spark_Connect_server) is doing: which client sessions are open, which operations they run, and how each operation maps to the Spark jobs and SQL queries it starts. In [Apache Spark](/wiki/Apache_Spark), the server posts [Spark listener](/wiki/Spark_listener) events for every session and operation, shows them in a **Connect** tab of the [Spark UI](/wiki/Spark_UI), and tags every Spark job it starts with the operation that started it.<Ref name="events" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/ExecuteEventsManager.scala" title="ExecuteEventsManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="tab" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/ui/SparkConnectServerTab.scala" title="SparkConnectServerTab.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Because many clients share one driver, these per-operation records are how an operator tells one client's work from another's. Spark 4.3.0 added REST endpoints for sessions and operations and client-generated operation IDs for end-to-end request attribution.<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## What does the Connect tab in the Spark UI show?
+
+Spark 3.5.0 added a Spark UI page for Spark Connect (SPARK-44394), built on listener events added in the same release.<Ref name="r350" url="https://spark.apache.org/releases/spark-release-3-5-0.html" title="Spark Release 3.5.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://issues.apache.org/jira/browse/SPARK-44394" title="SPARK-44394: Add a new Spark UI page for Spark Connect" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The tab is named **Connect** and is served under the `connect` path of the driver's UI. The server adds it when it starts, unless the Spark UI is disabled.<Ref name="tab" /><Ref name="service" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectService.scala" title="SparkConnectService.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The page lists sessions and statements (operations). For a session it shows the user, session ID, start and finish time, duration and the number of executions; for a statement it shows the job IDs, SQL query IDs, job tag, operation ID, Spark session tags, the statement text, its state, and its start, finish, close and execution times. A detail page shows one session and its statements.<Ref name="page" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/ui/SparkConnectServerPage.scala" title="SparkConnectServerPage.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The UI links a SQL execution or a job to its statement by looking for the Connect job tag among the execution's job tags.<Ref name="uilistener" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/ui/SparkConnectServerListener.scala" title="SparkConnectServerListener.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+Two static settings limit how much the tab remembers:<Ref name="config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Key | Default | Meaning | Since |
+|---|---|---|---|
+| `spark.sql.connect.ui.retainedSessions` | 200 | Client sessions kept in the Spark Connect UI history | 3.5.0 |
+| `spark.sql.connect.ui.retainedStatements` | 200 | Statements kept in the Spark Connect UI history | 3.5.0 |
+
+The server module also registers a [History Server](/wiki/Spark_History_Server) plugin, so the Connect tab can be rebuilt from an application's [event log](/wiki/Spark_event_log) after the server has stopped.<Ref name="services" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/resources/META-INF/services/org.apache.spark.status.AppHistoryServerPlugin" title="META-INF/services/org.apache.spark.status.AppHistoryServerPlugin (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Which listener events does the server post?
+
+The Spark Connect server posts its events to the driver's listener bus, where any `SparkListener` receives them through `onOtherEvent`. Spark 3.5.0 added the session and operation events (SPARK-43923), and Spark 4.0.0 added the service events.<Ref url="https://issues.apache.org/jira/browse/SPARK-43923" title="SPARK-43923: Post listenerBus events during ExecutePlanRequest" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="ev350" url="https://github.com/apache/spark/blob/v3.5.0/connector/connect/server/src/main/scala/org/apache/spark/sql/connect/service/ExecuteEventsManager.scala" title="ExecuteEventsManager.scala (tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref url="https://github.com/apache/spark/blob/v4.0.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectService.scala" title="SparkConnectService.scala (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| Event | Posted when | Notable fields |
+|---|---|---|
+| `SparkListenerConnectServiceStarted` / `SparkListenerConnectServiceEnd` | The gRPC service starts or stops | Host address, binding port |
+| `SparkListenerConnectSessionStarted` / `SparkListenerConnectSessionClosed` | A client session is created or closed | Session ID, user ID |
+| `SparkListenerConnectOperationStarted` | An operation starts | Job tag, operation ID, session ID, user ID, user name, statement text, Spark session tags |
+| `SparkListenerConnectOperationAnalyzed` | The plan has been analyzed | Job tag, operation ID |
+| `SparkListenerConnectOperationReadyForExecution` | Analysis (for eager commands) or planning is done | Job tag, operation ID |
+| `SparkListenerConnectOperationFinished` | Execution has finished, before all results are sent | Job tag, operation ID, number of rows returned |
+| `SparkListenerConnectOperationFailed` / `SparkListenerConnectOperationCanceled` | The operation failed or was canceled | Job tag, operation ID, error message (failed only) |
+| `SparkListenerConnectOperationClosed` | Results have been sent and the operation is closed | Job tag, operation ID |
+
+Sources: the event classes at the v4.3.0 tag.<Ref name="events" /><Ref name="sessevents" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SessionEventsManager.scala" title="SessionEventsManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="service" /> Every operation event can also carry a map of extra tags. The started and analyzed events hold the request and the parsed and analyzed plans in fields that are excluded from JSON, so they are visible to an in-process listener but not written to the event log.<Ref name="events" />
+
+## How are operations tagged?
+
+Spark Connect uses three kinds of identifier, which appear in the events, the UI and the jobs:
+
+- **Operation ID.** A UUID for each `ExecutePlan` request. Before Spark 4.3.0 the clients left it unset unless the caller supplied one, and the server generated it. From 4.3.0 (SPARK-58547), the Python and Scala clients generate it before sending each request, so a failure can be correlated even if no response ever arrived. In PySpark it is available as `DataFrame.executionInfo.operation_id` after a successful action and as `operation_id` on a Spark Connect exception after a failure. The server also sets it as the local property `spark.connect.operation_id`, which makes it visible to driver-side listeners and to tasks.<Ref name="pr57747" url="https://github.com/apache/spark/pull/57747" title="[SPARK-58547][CONNECT] Expose operation IDs for end-to-end request attribution" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="metrics" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/metrics.py" title="python/pyspark/sql/metrics.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/errors/exceptions/connect.py" title="python/pyspark/errors/exceptions/connect.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/SparkContext.scala" title="SparkContext.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- **Job tag.** The server adds a job tag of the form `SparkConnect_OperationTag_User_<user ID>_Session_<session ID>_Operation_<operation ID>` to every Spark job of an operation, and uses it to cancel those jobs.<Ref name="holder" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/ExecuteHolder.scala" title="ExecuteHolder.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- **Spark session tags.** User-chosen labels set with `SparkSession.addTag`, which apply to every operation that the current thread starts in that session; `removeTag`, `getTags` and `clearTags` manage them, and `interruptTag` cancels every running operation with a tag. A tag cannot be empty or contain a comma. These methods were added for Spark Connect in Spark 3.5.0, and Spark 4.0.0 added them to classic Spark.<Ref name="session" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/session.py" title="python/pyspark/sql/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="holder" />
+
+`interruptAll()` and `interruptOperation(operation_id)` cancel all operations of the session or one operation; each interrupt method returns the IDs of the operations it interrupted.<Ref name="session" />
+
+```python
+import threading
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+
+def run_report():
+    # Tags are per thread: they apply to operations started by this thread.
+    spark.addTag("nightly-report")
+    try:
+        df = spark.range(100_000_000).selectExpr("id % 10 AS k").groupBy("k").count()
+        df.collect()
+        print(df.executionInfo.operation_id)  # Spark 4.3.0 and later
+    finally:
+        spark.removeTag("nightly-report")
+
+worker = threading.Thread(target=run_report)
+worker.start()
+# From the main thread, cancel whatever is running with the tag:
+print(spark.interruptTag("nightly-report"))  # IDs of the interrupted operations
+worker.join()
+```
+## Progress reports
+
+Since Spark 4.0.0, the server sends query progress to the client while an operation runs, every `spark.connect.progress.reportInterval` (default 2 seconds; a negative value turns reports off).<Ref name="connectconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> In PySpark, `SparkSession.registerProgressHandler` (since 4.0) registers a function that receives the known stages, the number of tasks in flight and whether the operation is done; `clearProgressHandlers` removes them. The method is only available with Spark Connect.<Ref name="session" />
+
+## REST endpoints
+
+Spark 4.3.0 added Spark Connect endpoints to the Spark monitoring REST API (SPARK-57941):<Ref name="r430" /><Ref name="monitoring" url="https://spark.apache.org/docs/4.3.0/monitoring.html" title="Monitoring and Instrumentation (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Endpoint (under `/api/v1`) | Returns |
+|---|---|
+| `/applications/[app-id]/connect/sessions` | All Spark Connect sessions; `?offset=` and `&length=` page through them |
+| `/applications/[app-id]/connect/sessions/[session-id]?userId=[user-id]` | One session; the user ID is required, as unpadded base64url, because a session is identified by user ID and session ID together |
+| `/applications/[app-id]/connect/operations` | All Spark Connect operations, with the same paging |
+| `/applications/[app-id]/connect/operations/detail?jobTag=[job-tag]` | One operation, found by its job tag |
+
+## Comparison of the observability surfaces
+
+| Surface | Where it runs | Granularity | Since |
+|---|---|---|---|
+| Connect tab | Driver UI, or History Server from the event log | Sessions and statements | 3.5.0 |
+| `SparkListenerConnect*` events | Driver listener bus and event log | Every state change of a session or operation | 3.5.0 (service events 4.0.0) |
+| Session tags and `interruptTag` | Client API | Groups of operations chosen by the application | 3.5.0 |
+| Progress handlers | Client | Stages and tasks of a running operation | 4.0.0 |
+| Client-generated operation IDs and `spark.connect.operation_id` | Client, driver and tasks | One request | 4.3.0 |
+| `/connect/` REST endpoints | Monitoring REST API | Sessions and operations | 4.3.0 |
+
+## See also
+
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Spark UI](/wiki/Spark_UI)
+- [Spark listener](/wiki/Spark_listener)
+- [Spark event log](/wiki/Spark_event_log)
+- [Streaming over Spark Connect](/wiki/Streaming_over_Spark_Connect)
+
+## References
+
+<References />

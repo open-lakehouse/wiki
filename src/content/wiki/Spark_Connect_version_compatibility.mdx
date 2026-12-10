@@ -1,0 +1,82 @@
+---
+title: Spark Connect version compatibility
+description: Spark Connect version compatibility is the question of which Spark Connect client versions work with which Spark Connect server versions, and what can break when the client and the server run different Apache Spark releases.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/spark-connect-overview.md, docs/app-dev-spark-connect.md, docs/sql-migration-guide.md, python/docs/source/migration_guide/pyspark_upgrade.rst, sql/connect/common/src/main/protobuf/buf.yaml, dev/protobuf-breaking-changes-check.sh, .github/workflows/build_and_test.yml and build_python_connect40.yml), build_python_connect35.yml at tags v4.0.0 and v4.1.0, and JIRA SPARK-41537, SPARK-46265, SPARK-48054, SPARK-48082, SPARK-52126 and SPARK-59148
+infobox:
+  type: concept
+  also_known_as: Spark Connect version skew, client/server compatibility
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 3.4.0 (Spark Connect)
+  key_parts: Protocol Buffers schema, backward-compatible RPC definitions, cross-version CI tests
+  related: "[Spark Connect](/wiki/Spark_Connect), [Spark Connect client](/wiki/Spark_Connect_client), [Spark Connect server](/wiki/Spark_Connect_server), [Spark Connect protocol](/wiki/Spark_Connect_protocol)"
+navbox: true
+---
+
+**Spark Connect version compatibility** is the question of which [Spark Connect client](/wiki/Spark_Connect_client) versions work with which [Spark Connect server](/wiki/Spark_Connect_server) versions, and what can break when the client and the server run different [Apache Spark](/wiki/Apache_Spark) releases. Because a [Spark Connect](/wiki/Spark_Connect) client talks to the server only through Protocol Buffers messages over gRPC, the two can in principle be upgraded separately. The Spark documentation states the condition for this: applications can be forward-compatible as long as the server-side RPC definitions are designed to be backwards compatible.<Ref name="overview" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The project does not publish a version support matrix, and its setup instructions pin the client to the server's Spark version.
+
+## What does the Spark project promise?
+
+The Spark documentation describes upgradability as a goal of Spark Connect, not as a guarantee with stated version ranges. The overview says the Spark driver can be upgraded independently of applications, and that applications can be forward-compatible as long as the server-side RPC definitions are designed to be backwards compatible.<Ref name="overview" /> The application development guide says that upgrading to new server versions is seamless because the Spark Connect API abstracts changes on the server side.<Ref name="appdev" url="https://spark.apache.org/docs/4.3.0/app-dev-spark-connect.html" title="Application Development with Spark Connect (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The same overview tells readers to install the client at the Spark version they use, for example `pip install pyspark-client==4.3` for Spark 4.3, and to put that exact pin in a packaged application's `install_requires`.<Ref name="overviewsrc" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="docs/spark-connect-overview.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> No Spark release note or documentation page found on 10 December 2026 lists which older or newer server versions a given client release supports.
+
+## How does the project keep the protocol compatible?
+
+Two mechanisms in the Apache Spark repository guard against protocol breaks:
+
+| Mechanism | What it checks | Source |
+|---|---|---|
+| `buf breaking` on the Spark Connect protobuf files | Fails a change that breaks the wire or source compatibility of the `.proto` files under `sql/connect/common/src/main`, using buf's `FILE` rule set (except `FILE_SAME_GO_PACKAGE`). In the v4.3.0 CI workflow the comparison is against `branch-4.0`. | buf.yaml and build_and_test.yml at v4.3.0<Ref name="buf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/buf.yaml" title="sql/connect/common/src/main/protobuf/buf.yaml (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="ci" url="https://github.com/apache/spark/blob/v4.3.0/.github/workflows/build_and_test.yml" title=".github/workflows/build_and_test.yml (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| Cross-version test runs | A scheduled CI job starts a Spark Connect server built from `master` and runs the PySpark Connect test suites of an older release branch against it | build_python_connect40.yml at v4.3.0; build_python_connect35.yml at v4.0.0 and v4.1.0<Ref name="ci40" url="https://github.com/apache/spark/blob/v4.3.0/.github/workflows/build_python_connect40.yml" title=".github/workflows/build_python_connect40.yml (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="ci35" url="https://github.com/apache/spark/blob/v4.0.0/.github/workflows/build_python_connect35.yml" title=".github/workflows/build_python_connect35.yml (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+
+The protobuf check was added under SPARK-41537 ("Protobuf backwards compatibility testing", fix version 3.5.0), and the repository also has a script, `dev/protobuf-breaking-changes-check.sh`, that runs the same `buf breaking` check against a chosen branch.<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-41537" title="SPARK-41537: Protobuf backwards compatibility testing" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/dev/protobuf-breaking-changes-check.sh" title="dev/protobuf-breaking-changes-check.sh (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> SPARK-48054 (fix version 4.0.0) proposed running a server of one version with a client of another, in both directions, once CI could start a separate Spark Connect server.<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-48054" title="SPARK-48054: Backward compatibility test for Spark Connect" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+The cross-version jobs test one direction: an **older client against a newer server**. In the Spark 4.0 and 4.1 source trees the job ran the Spark 3.5 client tests ("master-server, 35-client"); in Spark 4.2 and 4.3 it runs the `branch-4.0` client tests.<Ref name="ci35" /><Ref name="ci40" /> Tests that do not pass across versions are skipped in that job, as in SPARK-59148 (fix version 4.0.5), which skipped one test in the compatibility run.<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-59148" title="SPARK-59148: Skip test_nested_dataframes in the Spark Connect compatibility test" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## What has broken across versions?
+
+A schema-compatible protobuf file is not enough on its own: behavior and naming on either side can still break a client of another version. The following cases come from the Spark JIRA:
+
+| Issue | Direction | What broke | Resolution |
+|---|---|---|---|
+| SPARK-46265 | Newer client, older server | New client-side assertions in the `AddArtifacts` RPC expected the server to return a session ID, which older servers do not send | Fixed in 4.0.0<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-46265" title="SPARK-46265: New assertions in AddArtifact RPC make the connect client incompatible with older clusters" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+| SPARK-48082 | 3.5 client, 4.0 server | Test failures when the 3.5 client ran against a 4.0 development server; the issue states the two should ideally be compatible | Resolved (Done)<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-48082" title="SPARK-48082: Recover compatibility with Spark Connect client 3.5 <> Spark Connect server 4.0" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+| SPARK-52126 | 4.0 client, 4.1 server | A refactoring that renamed classes used by `transformWithState` broke the 4.0 client against a 4.1 server | Refactoring reverted, fix version 4.1.0<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-52126" title="SPARK-52126: Revert rename for TWS utility classes for forward compatibility in Spark Connect" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+
+Some changes are not protocol breaks but still change what an application sees after an upgrade of the client or the server:
+
+- In Spark 4.1, `DataFrame.__getitem__` in the Spark Connect Python client stopped validating column names eagerly, and in Spark 4.2 `DataFrame.__getattr__` did the same; the `PYSPARK_VALIDATE_COLUMN_NAME_LEGACY` environment variable restores the old behavior.<Ref name="pymig" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/migration_guide/pyspark_upgrade.rst" title="python/docs/source/migration_guide/pyspark_upgrade.rst (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- Since Spark 4.3, the Spark Connect session errors `INVALID_HANDLE.SESSION_CHANGED`, `SESSION_CLOSED` and `SESSION_NOT_FOUND` carry SQLSTATE `08003` instead of `HY000`, so code that matches on SQLSTATE must change.<Ref url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-migration-guide.md" title="docs/sql-migration-guide.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- A newer client can expose an API that needs server support. For example, `DataFrame.zipWithIndex` was added to the Python and Scala Spark Connect clients in Spark 4.2.0 (SPARK-55231, SPARK-55230).<Ref url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-55231" title="SPARK-55231: Implement DataFrame.zipWithIndex on Spark Connect Python Client" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## What to check when versions differ
+
+The rules that follow from the sources above are short:
+
+1. The documented setup uses a client at the same Spark version as the server.<Ref name="overviewsrc" />
+2. The only skew the Spark project tests continuously is an older Python client against a newer server, and only for the release branches named in the CI workflows.<Ref name="ci40" />
+3. A newer client against an older server is not covered by those tests, and SPARK-46265 is an example of it breaking.
+4. Client libraries outside the main Spark release, such as the [Go](/wiki/Spark_Connect_Go_client), [Swift](/wiki/Spark_Connect_Swift_client) and Rust clients, state their own server requirements; see [Spark Connect client](/wiki/Spark_Connect_client).
+
+A pinned Python dependency for a Spark 4.3 server:
+
+```text
+pyspark-client==4.3.0
+```
+
+## See also
+
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Spark Connect protocol](/wiki/Spark_Connect_protocol)
+- [pyspark-client](/wiki/Pyspark-client)
+- [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark)
+- [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration)
+
+## References
+
+<References />
