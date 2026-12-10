@@ -1,0 +1,129 @@
+---
+title: SQL syntax (Spark Declarative Pipelines)
+description: Spark Declarative Pipelines SQL is the set of statements a pipeline's .sql files may contain, chiefly CREATE MATERIALIZED VIEW, CREATE STREAMING TABLE and CREATE FLOW, plus temporary and persisted views and the SET and USE statements.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, SqlBaseParser.g4, SparkSqlParser.scala and AstBuilder.scala, and in sql/pipelines SqlGraphRegistrationContext.scala, FlowAnalysis.scala and the SQL pipeline test suite; SPARK-53651, SPARK-53687, SPARK-53748 and SPARK-58261
+infobox:
+  type: concept
+  also_known_as: Pipeline SQL, SDP SQL
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: CREATE MATERIALIZED VIEW, CREATE STREAMING TABLE, CREATE FLOW, CREATE TEMPORARY VIEW, CREATE VIEW, STREAM, SET, USE
+  implementations: "[Apache Spark](/wiki/Apache_Spark) ([Spark SQL](/wiki/Spark_SQL))"
+  related: "[Python API (Spark Declarative Pipelines)](</wiki/Python_API_(Spark_Declarative_Pipelines)>), [Pipeline project (Spark Declarative Pipelines)](</wiki/Pipeline_project_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), the **SQL syntax** is the set of statements that a pipeline's `.sql` files may contain: chiefly `CREATE MATERIALIZED VIEW`, `CREATE STREAMING TABLE` and `CREATE FLOW`, plus temporary and persisted views and the `SET` and `USE` statements.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sqlreg" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SqlGraphRegistrationContext.scala" title="SqlGraphRegistrationContext.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Each statement declares part of the pipeline's [dataflow graph](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>); none of them runs when it is read. A SQL file and a Python file can declare datasets of the same pipeline and read each other's datasets, so the SQL and [Python](</wiki/Python_API_(Spark_Declarative_Pipelines)>) APIs can be mixed.<Ref name="guide" />
+
+## Statements
+
+At the v4.3.0 tag, the SQL registrar accepts these statements and rejects any other with "Unsupported plan ... parsed from SQL query":<Ref name="sqlreg" />
+
+| Statement | Declares |
+|---|---|
+| `CREATE MATERIALIZED VIEW name AS query` | A [materialized view](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>) and its batch flow |
+| `CREATE STREAMING TABLE name AS query` | A [streaming table](/wiki/Streaming_table) and its streaming flow |
+| `CREATE STREAMING TABLE name` | A streaming table with no flow, for `CREATE FLOW` statements to write to |
+| `CREATE STREAMING TABLE name FLOW AUTO CDC ...` | A streaming table and an [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) flow into it |
+| `CREATE FLOW name AS INSERT INTO target BY NAME query` | An [append flow](</wiki/Append_flow_(Spark_Declarative_Pipelines)>) into an existing streaming table |
+| `CREATE FLOW name AS AUTO CDC INTO target ...` | An AUTO CDC flow into an existing streaming table |
+| `CREATE TEMPORARY VIEW name AS query` | A [temporary view](</wiki/Temporary_view_(Spark_Declarative_Pipelines)>) |
+| `CREATE VIEW name AS query` | A persisted view in the catalog |
+| `SET key=value` | A Spark setting for the flows declared after it in the file |
+| `USE CATALOG c`, `USE SCHEMA s` | The catalog or schema for unqualified names after it in the file |
+
+Statements in a file are separated by semicolons.<Ref name="guide" /> `SET`, `USE CATALOG` and `USE SCHEMA` apply only to later statements in the same file; `USE CATALOG` also clears the current schema, which must then be set again.<Ref name="sqlreg" /> Persisted views were added in SPARK-53651 for Spark 4.1.0, and are available only in SQL.<Ref url="https://issues.apache.org/jira/browse/SPARK-53651" title="SPARK-53651: Add support for persistent views in pipelines" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## CREATE MATERIALIZED VIEW and CREATE STREAMING TABLE
+
+The grammar at the v4.3.0 tag gives both dataset statements the same shape:<Ref name="grammar" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="parser" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkSqlParser.scala" title="SparkSqlParser.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```sql
+CREATE { MATERIALIZED VIEW | STREAMING TABLE } [ IF NOT EXISTS ] name
+  [ ( column_definition [, ...] ) ]
+  [ USING format ]
+  [ PARTITIONED BY ( ... ) | CLUSTER BY ( ... ) ]
+  [ COMMENT 'text' ]
+  [ TBLPROPERTIES ( 'key' = 'value' [, ...] ) ]
+  [ AS query | FLOW AUTO CDC ... ]
+```
+
+The parser rejects, with an error naming the statement, these clauses that `CREATE TABLE` allows: `OPTIONS`, `LOCATION` (the pipeline manages a dataset's storage location), bucketing, `STORED AS`, Hive SerDe clauses, and column constraints such as `CHECK` and primary or foreign keys.<Ref name="parser" /> A materialized view must have a query, and `FLOW AUTO CDC` is allowed only on a streaming table.<Ref name="parser" /> Partitioning and clustering cannot be combined.
+
+`CREATE OR REFRESH` and `CREATE OR REPLACE` are not part of the pipeline grammar, which starts dataset statements with a plain `CREATE`. SPARK-53748, open as of December 2026, proposes `CREATE OR REFRESH MATERIALIZED VIEW` and `CREATE OR REFRESH STREAMING TABLE`.<Ref name="grammar" /><Ref url="https://issues.apache.org/jira/browse/SPARK-53748" title="SPARK-53748: Support CREATE OR REFRESH syntax in pipelines SQL files" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Streaming reads: STREAM
+
+The `STREAM` keyword makes a read streaming. A streaming table's query, or an append flow's query, must read its source with it, as in `FROM STREAM source` or `FROM STREAM(source)`; without it, the read is a batch read.<Ref name="guide" /><Ref name="analysis" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowAnalysis.scala" title="FlowAnalysis.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The grammar also accepts an `OPTIONS` clause for the streaming read and a watermark:<Ref name="grammar" />
+
+```sql
+FROM STREAM events WATERMARK event_time DELAY OF INTERVAL 10 SECONDS
+```
+
+The `WATERMARK ... DELAY OF` clause, which stateful streaming queries such as aggregations usually need, was added in SPARK-53687 for Spark 4.1.0.<Ref url="https://issues.apache.org/jira/browse/SPARK-53687" title="SPARK-53687: Introduce WATERMARK clause in SQL statement" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="sqltests" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/test/scala/org/apache/spark/sql/pipelines/graph/SqlPipelineSuite.scala" title="SqlPipelineSuite.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## CREATE FLOW
+
+```sql
+CREATE FLOW flow_name [ COMMENT 'text' ] AS
+  INSERT INTO target BY NAME query
+
+CREATE FLOW flow_name [ COMMENT 'text' ] AS
+  AUTO CDC INTO target FROM STREAM(source) KEYS (...) SEQUENCE BY expr ...
+```
+
+The flow name must be a single identifier. In the v4.3.0 source, an `INSERT INTO` flow must use `BY NAME`, and may not use `OVERWRITE`, a partition spec, a column list or `IF NOT EXISTS`.<Ref name="sqlreg" /> The programming guide's example omits `BY NAME`; the pipeline SQL tests at the same tag always include it.<Ref name="guide" /><Ref name="sqltests" /> The AUTO CDC clauses are described in [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>); SQL support for `STORED AS SCD TYPE 2` was added in SPARK-58261 for Spark 4.3.0.<Ref url="https://issues.apache.org/jira/browse/SPARK-58261" title="SPARK-58261: Support for SCD Type 2 in SQL syntax" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Names and references
+
+An unqualified dataset name is qualified with the current catalog and schema: the spec file's `catalog` and `database`, unless a `USE` statement changed them earlier in the file.<Ref name="sqlreg" /> A query reads another dataset of the pipeline by name, the same way it reads any table, and SDP turns the reference into an edge of the graph.<Ref name="guide" /><Ref name="analysis" /> Common table expressions in a dataset's query are supported; SDP inlines them before it analyzes the query.<Ref name="analysis" /> The `PIVOT` clause is not supported in SDP SQL.<Ref name="guide" />
+
+## Example
+
+A complete pipeline file:
+
+```sql
+USE SCHEMA sales;
+SET spark.sql.shuffle.partitions=64;
+
+CREATE STREAMING TABLE orders
+COMMENT 'Raw orders'
+AS SELECT * FROM STREAM raw_orders;
+
+CREATE MATERIALIZED VIEW customers
+AS SELECT * FROM customers_source;
+
+CREATE TEMPORARY VIEW customer_orders
+AS SELECT c.customer_id, c.state, o.order_number, date(o.order_ts) AS order_date
+FROM orders o
+JOIN customers c ON o.customer_id = c.customer_id;
+
+CREATE MATERIALIZED VIEW daily_orders_by_state
+CLUSTER BY (state)
+AS SELECT state, order_date, count(*) AS order_count
+FROM customer_orders
+GROUP BY state, order_date;
+
+CREATE STREAMING TABLE all_returns;
+
+CREATE FLOW returns_web AS INSERT INTO all_returns BY NAME
+SELECT * FROM STREAM returns_web_source;
+
+CREATE FLOW returns_store AS INSERT INTO all_returns BY NAME
+SELECT * FROM STREAM returns_store_source;
+```
+
+## See also
+
+- [Python API (Spark Declarative Pipelines)](</wiki/Python_API_(Spark_Declarative_Pipelines)>)
+- [Append flow (Spark Declarative Pipelines)](</wiki/Append_flow_(Spark_Declarative_Pipelines)>)
+- [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)
+- [Pipeline project (Spark Declarative Pipelines)](</wiki/Pipeline_project_(Spark_Declarative_Pipelines)>)
+- [Spark SQL](/wiki/Spark_SQL)
+
+## References
+
+<References />
