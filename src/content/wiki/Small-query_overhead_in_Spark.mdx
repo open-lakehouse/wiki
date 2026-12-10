@@ -1,0 +1,73 @@
+---
+title: Small-query overhead in Spark
+description: Small-query overhead in Apache Spark is the fixed latency a query pays regardless of how much data it reads, from starting the JVM and session, planning and code generation, scheduling stages and tasks, shuffles, and serializing results; on small data it can be most of the run time.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/spark-connect-overview.md, docs/rdd-programming-guide.md, docs/web-ui.md, docs/configuration.md, SQLConf.scala, StaticSQLConf.scala, DAGScheduler.scala, Partitioner.scala, CodeGenerator.scala); the SPARK-56978 DISCUSS thread on dev@spark.apache.org; SPARK-57851 and PR 56928
+infobox:
+  type: concept
+  also_known_as: Fixed query latency, per-query overhead
+  field: Query execution
+  key_parts: Start-up, planning and code generation, stage and task scheduling, shuffle, result serialization
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Spark task scheduling latency](/wiki/Spark_task_scheduling_latency), [Project Feather (Apache Spark)](</wiki/Project_Feather_(Apache_Spark)>), [Shuffle](/wiki/Shuffle), [Whole-stage code generation](/wiki/Whole-stage_code_generation)"
+navbox: true
+---
+
+**Small-query overhead** in [Apache Spark](/wiki/Apache_Spark) is the fixed latency a query pays regardless of how much data it reads. It comes from starting the JVM and session, planning and code generation, scheduling stages and tasks, [shuffles](/wiki/Shuffle) and serializing results. On a large job these costs are a small share of the run time; on a small one they can be most of it. The authors of the 2026 SPIP that became [Project Feather](</wiki/Project_Feather_(Apache_Spark)>) put the problem this way: Spark's model is built for distributed work, so on small datasets "even simple queries can take multiple seconds".<Ref name="discuss" url="https://lists.apache.org/thread/t948bg470kcw6zwjcy9bsq213p5qdjyd" title="[DISCUSS] SPIP: Faster queries in local laptop mode for Apache Spark" author="Daniel Tenedorio" publisher="dev@spark.apache.org" date="2026-05-04" accessDate="2026-12-10" />
+
+## Where the fixed latency comes from
+
+| Source | Paid | What happens | Mitigations |
+|---|---|---|---|
+| **Start-up** | Once per application or process | JVM start and warm-up, `SparkContext` construction, and (with Spark Connect) server start; the Spark documentation says this "can take a few seconds"<Ref name="connect" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Keep one session or a persistent local Spark Connect server running<Ref name="connect" /> |
+| **Planning** | Per query | Analysis and optimization of the logical plan, physical planning, file listing | |
+| **Code generation** | Per new plan shape | Generating and compiling Java source for each [whole-stage codegen](/wiki/Whole-stage_code_generation) subtree | Compiled classes are cached and reused<Ref name="codegen" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/codegen/CodeGenerator.scala" title="CodeGenerator.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| **Scheduling** | Per job, stage and task | Building stages, serializing and broadcasting each stage's task binary, offering tasks to slots | See [Spark task scheduling latency](/wiki/Spark_task_scheduling_latency) |
+| **Shuffle** | Per shuffle | A new stage, shuffle files written and fetched, rows serialized<Ref name="rddguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | AQE partition coalescing; [shuffle-free single-task execution](/wiki/Shuffle-free_single-task_execution) |
+| **Results** | Per action | Task results serialized on executors and fetched by the driver; conversion to Python objects<Ref name="webui" url="https://github.com/apache/spark/blob/v4.3.0/docs/web-ui.md" title="Web UI (docs/web-ui.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Arrow transfer for pandas (on by default) |
+
+## Start-up
+
+Starting Spark means starting a JVM, building a `SparkContext` with its scheduler, block manager and web UI, and, with [Spark Connect](/wiki/Spark_Connect), starting the Connect server. The Spark 4.3.0 documentation notes that a PySpark script using `SparkSession.builder.remote("local[*]")` boots a new in-process server for every run, which "can take a few seconds" and makes a quick edit-and-run loop slow. It recommends one persistent local server, started with `sbin/start-connect-server.sh` or managed by PySpark with `SPARK_LOCAL_CONNECT_REUSE=1`; the managed mode is described as experimental.<Ref name="connect" /> Start-up is paid once per process, so it matters for scripts and test runs more than for a long-lived notebook session. See [Spark on a laptop](/wiki/Spark_on_a_laptop).
+
+## Planning and code generation
+
+Every DataFrame or SQL query goes through analysis, the Catalyst optimizer and physical planning on the driver before any task starts. Whole-stage code generation then writes Java source for each fused subtree of operators and compiles it at run time, by default with the Janino compiler.<Ref name="codegen" /><Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Spark keeps compiled classes in a cache keyed by the generated code, shared by all jobs, with up to `spark.sql.codegen.cache.maxEntries` (default 100, internal) entries.<Ref name="static" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/StaticSQLConf.scala" title="StaticSQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Running the same query shape again therefore skips compilation, while a new shape pays it once.
+
+## Scheduling
+
+Each action starts at least one job, each job one or more stages, and each stage one task per partition. For every stage, the [DAG scheduler](</wiki/Directed_acyclic_graph_(Spark)>) serializes the stage's RDD and function and broadcasts the bytes to executors; every task then deserializes its own copy.<Ref name="dag" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala" title="DAGScheduler.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Spark UI reports the parts of this per task as scheduler delay, task deserialization time, result serialization time and getting-result time.<Ref name="webui" /> These costs are independent of data size, so they matter most when a stage has many tiny tasks. See [Spark task scheduling latency](/wiki/Spark_task_scheduling_latency).
+
+Some operators start extra jobs. A global sort uses range partitioning, and to choose the ranges Spark first runs a job that samples each input partition (`spark.sql.execution.rangeExchange.sampleSizePerPartition`, default 100 points, internal).<Ref name="partitioner" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/Partitioner.scala" title="Partitioner.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sqlconf" />
+
+## Shuffles
+
+A [shuffle](/wiki/Shuffle) ends one stage and starts another. The RDD programming guide calls it expensive because it involves disk I/O, data serialization and network I/O.<Ref name="rddguide" /> On small data the bytes are few, but each shuffle still adds a stage boundary, a set of shuffle files and a second wave of tasks.
+
+The number of tasks after a shuffle starts at `spark.sql.shuffle.partitions` (default 200).<Ref name="sqlconf" /> [Adaptive Query Execution](/wiki/Adaptive_Query_Execution), on by default, coalesces small post-shuffle partitions. By default (`spark.sql.adaptive.coalescePartitions.parallelismFirst`, true) it sizes them from the default parallelism of the cluster rather than the 64 MB advisory size, with a minimum of 1 MB (`spark.sql.adaptive.coalescePartitions.minPartitionSize`).<Ref name="sqlconf" /> On a laptop the default parallelism is the number of cores.<Ref name="config" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Spark 4.3.0 added [shuffle-free single-task execution](/wiki/Shuffle-free_single-task_execution), which removes the shuffle entirely when a query reads one small file or local relation. Its pull request states the reason: for small, low-latency queries "the fixed cost of a shuffle (scheduling, serialization, network) dominates the total runtime".<Ref name="pr57851" url="https://github.com/apache/spark/pull/56928" title="[SPARK-57851][SQL] Shuffle-free single-task execution for small queries" publisher="GitHub (apache/spark)" accessDate="2026-12-10" /> [Local repartition](</wiki/Local_repartition_(Spark)>), in development for 4.4.0, keeps the shuffle but moves the data through memory in local mode.
+
+## Results and Python
+
+When an action such as `collect()` returns rows, each task serializes its result, and the driver fetches the results; the total is limited by `spark.driver.maxResultSize` (default `1g`).<Ref name="webui" /><Ref name="config" /> In PySpark, `toPandas()` and `createDataFrame` from pandas use [Apache Arrow](/wiki/Apache_Arrow) for the transfer when `spark.sql.execution.arrow.pyspark.enabled` is true, which in Spark 4.3.0 it is by default through its fallback to `spark.sql.execution.arrow.enabled`.<Ref name="sqlconf" /> Python UDFs add the cost of sending rows to Python worker processes and back.
+
+## How to see it
+
+- The **Jobs** and **Stages** tabs of the [Spark UI](/wiki/Spark_UI) show how many jobs, stages and tasks a query started, and the stage page breaks task time into scheduler delay, deserialization, compute, result serialization and getting-result time.<Ref name="webui" />
+- `df.explain()` shows each `Exchange` (a shuffle) in the physical plan.
+- Comparing the first and second run of the same query separates once-only costs (start-up, code compilation) from per-run costs.
+
+## See also
+
+- [Spark task scheduling latency](/wiki/Spark_task_scheduling_latency)
+- [Project Feather (Apache Spark)](</wiki/Project_Feather_(Apache_Spark)>)
+- [Shuffle-free single-task execution](/wiki/Shuffle-free_single-task_execution)
+- [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+
+## References
+
+<References />
