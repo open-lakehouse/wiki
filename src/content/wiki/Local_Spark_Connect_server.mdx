@@ -1,0 +1,107 @@
+---
+title: Local Spark Connect server
+description: A local Spark Connect server is a Spark Connect server that runs on the developer's own machine, usually with a local[*] master, so that code written for Spark Connect can be run and tested without a remote cluster.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (python/pyspark/sql/session.py, python/pyspark/sql/connect/session.py, python/pyspark/sql/connect/local_server.py, python/pyspark/util.py, python/pyspark/shell.py, bin/pyspark, sbin/start-connect-server.sh, launcher SparkSubmitCommandBuilder.java, dev/make-distribution.sh, docs/spark-connect-overview.md, docs/app-dev-spark-connect.md, python/docs/source/development/testing.rst), python/pyspark/sql/connect/session.py at v3.4.0, the Spark 4.3.0 release notes, SPARK-57787, the apache/spark-docker 4.3.0 Dockerfiles and the apache/spark tags on Docker Hub; the Docker example was run against apache/spark:4.3.0-python3 with pyspark-client 4.3.0
+infobox:
+  type: concept
+  also_known_as: Local Connect server, in-process Spark Connect server
+  field: Distributed data processing, software development
+  introduced: Apache Spark 3.4.0 (`remote("local")` in PySpark)
+  key_parts: "`SparkSession.builder.remote(\"local[*]\")`, `pyspark --remote`, `spark.api.mode`, `sbin/start-connect-server.sh`"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Spark Connect server](/wiki/Spark_Connect_server), [Spark Connect client](/wiki/Spark_Connect_client), [pyspark-client](/wiki/Pyspark-client)"
+navbox: true
+---
+
+A **local Spark Connect server** is a [Spark Connect server](/wiki/Spark_Connect_server) that runs on the developer's own machine, usually with a `local[*]` master, so that code written for [Spark Connect](/wiki/Spark_Connect) can be run and tested without a remote cluster. PySpark can start one inside the current process when a session is built with a `local` remote address, and a long-running local server can be started with `sbin/start-connect-server.sh`.<Ref name="overview" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Code that runs against a local server is subject to the same Spark Connect limits as against a remote one, such as the missing RDD API.
+
+## Ways to run a local server
+
+| Method | How the server runs | Needs | Since |
+|---|---|---|---|
+| `SparkSession.builder.remote("local[*]")` | Inside the Python process; stops with it | Full `pyspark` package and Java | 3.4.0<Ref name="sess340" url="https://github.com/apache/spark/blob/v3.4.0/python/pyspark/sql/session.py" title="pyspark/sql/session.py (tag v3.4.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| `bin/pyspark --remote "local[*]"` | Same, for the interactive shell | Spark distribution | 3.4.0<Ref name="testing340" url="https://github.com/apache/spark/blob/v3.4.0/python/docs/source/development/testing.rst" title="python/docs/source/development/testing.rst (tag v3.4.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| `spark.api.mode=connect` with a `local` master | Same as `remote("local[*]")` | Full `pyspark` package and Java | 4.0.0 (SPARK-50605)<Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="appdev" url="https://spark.apache.org/docs/4.3.0/app-dev-spark-connect.html" title="Application Development with Spark Connect (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| `sbin/start-connect-server.sh` | Separate daemon on port 15002 until stopped | Spark distribution; any client, including [pyspark-client](/wiki/Pyspark-client) | 3.4.0<Ref name="overview" /> |
+| `SPARK_LOCAL_CONNECT_REUSE=1` with `remote("local[*]")` | Daemon that PySpark starts on the first run and reuses | Full `pyspark` package, POSIX system | 4.3.0, experimental<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| Container image | `start-connect-server.sh` inside a container | A container runtime | Images published for 4.3.0<Ref name="hub" url="https://hub.docker.com/r/apache/spark/tags" title="apache/spark tags" publisher="Docker Hub" accessDate="2026-12-10" /> |
+
+## In-process server with remote("local")
+
+When `spark.remote` (or the `SPARK_REMOTE` environment variable) starts with `local`, the PySpark session builder starts a regular Spark driver in the same process with the master given in the URL, then returns a Spark Connect session connected to it at `sc://localhost`.<Ref name="sess430" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/session.py" title="pyspark/sql/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The Spark documentation also accepts `local-cluster[...]` addresses for this purpose.<Ref name="appdev" />
+
+The driver is started with these settings, in `_start_connect_server` of the PySpark Connect session module:<Ref name="csess" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py" title="pyspark/sql/connect/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+- `spark.plugins` is set to `org.apache.spark.sql.connect.SparkConnectPlugin`, the driver plugin that starts the Spark Connect gRPC service.
+- `spark.sql.artifact.isolation.enabled` and `spark.sql.artifact.isolation.alwaysApplyClassloader` are set to `true`.
+- If no token is set, a random UUID is stored in `SPARK_CONNECT_AUTHENTICATE_TOKEN`, so the local server requires a token that only this process knows.
+- After startup, only runtime SQL configurations from the builder are passed on to the Connect session; static settings apply to the driver.
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("local[*]").getOrCreate()
+spark.range(5).show()
+```
+
+The builder rejects a session that sets both a master and a remote address, with the error `CANNOT_CONFIGURE_SPARK_CONNECT_MASTER`.<Ref name="sess430" /> Because the client connects to `sc://localhost` without a port, it uses the default port 15002, so the in-process server needs that port to be free.<Ref name="sess430" /><Ref name="connstr" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/docs/client-connection-string.md" title="Connecting to Spark Connect using Clients (sql/connect/docs/client-connection-string.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The PySpark shell does the same with `bin/pyspark --remote "local[*]"`.<Ref name="testing340" /><Ref name="testing" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/development/testing.rst" title="python/docs/source/development/testing.rst (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## spark.api.mode and the Connect distribution
+
+Since Spark 4.0, setting `spark.api.mode` to `connect` with a master such as `local[2]` gives the same result without a remote address: the builder takes the master (or `local` if none is set) and starts an in-process Spark Connect server on it. Unlike `spark.remote`, which is limited to `local*` values for this purpose, `spark.api.mode=connect` also works with cluster masters such as `spark://`.<Ref name="appdev" /><Ref name="sess430" /> See [spark.api.mode](/wiki/Spark.api.mode).
+
+The default API mode is `connect` when the environment variable `SPARK_CONNECT_MODE` is `1`, or when the `pyspark_connect` module (from the `pyspark-connect` PyPI package) can be imported; otherwise it is `classic`.<Ref name="util" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/util.py" title="pyspark/util.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The `-connect` variant of the Spark binary distribution adds `export SPARK_CONNECT_MODE=${SPARK_CONNECT_MODE:-1}` to `bin/pyspark`, `bin/spark-shell` and `bin/spark-submit`, which is how it enables Spark Connect by default.<Ref name="makedist" url="https://github.com/apache/spark/blob/v4.3.0/dev/make-distribution.sh" title="dev/make-distribution.sh (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Persistent server with start-connect-server.sh
+
+Starting an in-process server costs JVM startup, `SparkContext` creation and server boot on every run. The Spark documentation suggests starting one persistent local server instead and pointing each run at it; `--master` is optional and defaults to `local[*]`:<Ref name="overview" />
+
+```bash
+$SPARK_HOME/sbin/start-connect-server.sh --master "local[*]"
+python my_job.py      # uses SparkSession.builder.remote("sc://localhost:15002")
+$SPARK_HOME/sbin/stop-connect-server.sh
+```
+
+The script runs the server class through `spark-daemon.sh` as a background daemon; with `--wait` as the first argument it stays in the foreground.<Ref name="startsh" url="https://github.com/apache/spark/blob/v4.3.0/sbin/start-connect-server.sh" title="sbin/start-connect-server.sh (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Unless `spark.connect.grpc.binding.address` is set, the server binds its port on all network interfaces, so on a shared machine binding `127.0.0.1` or setting a token keeps other hosts out.<Ref name="service" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectService.scala" title="SparkConnectService.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The keys are listed in [Spark Connect server configuration](/wiki/Spark_Connect_server_configuration).
+
+## Managed server reuse (experimental)
+
+<Note>This mode is experimental and opt-in; its stop command and discovery file may change in a later release.<Ref name="jira57787" url="https://issues.apache.org/jira/browse/SPARK-57787" title="SPARK-57787: Reuse a persistent local Spark Connect server for faster local startup" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="localserver" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/local_server.py" title="pyspark/sql/connect/local_server.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /></Note>
+
+Spark 4.3.0 added an opt-in mode, SPARK-57787, in which PySpark manages the persistent server itself.<Ref name="r430" /><Ref name="jira57787" /> With `SPARK_LOCAL_CONNECT_REUSE=1` or `spark.local.connect.reuse=true`, the first `remote("local[*]")` run starts a server through `sbin/start-connect-server.sh` and records its host, port, token, process ID and Spark version in a discovery file; later runs reconnect if the version matches and the server is alive. Each run still gets its own server-side session.<Ref name="localserver" />
+
+The module binds the server to the IPv4 loopback address and stores the token in a file readable only by the user. The server keeps running until `python -m pyspark.sql.connect.local_server --stop`; `sbin/stop-connect-server.sh` does not find it, because it runs with its own process ID directory. Windows is not supported. The module describes itself as experimental: the discovery file and the stop command are internal details that may change.<Ref name="localserver" /><Ref name="overview" />
+
+## Running the server in a container
+
+The Apache Spark project publishes container images as `apache/spark` on Docker Hub, with tags such as `4.3.0`, `4.3.0-python3` and `4.3.0-java21-python3`.<Ref name="hub" /> In the 4.3.0 images, `SPARK_HOME` is `/opt/spark`, and the entrypoint runs any command that is not `driver` or `executor` as given.<Ref name="dockerfile" url="https://github.com/apache/spark-docker/blob/master/4.3.0/scala2.13-java21-ubuntu/Dockerfile" title="4.3.0/scala2.13-java21-ubuntu/Dockerfile" publisher="apache/spark-docker on GitHub" accessDate="2026-12-10" /><Ref name="entrypoint" url="https://github.com/apache/spark-docker/blob/master/4.3.0/scala2.13-java21-ubuntu/entrypoint.sh" title="4.3.0/scala2.13-java21-ubuntu/entrypoint.sh" publisher="apache/spark-docker on GitHub" accessDate="2026-12-10" /> A Spark Connect server can therefore run in the foreground of a container and be reached from a client on the host:
+
+```bash
+docker run --rm -p 15002:15002 apache/spark:4.3.0-python3 \
+  /opt/spark/sbin/start-connect-server.sh --wait
+```
+
+```python
+# pip install pyspark-client==4.3.0
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+print(spark.version)  # 4.3.0
+```
+
+The Python image adds only `python3` and `pip` to the base image, so the Python packages that the Spark Connect client needs, such as pandas and PyArrow, are not installed in it.<Ref name="dockerpy" url="https://github.com/apache/spark-docker/blob/master/4.3.0/scala2.13-java21-python3-ubuntu/Dockerfile" title="4.3.0/scala2.13-java21-python3-ubuntu/Dockerfile" publisher="apache/spark-docker on GitHub" accessDate="2026-12-10" /><Ref name="clientsetup" url="https://github.com/apache/spark/blob/v4.3.0/python/packaging/client/setup.py" title="python/packaging/client/setup.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The client usually runs outside the container, as above.
+
+## See also
+
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Spark Connect server configuration](/wiki/Spark_Connect_server_configuration)
+- [pyspark-client](/wiki/Pyspark-client)
+- [spark.api.mode](/wiki/Spark.api.mode)
+- [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark)
+
+## References
+
+<References />
