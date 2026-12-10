@@ -1,0 +1,111 @@
+---
+title: Named arguments (Spark SQL)
+description: In Apache Spark SQL, a named argument is a function argument passed with the name of the parameter it binds to, written name => value, so that arguments can be given in any order and optional parameters can be skipped.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/sql-ref-function-invocation.md, SqlBaseParser.g4, maskExpressions.scala, generators.scala, CountMinSketchAgg.scala, error-conditions.json, python/pyspark/sql/functions/builtin.py), JIRA SPARK-43922, SPARK-44059, SPARK-44918, SPARK-44952, SPARK-44749, SPARK-46057 and SPARK-48782, the Spark 3.5.0 and 4.0.0 release notes, and every SQL and Python example on this page run on PySpark 4.3.0
+infobox:
+  type: concept
+  also_known_as: Named parameter invocation, named argument notation, `=>` syntax
+  field: SQL query languages
+  introduced: Apache Spark 3.5.0 (SPARK-43922, SPARK-44059)
+  key_parts: "`parameter => value`, positional arguments first, built-in functions with a published signature, SQL and Python UDFs, `CALL`"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[SQL user-defined functions (Spark)](</wiki/SQL_user-defined_functions_(Spark)>), [Python UDTF](/wiki/Python_UDTF), [Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark) SQL, a **named argument** is a function argument passed with the name of the parameter it binds to, written `name => value`, so that arguments can be given in any order and optional parameters can be skipped.<Ref name="invoke" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-function-invocation.md" title="Function Invocation (docs/sql-ref-function-invocation.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Spark calls this named parameter invocation, as opposed to positional parameter invocation. It was added to the SQL parser and to built-in functions in Spark 3.5.0 (SPARK-43922, SPARK-44059), and extended to Python user-defined functions in Spark 4.0.0.<Ref name="r350" url="https://spark.apache.org/releases/spark-release-3-5-0.html" title="Spark Release 3.5.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Syntax
+
+A named argument is the parameter name, the `=>` token and an expression. The grammar at v4.3.0 defines it as `namedArgumentExpression: key=identifier FAT_ARROW value=expression`, and every function call, table function call and `CALL` statement accepts it in its argument list.<Ref name="grammar" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A table argument, `TABLE(t)` or `TABLE(query)`, can also be passed by name.<Ref name="invoke" />
+
+```sql
+-- Positional: every argument up to the last one given
+SELECT mask('AbCD123-@$#', 'Q', 'q', 'd');
+
+-- Named: any order, unnamed optional parameters keep their defaults
+SELECT mask('AbCD123-@$#', digitChar => 'd', upperChar => 'Q');
+-- QxQQddd-@$#
+```
+
+The Spark documentation says that a function may allow a mixed call, in which leading parameters are given by position and trailing optional ones by name.<Ref name="invoke" />
+
+## Rules
+
+Spark 4.3.0 enforces these rules, each with its own error condition, all with SQLSTATE `4274K`:<Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Rule | Error when broken |
+|---|---|
+| Positional arguments come before named ones | `UNEXPECTED_POSITIONAL_ARGUMENT` |
+| A name must be a parameter of the function | `UNRECOGNIZED_PARAMETER_NAME` |
+| A parameter is assigned only once, by position or by name | `DUPLICATE_ROUTINE_PARAMETER_ASSIGNMENT` |
+| Every parameter without a default gets a value | `REQUIRED_PARAMETER_NOT_FOUND` |
+| The function must publish parameter names | `NAMED_PARAMETERS_NOT_SUPPORTED` |
+
+For example, `SELECT upper(str => 'a')` fails with `NAMED_PARAMETERS_NOT_SUPPORTED`, because `upper` takes positional arguments only, and `mask(upperChar => 'X', 'AbCD123')` fails with `UNEXPECTED_POSITIONAL_ARGUMENT`.<Ref name="errors" />
+
+## Which functions accept named arguments?
+
+Most built-in functions take positional arguments only. A built-in function accepts named arguments when its builder publishes a `FunctionSignature`, a list of named input parameters with optional default values.<Ref name="mask" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/maskExpressions.scala" title="maskExpressions.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> In Spark 4.3.0 these include:
+
+| Function | Parameter names |
+|---|---|
+| `mask` | `str`, `upperChar`, `lowerChar`, `digitChar`, `otherChar`<Ref name="mask" /> |
+| `count_min_sketch` | `column`, `epsilon`, `confidence`, `seed`<Ref name="cms" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/CountMinSketchAgg.scala" title="CountMinSketchAgg.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| `explode`, `explode_outer`, `posexplode`, `posexplode_outer` | `collection`<Ref name="gen" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/generators.scala" title="generators.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| `inline`, `inline_outer` | `input`<Ref name="gen" /> |
+
+This list is not complete. A function's documentation, or the `NAMED_PARAMETERS_NOT_SUPPORTED` error, shows whether it takes named arguments.
+
+## User-defined functions
+
+User-defined functions can be called with named arguments too:
+
+- **[SQL user-defined functions](</wiki/SQL_user-defined_functions_(Spark)>)** (Spark 4.0.0, SPARK-46057) bind named arguments to the names in `CREATE FUNCTION`, and parameters with a `DEFAULT` can be left out.<Ref name="j46057" url="https://issues.apache.org/jira/browse/SPARK-46057" title="SPARK-46057: Support SQL user-defined functions" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+- **Python UDFs**: scalar Python and pandas UDFs (SPARK-44918) and aggregate pandas UDFs (SPARK-44952) accept named arguments from Spark 4.0.0, both from SQL and as Python keyword arguments.<Ref name="j44918" url="https://issues.apache.org/jira/browse/SPARK-44918" title="SPARK-44918: Add named argument support for scalar Python/Pandas UDFs" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j44952" url="https://issues.apache.org/jira/browse/SPARK-44952" title="SPARK-44952: Add named argument support for aggregate Pandas UDFs" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="r400" />
+- **[Python UDTFs](/wiki/Python_UDTF)** accept named arguments from Spark 4.0.0 (SPARK-44749).<Ref name="j44749" url="https://issues.apache.org/jira/browse/SPARK-44749" title="SPARK-44749: Support named arguments in Python UDTF" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+```sql
+CREATE TEMPORARY FUNCTION area(width DOUBLE, height DOUBLE DEFAULT 1.0)
+  RETURNS DOUBLE RETURN width * height;
+
+SELECT area(height => 2.0, width => 3.0), area(width => 4.0);
+-- 6.0, 4.0
+```
+
+```python
+from pyspark.sql.functions import lit, udf
+
+@udf("string")
+def greet(name: str, greeting: str = "Hello") -> str:
+    return f"{greeting}, {name}"
+
+spark.udf.register("greet", greet)
+spark.sql("SELECT greet(name => 'Ana'), greet('Bo', greeting => 'Hi')").show()
+spark.range(1).select(greet(name=lit("Cy"))).show()  # Python keyword argument
+```
+
+The PySpark `udf` docstring at v4.3.0 shows the keyword form, `calc(b=..., a=...)`.<Ref name="builtin" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/functions/builtin.py" title="python/pyspark/sql/functions/builtin.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Stored procedures
+
+Spark 4.0.0 added catalog APIs for stored procedures and support for loading them from catalogs (SPARK-48781, SPARK-48782).<Ref name="j48782" url="https://issues.apache.org/jira/browse/SPARK-48782" title="SPARK-48782: Add support for loading stored procedures in catalogs" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="r400" /> The `CALL procedure(...)` statement takes the same argument list as a function call, so a procedure that a catalog provides can be called with named arguments.<Ref name="grammar" /> Which procedures exist, and their parameter names, depends on the catalog; table formats such as [Apache Iceberg](/wiki/Apache_Iceberg) document their procedures with named arguments, as in the [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures).
+
+## Not to be confused with named parameter markers
+
+A named argument binds a value to a function's parameter inside the SQL text. A named **parameter marker**, written `:name`, is a placeholder for a value that the calling program supplies when the statement runs; it is covered in [Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>). The two can be combined, as in `mask(str => :input)`.
+
+## See also
+
+- [SQL user-defined functions (Spark)](</wiki/SQL_user-defined_functions_(Spark)>)
+- [Table-valued functions (Spark SQL)](</wiki/Table-valued_functions_(Spark_SQL)>)
+- [Python UDTF](/wiki/Python_UDTF)
+- [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>)
+- [Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>)
+
+## References
+
+<References />

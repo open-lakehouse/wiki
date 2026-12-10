@@ -481,8 +481,26 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "Spark 4 releases",
+    links: [
+      ["Apache Spark 4.0", "Spark 4.0"],
+      ["Apache Spark 4.1", "Spark 4.1"],
+      ["Apache Spark 4.2", "Spark 4.2"],
+      ["Apache Spark 4.3", "Spark 4.3"],
+      ["Spark release cadence and support policy", "Release cadence and support"],
+      ["Spark 4 deprecations and removals", "Deprecations and removals"],
+    ],
+  },
+  {
     group: "Spark SQL and PySpark features",
     links: [
+      "SQL pipe syntax",
+      ["SQL user-defined functions (Spark)", "SQL UDFs"],
+      ["Session variables (Spark SQL)", "Session variables"],
+      ["IDENTIFIER clause (Spark SQL)", "IDENTIFIER clause"],
+      ["Named arguments (Spark SQL)", "Named arguments"],
+      "Python UDTF",
+      ["Table-valued functions (Spark SQL)", "Table-valued functions"],
       ["Python UDF profiling (Spark)", "Python UDF profiling"],
       ["DataFrame plotting API (PySpark)", "DataFrame plotting"],
       ["Structured logging (Spark)", "Structured logging"],

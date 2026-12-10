@@ -1,0 +1,110 @@
+---
+title: Session variables (Spark SQL)
+description: In Apache Spark SQL, a session variable is a named, typed value that exists for one Spark session; DECLARE VARIABLE creates it, SET VAR changes it and DROP TEMPORARY VARIABLE removes it.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/sql-ref-syntax-ddl-declare-variable.md, sql-ref-syntax-aux-set-var.md, sql-ref-syntax-ddl-drop-variable.md, sql-ref-syntax-aux-exec-imm.md, sql-ref-name-resolution.md, sql-ref-scripting.md, control-flow/compound-stmt.md, sql-ref-syntax-ddl-create-sql-function.md), the same DECLARE, SET VAR and DROP pages at v4.0.0, the Spark 3.5.0, 4.0.0 and 4.2.0 release notes, and JIRA SPARK-42849 and SPARK-46246
+infobox:
+  type: concept
+  also_known_as: Temporary variables, SQL variables
+  field: Query languages
+  introduced: Spark 4.0.0 (SPARK-42849)
+  key_parts: DECLARE VARIABLE, SET VAR, DROP TEMPORARY VARIABLE, system.session namespace, EXECUTE IMMEDIATE ... INTO and USING
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>), [IDENTIFIER clause (Spark SQL)](</wiki/IDENTIFIER_clause_(Spark_SQL)>), [Spark SQL scripting](</wiki/Spark_SQL_scripting>), [SQL user-defined functions (Spark)](</wiki/SQL_user-defined_functions_(Spark)>)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark) SQL, a **session variable** is a named, typed value that exists for one Spark session. A `DECLARE VARIABLE` statement creates it, `SET VAR` changes its value and `DROP TEMPORARY VARIABLE` removes it. Spark added session variables in version 4.0.0.<Ref name="jira42849" url="https://issues.apache.org/jira/browse/SPARK-42849" title="SPARK-42849: Session variables" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> They are not configuration settings. Spark configuration is changed with the `SET` statement without `VAR`.<Ref name="setvar" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-aux-set-var.html" title="SET VAR (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Declaring, setting and dropping a variable
+
+`DECLARE VARIABLE` takes a name, an optional type and an optional `DEFAULT` expression. If the type is omitted, it comes from the default. A variable declared with no default holds `NULL`. The default is evaluated again whenever `SET VAR` resets the variable to `DEFAULT`.<Ref name="declare" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-ddl-declare-variable.html" title="DECLARE VARIABLE (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> `OR REPLACE` replaces an existing variable of the same name.
+
+```sql
+DECLARE VARIABLE min_year INT DEFAULT 2020;
+DECLARE VARIABLE label STRING;
+
+SET VAR min_year = 2024;
+SET VARIABLE label = (SELECT CAST(max(c1) AS STRING) FROM VALUES (2023), (2024) AS t(c1));
+
+SELECT min_year, label;
+
+SET VAR min_year = DEFAULT;
+DROP TEMPORARY VARIABLE IF EXISTS label;
+```
+
+`SET VAR` accepts an expression, including a scalar subquery. A query that returns at most one row can assign several variables at once, as in `SET VAR (a, b) = (SELECT ...)`. A query that returns no rows assigns `NULL` to each variable. A query that returns more than one row fails with `ROW_SUBQUERY_TOO_MANY_ROWS`.<Ref name="setvar" />
+
+`DROP TEMPORARY VARIABLE` raises `VARIABLE_NOT_FOUND` if the variable does not exist. `IF EXISTS` suppresses that error.<Ref name="drop" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-ddl-drop-variable.html" title="DROP VARIABLE (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Scope and namespace
+
+A variable is temporary and belongs to one session. Its full name is in the `system.session` namespace. The qualifier may be `session` or `system.session`.<Ref name="declare" /> Spark does not allow a temporary variable inside a persisted object, such as a persisted view, a column default or a generated column expression.<Ref name="declare" />
+
+A persisted SQL function has the same restriction. Its body cannot read a session variable.<Ref name="createdoc" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-ddl-create-sql-function.html" title="CREATE FUNCTION (SQL) (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Resolution order against columns
+
+A variable can be named wherever a constant expression is allowed. When a name is not qualified, Spark first tries to resolve it as a column or column alias. The variable is used only if that fails.<Ref name="declare" /> Spark's name resolution rules put session variables last in the search, after columns, parameters and the variables of a compound statement.<Ref name="nameres" url="https://spark.apache.org/docs/4.3.0/sql-ref-name-resolution.html" title="Name resolution (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```sql
+DECLARE VARIABLE c1 INT DEFAULT 99;
+
+-- The unqualified name resolves to the column.
+SELECT c1 FROM VALUES (1) AS t(c1);
+
+-- The qualifier forces the variable.
+SELECT session.c1 FROM VALUES (1) AS t(c1);
+```
+
+The first query returns 1. The second returns 99. Since Spark 4.2.0, an unqualified variable name is found only if `system.session` is on the SQL path, which the default path includes.<Ref name="nameres" /><Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Use with parameter markers and EXECUTE IMMEDIATE
+
+A session variable can supply the SQL text of `EXECUTE IMMEDIATE`, and its `USING` clause binds values to parameter markers. The `INTO` clause stores the single row of a query in variables.<Ref name="exec" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-aux-exec-imm.html" title="EXECUTE IMMEDIATE (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```sql
+DECLARE VARIABLE total INT;
+DECLARE VARIABLE sql_text STRING DEFAULT 'SELECT sum(c1) FROM VALUES (:first), (:second) AS t(c1)';
+DECLARE VARIABLE a INT DEFAULT 5;
+DECLARE VARIABLE b INT DEFAULT 6;
+
+EXECUTE IMMEDIATE sql_text INTO total USING a AS first, b AS second;
+SELECT total;
+```
+
+The query returns 11. `INTO` accepts only a query. A statement that is not a query fails with `INVALID_STATEMENT_FOR_EXECUTE_INTO`. A variable cannot appear twice in the `INTO` list.<Ref name="exec" /> The `USING` values are constant expressions, and binding by name works through the alias.<Ref name="exec" />
+
+A session variable keeps its value for the whole session. A parameter marker is a placeholder in one statement, and the API that runs the statement supplies its value.<Ref name="markers" url="https://spark.apache.org/docs/4.3.0/sql-ref-parameter-markers.html" title="Parameter markers (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Session variables and SQL scripting
+
+A local variable is declared in the declaration section of a `BEGIN ... END` block, and it can be referenced in any expression inside that compound statement.<Ref name="compound" url="https://spark.apache.org/docs/4.3.0/control-flow/compound-stmt.html" title="Compound Statement (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A session variable is a separate object. The scripting reference says that session variables can pass scalar values or small sets of arrays or maps from one SQL script to another, and that a script can set them with `SET`.<Ref name="scripting" url="https://spark.apache.org/docs/4.3.0/sql-ref-scripting.html" title="SQL Scripting (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The scripting page covers local variables in detail. See [Spark SQL scripting](/wiki/Spark_SQL_scripting).
+
+## Limitations
+
+- A session variable is not shared between sessions.
+- The default expression must be castable to the declared type.
+- A variable cannot be used in a persisted view or in a persisted SQL function body. See the restrictions above.
+
+## Version history
+
+- **Spark 3.5.0** did not include session variables. Its release notes list the `IDENTIFIER` clause, which is a separate feature.<Ref name="r350" url="https://spark.apache.org/releases/spark-release-3-5-0.html" title="Spark Release 3.5.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- **Spark 4.0.0** added `DECLARE VARIABLE`, `SET VAR` and `DROP TEMPORARY VARIABLE` (SPARK-42849). It also added `EXECUTE IMMEDIATE` (SPARK-46246), which can take its SQL text from a variable.<Ref name="jira46246" url="https://issues.apache.org/jira/browse/SPARK-46246" title="SPARK-46246: Support EXECUTE IMMEDIATE sytax in Spark SQL" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+- **Spark 4.2.0** made unqualified variable lookup depend on the SQL path (SPARK-54806 and SPARK-56605).<Ref name="r420" />
+
+## See also
+
+- [Apache Spark](/wiki/Apache_Spark)
+- [Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>)
+- [IDENTIFIER clause (Spark SQL)](</wiki/IDENTIFIER_clause_(Spark_SQL)>)
+- [Spark SQL scripting](/wiki/Spark_SQL_scripting)
+- [SQL user-defined functions (Spark)](</wiki/SQL_user-defined_functions_(Spark)>)
+
+## References
+
+<References />
