@@ -1,0 +1,88 @@
+---
+title: Local repartition (Spark)
+description: Local repartition is an experimental feature in development for Apache Spark 4.4.0 (SPARK-57399) that, in local mode, replaces shuffle files with bounded in-memory queues between concurrently running stages; it is not in any Spark release.
+categories: [Experimental, Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: SPARK-57399, SPARK-56978, SPARK-58185, SPARK-58263, SPARK-58398, SPARK-58454 and the SPARK project versions in the ASF JIRA (REST API); apache/spark commit 6232f21 and PR 58097; the master branch of apache/spark (SQLConf.scala, core config package.scala, shuffle/local/pipelined/); the absence of those files and settings at the v4.3.0 tag; the list of apache/spark tags
+infobox:
+  type: concept
+  also_known_as: "In-process pipelined channel shuffle, `PipelinedChannelShuffleManager`"
+  field: Query execution
+  introduced: "Merged to master for Spark 4.4.0 (unreleased)"
+  key_parts: "`PipelinedChannelShuffleManager`, bounded per-partition queues, concurrent producer and consumer stages"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (master branch)"
+  related: "[Shuffle](/wiki/Shuffle), [Project Feather (Apache Spark)](</wiki/Project_Feather_(Apache_Spark)>), [Shuffle-free single-task execution](/wiki/Shuffle-free_single-task_execution), [Spark local mode](/wiki/Spark_local_mode)"
+navbox: true
+---
+
+<Status state="experimental">In development. SPARK-57399 was resolved with fix version 4.4.0 and committed to the master branch on 14 September 2026, but Spark 4.4.0 has not been released, and the latest release, 4.3.0, does not contain the feature. Its pull request describes it as experimental, opt-in and off by default, with internal settings only.<Ref name="j57399" url="https://issues.apache.org/jira/browse/SPARK-57399" title="SPARK-57399: Local repartition: in-process replacement for shuffle exchange on a single executor" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="pr" url="https://github.com/apache/spark/pull/58097" title="[SPARK-57399][CORE][SQL] Local repartition: in-process pipelined channel shuffle for a single executor" publisher="GitHub (apache/spark)" accessDate="2026-12-10" /></Status>
+
+**Local repartition** is an experimental feature in development for [Apache Spark](/wiki/Apache_Spark) 4.4.0 (SPARK-57399). In [local mode](/wiki/Spark_local_mode), it replaces shuffle files with bounded in-memory queues between stages that run at the same time.<Ref name="j57399" /><Ref name="pr" /> It is the third sub-task of [Project Feather](</wiki/Project_Feather_(Apache_Spark)>), the SPIP for faster small-data queries on one machine.<Ref name="j56978" url="https://issues.apache.org/jira/browse/SPARK-56978" title="SPARK-56978: SPIP: Faster queries in local laptop mode for Apache Spark" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> On a cluster, a [shuffle](/wiki/Shuffle) writes files so that tasks on other machines can fetch them. When every task runs in the same JVM, the same records can be passed in memory instead, which avoids writing, serializing and fetching shuffle files.<Ref name="pr" />
+
+## Status
+
+| Check | Result | Source |
+|---|---|---|
+| JIRA SPARK-57399 | Resolved, fix version 4.4.0 | <Ref name="j57399" /> |
+| Commit | `6232f21`, on the master branch, 14 September 2026 | <Ref name="commit" url="https://github.com/apache/spark/commit/6232f2191437d30f2077cdaab06398e789d74e0b" title="[SPARK-57399][CORE][SQL] Local repartition: in-process pipelined channel shuffle for a single executor" publisher="GitHub (apache/spark)" accessDate="2026-12-10" /> |
+| In Spark 4.3.0? | No; `PipelinedChannelShuffleManager` and `spark.sql.shuffle.localPipelined.enabled` are absent at the v4.3.0 tag | <Ref name="sqlconf430" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| Spark 4.4.0 | Not released; no `v4.4.0` tag, and the JIRA version is unreleased | <Ref name="versions" url="https://issues.apache.org/jira/projects/SPARK?selectedItem=com.atlassian.jira.jira-projects-plugin:release-page" title="Apache Spark releases (JIRA)" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+
+Everything below describes the master branch as of 10 December 2026 and may change before a release.
+
+## How it works
+
+The feature adds a shuffle manager, `PipelinedChannelShuffleManager`, that works only in local mode. Instead of writing map output to files, each producer task hands batches of records to one queue per reduce partition, and a single reader per partition consumes them while the producers are still running. Each producer sends an end-of-stream marker when it finishes.<Ref name="pr" /> The producer and consumer stages are scheduled together, as one pipelined group, rather than one after the other.<Ref name="pr" />
+
+The queues are bounded: a producer blocks when a partition's queue is full, which is the feature's backpressure. The setting's documentation warns that the rows held in the queues are not tracked by Spark's memory manager and are never spilled, and that the worst case is roughly queue capacity times batch size times the number of partitions.<Ref name="coreconf" url="https://github.com/apache/spark/blob/master/core/src/main/scala/org/apache/spark/internal/config/package.scala" title="core/src/main/scala/org/apache/spark/internal/config/package.scala (master)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Local repartition builds on pipelined-shuffle work that is already in Spark 4.3.0: routing each shuffle to a shuffle manager by its dependency type (SPARK-58185), scheduling pipelined stage groups at the same time in the DAG scheduler (SPARK-58263), failing such a group as a unit (SPARK-58398) and separating pipelined shuffles from the `MapOutputTracker` (SPARK-58454). All four have fix version 4.3.0.<Ref name="pr" /><Ref name="j58185" url="https://issues.apache.org/jira/browse/SPARK-58185" title="SPARK-58185: Route shuffles to a ShuffleManager by dependency type" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j58263" url="https://issues.apache.org/jira/browse/SPARK-58263" title="SPARK-58263: Concurrently schedule pipelined-shuffle stage groups in the DAGScheduler" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j58398" url="https://issues.apache.org/jira/browse/SPARK-58398" title="SPARK-58398: Group-atomic failure and fail-fast rejection for pipelined-shuffle stage groups" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j58454" url="https://issues.apache.org/jira/browse/SPARK-58454" title="SPARK-58454: Fully decouple pipelined shuffles from the MapOutputTracker" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The setting that selects the manager for pipelined shuffles, `spark.shuffle.manager.incremental`, is from Spark 4.3.0 and defaults to the built-in streaming shuffle manager.<Ref name="coreconf" />
+
+## When does a query use it?
+
+Two SQL rules, one for plans with [Adaptive Query Execution](/wiki/Adaptive_Query_Execution) and one without, rewrite a shuffle exchange to a pipelined one only when the opt-in setting is on, Spark runs in local mode and the channel manager is configured.<Ref name="pr" /> The rewrite is deliberately narrow. A query keeps its regular shuffles when:<Ref name="pr" /><Ref name="sqlconf" url="https://github.com/apache/spark/blob/master/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (master)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+- the tasks of the whole pipelined group would not fit in the local task slots at once, or their number cannot be determined. Ordinary non-bucketed file scans report an unknown width, so they stay regular in this first version;
+- the result is consumed through `Dataset.rdd`, `toLocalIterator`, a checkpoint, a SQL cursor or cache construction, or the input is cached;
+- the plan mixes regular and pipelined shuffles under AQE, or uses unsupported shapes such as coalesced shuffle reads, Cartesian products or limits that add hidden shuffles.
+
+Pipelined exchanges are not coalesced by AQE, and two concurrent actions sharing one pipelined exchange are not supported.<Ref name="sqlconf" />
+
+## Configuration
+
+All three settings are internal and carry the version 4.4.0 in the master branch.<Ref name="sqlconf" /><Ref name="coreconf" />
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `spark.sql.shuffle.localPipelined.enabled` | `false` | Rewrite eligible exchanges in local mode |
+| `spark.shuffle.channel.batchSize` | `1024` | Records per batch handed across a queue |
+| `spark.shuffle.channel.queueCapacity` | `64` | Batches per partition queue before a producer blocks |
+
+For the rewrite to take effect, `spark.shuffle.manager.incremental` must name `org.apache.spark.shuffle.local.pipelined.PipelinedChannelShuffleManager`.<Ref name="pr" />
+
+## Name
+
+The JIRA title calls the feature "Local repartition: in-process replacement for shuffle exchange on a single executor", and the commit title calls it an "in-process pipelined channel shuffle for a single executor".<Ref name="j57399" /><Ref name="commit" /> Despite the name, it is not a new `repartition` API; it changes how existing shuffle exchanges move data.
+
+## Compared with related approaches
+
+|  | Regular shuffle | Local repartition (in development) | [Shuffle-free single-task execution](/wiki/Shuffle-free_single-task_execution) |
+|---|---|---|---|
+| **Data path** | Shuffle files on local disk, fetched by reduce tasks<Ref name="rddguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Bounded in-memory queues<Ref name="pr" /> | No exchange at all<Ref name="rule" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/MarkSingleTaskExecution.scala" title="MarkSingleTaskExecution.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| **Stages** | Run one after the other | Producer and consumer run together<Ref name="pr" /> | One stage, one task |
+| **Parallelism** | Many tasks | Many tasks, limited by local slots | One task |
+| **Where** | Any cluster manager | Local mode only | Any, for small single-input plans |
+| **Available in** | All releases | Master branch, for 4.4.0 | Spark 4.3.0<Ref name="rel430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+
+## See also
+
+- [Project Feather (Apache Spark)](</wiki/Project_Feather_(Apache_Spark)>)
+- [Shuffle](/wiki/Shuffle)
+- [Shuffle-free single-task execution](/wiki/Shuffle-free_single-task_execution)
+- [Spark local mode](/wiki/Spark_local_mode)
+- [Real-time mode (Structured Streaming)](</wiki/Real-time_mode_(Structured_Streaming)>)
+
+## References
+
+<References />
