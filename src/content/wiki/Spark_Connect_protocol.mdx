@@ -1,0 +1,140 @@
+---
+title: Spark Connect protocol
+description: The Spark Connect protocol is the gRPC and Protocol Buffers interface between a Spark Connect client and a Spark Connect server in Apache Spark; a client sends DataFrame operations as unresolved logical plans and receives results as Apache Arrow batches.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (sql/connect/common/src/main/protobuf/spark/connect/*.proto, sql/connect/README.md, sql/connect/docs/adding-proto-messages.md, SparkConnectPlanExecution.scala, SparkConnectPlanner.scala, config/Connect.scala, ConnectCommon.scala, python/pyspark/sql/connect/plan.py and client/core.py, docs/spark-connect-overview.md); base.proto at tags v3.4.0, v3.5.0, v4.0.0, v4.1.0 and v4.2.0; a plan generated with pyspark-client 4.3.0
+infobox:
+  type: concept
+  also_known_as: Spark Connect API, SparkConnectService
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 3.4.0
+  key_parts: "`SparkConnectService` gRPC service, `Plan`, `Relation`, `Expression` and `Command` messages, Apache Arrow result batches"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) server; PySpark, Scala, Go, Swift and Rust clients"
+  related: "[Spark Connect](/wiki/Spark_Connect), [Spark Connect client](/wiki/Spark_Connect_client), [Spark Connect server](/wiki/Spark_Connect_server), [Apache Arrow](/wiki/Apache_Arrow)"
+navbox: true
+---
+
+The **Spark Connect protocol** is the gRPC and Protocol Buffers interface between a [Spark Connect client](/wiki/Spark_Connect_client) and a [Spark Connect server](/wiki/Spark_Connect_server) in [Apache Spark](/wiki/Apache_Spark); a client sends DataFrame operations as unresolved logical plans and receives results as [Apache Arrow](/wiki/Apache_Arrow) batches.<Ref name="overview" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The protocol is defined in a set of `.proto` files in the Spark source tree, and every client, whether written in Python, Scala, Go, Swift or Rust, is generated from or written against those files. Because the messages describe *what* to compute rather than *how*, the server resolves and optimizes each plan with the normal Spark engine, the same way it handles a SQL query.<Ref name="overview" />
+
+## Where is the protocol defined?
+
+In Spark 4.3.0 the protocol lives in `sql/connect/common/src/main/protobuf/spark/connect/`, in the protobuf package `spark.connect`, as proto3 files:<Ref name="protodir" url="https://github.com/apache/spark/tree/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect" title="sql/connect/common/src/main/protobuf/spark/connect (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| File | Contents |
+|---|---|
+| `base.proto` | The `SparkConnectService` gRPC service, `Plan`, and the request and response message of every RPC |
+| `relations.proto` | `Relation`, the DataFrame operators (read, project, filter, join, aggregate and so on) |
+| `expressions.proto` | `Expression`, column expressions, literals and UDFs |
+| `commands.proto` | `Command`, operations with side effects such as writes, view creation, streaming query control and SQL commands |
+| `types.proto` | `DataType`, Spark's data types as messages |
+| `catalog.proto` | Catalog API calls such as listing tables |
+| `common.proto` | Shared messages such as storage levels and the `Origin` of a call |
+| `ml.proto`, `ml_common.proto` | Machine learning on Spark Connect |
+| `pipelines.proto` | [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) |
+
+In Spark 3.4 and 3.5, the same files were under `connector/connect/common/src/main/protobuf/spark/connect/`.<Ref name="base340" url="https://github.com/apache/spark/blob/v3.4.0/connector/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v3.4.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The developer notes in the source ask authors of new messages to mark semantically required fields with `(Required)` in a comment, since proto3 has no `required` keyword, and to declare semantically optional fields with `optional` so the server can tell whether they are set.<Ref name="addproto" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/docs/adding-proto-messages.md" title="sql/connect/docs/adding-proto-messages.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Which RPCs does SparkConnectService have?
+
+The protocol has one gRPC service, `spark.connect.SparkConnectService`. The following table lists its RPCs at v4.3.0 and the first release tag whose `base.proto` contains each one.<Ref name="base" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="base340" /><Ref name="base350" url="https://github.com/apache/spark/blob/v3.5.0/connector/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="base400" url="https://github.com/apache/spark/blob/v4.0.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="base410" url="https://github.com/apache/spark/blob/v4.1.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.1.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="base420" url="https://github.com/apache/spark/blob/v4.2.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.2.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| RPC | Kind | What it does | First tag |
+|---|---|---|---|
+| [`ExecutePlan`](</wiki/ExecutePlan_(Spark_Connect)>) | Server streaming | Runs a `Plan` and streams back the schema, Arrow batches, metrics and other responses | v3.4.0 |
+| [`AnalyzePlan`](</wiki/AnalyzePlan_(Spark_Connect)>) | Unary | Returns metadata about a plan without running it: schema, explain output, `isStreaming` and more | v3.4.0 |
+| `Config` | Unary | Sets, gets, unsets and lists session configuration, and checks whether a key can be modified | v3.4.0 |
+| [`AddArtifacts`](/wiki/Spark_Connect_artifacts) | Client streaming | Uploads JARs, class files, Python files, archives and cached data to the session | v3.4.0 |
+| `ArtifactStatus` | Unary | Asks whether artifacts already exist on the server | v3.5.0 |
+| `Interrupt` | Unary | Cancels running operations: all, by tag, or by operation ID | v3.5.0 |
+| [`ReattachExecute`](</wiki/Reattachable_execution_(Spark_Connect)>) | Server streaming | Reconnects to a running reattachable execution | v3.5.0 |
+| `ReleaseExecute` | Unary | Frees the server-side buffers of a reattachable execution | v3.5.0 |
+| `ReleaseSession` | Unary | Ends a session and releases its executions | v4.0.0 |
+| [`FetchErrorDetails`](/wiki/Spark_Connect_error_handling) | Unary | Fetches the full details of a server error by its ID | v4.0.0 |
+| [`CloneSession`](/wiki/Spark_Connect_sessions) | Unary | Copies a server-side session's state into a new, independent session | v4.1.0 |
+| `GetStatus` | Unary | Returns status information, such as the state of operations | v4.2.0 |
+
+Most requests carry the same identifying fields: a `session_id` (a UUID chosen by the client), a `user_context` with a `user_id`, an optional `client_type` string that the server uses only for logging, and, since 4.0.0, a `client_observed_server_side_session_id` that lets the server detect that a session was restarted.<Ref name="base" /><Ref name="base400" /> Parameters in the [connection string](/wiki/Spark_Connect_client) that the client does not use itself are sent as gRPC request metadata; PySpark excludes `token`, `use_ssl`, `user_id`, `user_agent`, `session_id` and the keepalive settings from that list.<Ref name="core" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/core.py" title="pyspark/sql/connect/client/core.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## What is a Plan?
+
+`Plan` is the message that `ExecutePlan` and `AnalyzePlan` carry. In Spark 4.3.0 it is a `oneof` with three choices:<Ref name="base" />
+
+- `root`: a `Relation`, a query that returns rows, such as a DataFrame.
+- `command`: a `Command`, an operation run for its side effect, such as `df.write.saveAsTable(...)` or registering a function.
+- `compressed_operation`: a relation or command serialized and compressed with Zstandard. This choice first appears at the v4.1.0 tag.<Ref name="base410" />
+
+`Relation`, `Expression` and `Command` are trees: a `Filter` relation holds its `input` relation and a `condition` expression, and so on down to a leaf such as a table read or a range. These message types, and how they encode an unresolved plan, are described in [Spark Connect relations and expressions](/wiki/Spark_Connect_relations_and_expressions). Each of the three has a field of type `google.protobuf.Any` for [Spark Connect plugins](/wiki/Spark_Connect_plugin), so a library can add its own operators without changing the core protocol.<Ref name="base" />
+
+## How does a DataFrame become a plan message?
+
+A Spark Connect DataFrame is lazy on the client too. In PySpark, each DataFrame holds a client-side tree of `LogicalPlan` objects (in `pyspark/sql/connect/plan.py`), and each transformation, such as `filter` or `select`, wraps the existing tree in a new node without contacting the server. Every node gets a `plan_id` from a counter in the client process.<Ref name="plan" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/plan.py" title="pyspark/sql/connect/plan.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+When the program needs a result, for example with `collect()`, `show()` or `toPandas()`, the client calls each node's `plan()` method, which builds the matching `Relation` message and nests its child's message as `input`. The client wraps the result in a `Plan`, puts it in an `ExecutePlanRequest` together with the session and user fields, and sends it.<Ref name="plan" /><Ref name="core" /> Requests that only need metadata, such as `df.schema`, go through `AnalyzePlan` instead.
+
+On the server, `SparkConnectPlanExecution` takes the request. For a `root` relation it asks `SparkConnectPlanner.transformRelation` to turn the message into a Catalyst logical plan, builds a `Dataset` from it, and streams back first the schema, then the rows as Arrow batches, then the query metrics. For a `command` it runs the command, either through a `QueryExecution` or through a dedicated handler.<Ref name="planexec" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/execution/SparkConnectPlanExecution.scala" title="SparkConnectPlanExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> From that point the query goes through Spark's analyzer, optimizer and physical planning like any other Spark query.<Ref name="overview" />
+
+## Example
+
+The following is the `Relation` that pyspark-client 4.3.0 builds for `spark.range(10).filter(col("id") % 2 == 0).select(col("id").alias("even_id"))`, printed in protobuf text format. Operators become nested relations, and column names, operators and the alias stay unresolved: `id` is only an identifier, and `%` and `==` are function names that the server looks up.
+
+```text
+common { plan_id: 2 }
+project {
+  input {
+    common { plan_id: 1 }
+    filter {
+      input {
+        common { plan_id: 0 }
+        range { start: 0 end: 10 step: 1 }
+      }
+      condition {
+        unresolved_function {
+          function_name: "=="
+          arguments {
+            unresolved_function {
+              function_name: "%"
+              arguments { unresolved_attribute { unparsed_identifier: "id" is_metadata_column: false } }
+              arguments { literal { integer: 2 } }
+            }
+          }
+          arguments { literal { integer: 0 } }
+        }
+      }
+    }
+  }
+  expressions {
+    alias {
+      expr { unresolved_attribute { unparsed_identifier: "id" is_metadata_column: false } }
+      name: "even_id"
+    }
+  }
+}
+```
+
+The `plan_id` values depend on how many plan nodes the client process has created before; the numbers above are from a fresh process.<Ref name="plan" />
+
+## Message size and plan compression
+
+gRPC limits the size of each message. Spark Connect's shared default is 128 MiB (`ConnectCommon.CONNECT_GRPC_MAX_MESSAGE_SIZE`), and the server's `spark.connect.grpc.maxInboundMessageSize` defaults to the same 134,217,728 bytes.<Ref name="common" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/common/config/ConnectCommon.scala" title="ConnectCommon.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Deeply nested or very wide plans can grow large, so Spark 4.1.0 added plan compression. The PySpark client reads two session settings from the server, `spark.connect.session.planCompression.threshold` (default 10 MiB) and `spark.connect.session.planCompression.defaultAlgorithm` (default `ZSTD`); if a serialized plan is larger than the threshold and compressing it makes it smaller, the client sends it as a `compressed_operation`. A threshold of `-1` turns compression off. Both settings are marked internal, as is `spark.connect.maxPlanSize`, the 512 MiB limit on a decompressed plan.<Ref name="connectconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="core" /> If the server answers with the error class `CONNECT_INVALID_PLAN.CANNOT_PARSE`, PySpark turns plan compression off for the rest of the session.<Ref name="core" />
+
+Results travel the other way as Arrow batches inside `ExecutePlanResponse` messages; their size limits and encoding are described in [Spark Connect result encoding](/wiki/Spark_Connect_result_encoding).
+
+## Compatibility between client and server versions
+
+The Spark documentation describes the client and server as separately upgradable: applications can be forward-compatible "as long as the server-side RPC definitions are designed to be backwards compatible".<Ref name="overview" /> Between releases the protocol has grown mostly by adding fields, message types and RPCs, as the table above shows; a newer client can therefore call RPCs that an older server does not have.<Ref name="base340" /><Ref name="base" /> The Spark Connect overview's setup instructions install the `pyspark-client` version that matches the Spark release, for example `pyspark-client==4.3`.<Ref name="overview" />
+
+## See also
+
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect relations and expressions](/wiki/Spark_Connect_relations_and_expressions)
+- [ExecutePlan (Spark Connect)](</wiki/ExecutePlan_(Spark_Connect)>)
+- [AnalyzePlan (Spark Connect)](</wiki/AnalyzePlan_(Spark_Connect)>)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Spark Connect plugin](/wiki/Spark_Connect_plugin)
+
+## References
+
+<References />
