@@ -1,0 +1,103 @@
+---
+title: Pipeline storage (Spark Declarative Pipelines)
+description: In Spark Declarative Pipelines, pipeline storage is the directory named by the storage field of the pipeline spec, where the pipeline keeps the Structured Streaming checkpoint of each streaming flow. The tables themselves are stored by their catalog, not in pipeline storage.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/cli.py and init_cli.py, and in sql/pipelines SystemMetadata.scala, State.scala, DatasetManager.scala, PipelineExecution.scala, PipelineUpdateContextImpl.scala, PipelinesTableProperties.scala and FlowExecution.scala; and local runs of spark-pipelines 4.3.0 that listed the storage directory after a first run, an incremental run and a full refresh
+infobox:
+  type: concept
+  also_known_as: Storage root, storage location
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: "`storage` spec field, `_checkpoints/<catalog>/<database>/<table>/<flow>/<n>` directories"
+  related: "[Streaming checkpoint](/wiki/Streaming_checkpoint), [Streaming table](/wiki/Streaming_table), [Materialized view](/wiki/Materialized_view)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), **pipeline storage** is the directory named by the `storage` field of the pipeline spec, where the pipeline keeps the [Structured Streaming](/wiki/Structured_Streaming) checkpoint of each streaming flow.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It is the state that lets a [streaming table](/wiki/Streaming_table) process only new input on each run. The tables and materialized views a pipeline produces are not kept there: they are written through the pipeline's catalog, wherever that catalog stores tables. Knowing what lives in which place explains what a full refresh removes and what it keeps.
+
+## The storage field
+
+`storage` is required in the spec. The CLI rejects a spec without it, and the server refuses to start a run without a storage location.<Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="handler" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/pipelines/PipelinesHandler.scala" title="PipelinesHandler.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The value must be an absolute path with a URI scheme, such as `file:///data/pipelines/orders` or `s3://bucket/pipelines/orders`; otherwise the run fails with `PIPELINE_STORAGE_ROOT_INVALID`.<Ref name="ctx" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelineUpdateContextImpl.scala" title="PipelineUpdateContextImpl.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> `spark-pipelines init` creates a `pipeline-storage` directory in the new project and writes its absolute `file://` URI into the spec.<Ref name="init" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/init_cli.py" title="python/pyspark/pipelines/init_cli.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The path is read and written by the Spark server that runs the pipeline, so with a remote [Spark Connect](/wiki/Spark_Connect) server it must be a location that server can reach (see [Spark Declarative Pipelines on Spark Connect](/wiki/Spark_Declarative_Pipelines_on_Spark_Connect)).
+
+## Directory layout
+
+Each flow that writes to a table or a sink has a checkpoint root at `<storage>/_checkpoints/<catalog>/<database>/<table>/<flow>`. The destination's fully qualified name is part of the path because flows into different tables may have the same name. Under that root, each checkpoint is a numbered subdirectory, starting at `0`, and the flow uses the highest number.<Ref name="sysmeta" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SystemMetadata.scala" title="SystemMetadata.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The streaming query is started with that directory as its `checkpointLocation`.<Ref name="flowexec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowExecution.scala" title="FlowExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+For a streaming table `raw_orders` in `spark_catalog.default`, after two runs and one full refresh of that table, a test run with Spark 4.3.0 left this tree:
+
+```text
+pipeline-storage/
+  _checkpoints/
+    spark_catalog/
+      default/
+        raw_orders/          <- destination table
+          raw_orders/        <- flow name (the table's own flow)
+            0/               <- first checkpoint, kept after the full refresh
+              commits/  metadata  offsets/  sources/
+            1/               <- checkpoint created by the full refresh
+```
+
+The contents of a numbered directory are an ordinary [streaming checkpoint](/wiki/Streaming_checkpoint): offsets, commits, source metadata and, for stateful queries, state.
+
+Materialized views and temporary views have no directory, because their flows are batch queries without checkpoints. Their only state between runs is the table in the catalog.<Ref name="flowexec" />
+
+## What a full refresh resets
+
+A run is either incremental, the default, or a full refresh of some or all datasets (`--full-refresh a,b` or `--full-refresh-all`).<Ref name="guide" /> Before materializing tables, a full refresh moves each selected flow to a new checkpoint: it creates the next numbered directory, and the flow starts there with no offsets. The old directories are not deleted.<Ref name="state" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/State.scala" title="State.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="exec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelineExecution.scala" title="PipelineExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The table data is handled separately, by `DatasetManager`. A streaming table on an incremental run keeps its rows, and its schema is merged with the new one. Every other case, meaning any materialized view and any table in a full refresh, is emptied with `TRUNCATE TABLE` and recomputed, and its schema is replaced.<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The table is truncated rather than dropped, so its identity in the catalog stays the same.
+
+| | Incremental run | Full refresh |
+|---|---|---|
+| Streaming table data | Kept; new rows appended<Ref name="dsm" /> | Truncated, then rebuilt from the sources<Ref name="dsm" /> |
+| Streaming flow checkpoint | Reused<Ref name="sysmeta" /> | New numbered directory; old one left in place<Ref name="state" /> |
+| Materialized view data | Truncated and recomputed<Ref name="dsm" /> | Truncated and recomputed<Ref name="dsm" /> |
+| Sink checkpoint | Reused | New numbered directory<Ref name="state" /> |
+| Data already written to a sink | Kept | Kept; a full refresh does not clean previously written results<Ref name="guide" /> |
+| AUTO CDC auxiliary table | Kept and checked for configuration drift | Dropped and recreated<Ref name="dsm" /> |
+| Old checkpoint directories | Kept | Kept<Ref name="state" /> |
+
+Because a full refresh restarts a streaming flow from an empty checkpoint, where it begins reading depends on the source. A file source reads every file again; a Kafka source starts from its `startingOffsets` option, which applies only when a query starts without a checkpoint.<Ref name="kafka" url="https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-kafka-integration.html" title="Structured Streaming + Kafka Integration Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Protecting a table from full refresh
+
+The table property `pipelines.reset.allowed`, default `true`, controls whether a table may be fully refreshed.<Ref name="props" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelinesTableProperties.scala" title="PipelinesTableProperties.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> With it set to `false`:
+
+- `--full-refresh-all` skips the table: its data and checkpoint are kept and it gets an ordinary incremental update, which the server logs.<Ref name="dsm" /><Ref name="state" />
+- Naming the table in `--full-refresh` fails the run with `TABLE_NOT_RESETTABLE`.<Ref name="state" />
+
+This suits a table fed by a source whose history is no longer available, such as a Kafka topic with a short retention, where a rebuild could not recover the old rows.
+
+```python
+from pyspark import pipelines as dp
+
+@dp.table(table_properties={"pipelines.reset.allowed": "false"})
+def raw_events():
+    return spark.readStream.format("kafka").option("subscribe", "events").load()
+```
+
+## Things that are not in pipeline storage
+
+- **Table data and metadata.** These live in the catalog and its storage, for example the warehouse directory of Spark's session catalog or the table location of an [Apache Iceberg](/wiki/Apache_Iceberg) table.
+- **The event history.** Open source SDP streams events to the client and does not persist them in storage (see [Pipeline events (Spark Declarative Pipelines)](</wiki/Pipeline_events_(Spark_Declarative_Pipelines)>)).
+- **The pipeline graph.** The graph is registered again from the source files on every run.<Ref name="cli" />
+
+## Changing or moving storage
+
+Each checkpoint path is derived from the storage root and the names of the destination and the flow.<Ref name="sysmeta" /> Pointing `storage` at a new location, renaming a flow, or moving a table to another catalog or database therefore gives the flow a new, empty checkpoint, with the same effect on reading as a full refresh, while the table keeps its existing rows.
+
+## See also
+
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [Streaming table](/wiki/Streaming_table)
+- [Materialized view](/wiki/Materialized_view)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Error handling in Spark Declarative Pipelines](/wiki/Error_handling_in_Spark_Declarative_Pipelines)
+
+## References
+
+<References />

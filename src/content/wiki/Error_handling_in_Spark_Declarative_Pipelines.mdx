@@ -1,0 +1,95 @@
+---
+title: Error handling in Spark Declarative Pipelines
+description: "Spark Declarative Pipelines handles errors in two phases: analysis errors stop a run before data is written, and a flow that fails while running is retried with back-off, after which its downstream flows are skipped while independent flows finish."
+categories: [Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: at tag v4.3.0 of apache/spark, sql/pipelines graph/TriggeredGraphExecution.scala, GraphExecution.scala, PipelinesErrors.scala, PipelineExecution.scala, DatasetManager.scala and util/BackoffStrategy.scala, sql/catalyst SQLConf.scala, sql/connect/server PipelinesHandler.scala, and python/pyspark/pipelines/api.py; the Spark 4.3.0 Declarative Pipelines programming guide; and local spark-pipelines 4.3.0 runs with an unresolved column and with a flow that failed at run time and with a per-flow spark.sql.pipelines.maxFlowRetryAttempts of 1
+infobox:
+  type: concept
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: Analysis errors, flow failures, retries with back-off, skipped downstream flows, partial updates
+  related: "[Pipeline events (Spark Declarative Pipelines)](</wiki/Pipeline_events_(Spark_Declarative_Pipelines)>), [Dry run (pipelines)](</wiki/Dry_run_(pipelines)>)"
+navbox: true
+---
+
+**Error handling in Spark Declarative Pipelines** covers what [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) does when a pipeline has a mistake or a flow fails. Errors fall into two phases. Errors found while the pipeline graph is analyzed, such as a missing column or a cycle, stop the run before any data is written. Errors raised while a flow runs are retried a bounded number of times; when a flow runs out of retries, the flows that depend on it are skipped, the flows that do not are allowed to finish, and the run fails.<Ref name="trig" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecution.scala" title="TriggeredGraphExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The behaviour on this page is that of the Spark 4.3.0 source.
+
+## Errors before the run
+
+Some errors are caught by the client before anything is sent to the server: a spec with an unknown or missing field, a `libraries` glob other than a file or a `folder/**` pattern, or a source file that is neither `.py` nor `.sql`.<Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Python files are executed while they are registered, so a Python exception at the top level of a file, or a blocked call such as `spark.conf.set`, also fails here.<Ref name="cli" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/block_session_mutations.py" title="python/pyspark/pipelines/block_session_mutations.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> SQL that would change state outside the pipeline API, such as an `INSERT` statement, fails with `UNSUPPORTED_PIPELINE_SPARK_SQL_COMMAND` when the server registers the file.<Ref name="handler" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/pipelines/PipelinesHandler.scala" title="PipelinesHandler.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Analysis errors
+
+When a run starts, the server resolves every flow and validates the graph. A flow fails to resolve if its own query is wrong, for example because it selects a column that does not exist, or if it reads from a dataset that failed to resolve. The server reports each direct failure at ERROR level and each downstream failure at WARN level, then raises one `UnresolvedPipelineException` that lists both groups.<Ref name="exec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelineExecution.scala" title="PipelineExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelinesErrors.scala" title="PipelinesErrors.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A reference from an upstream dataset to a downstream one raises a `CircularDependencyException`.<Ref name="errors" />
+
+Graph resolution comes before any table is created or written, so an analysis error leaves the catalog and the data unchanged.<Ref name="exec" /> A dry run performs the same resolution and stops there, which makes it the cheapest way to find these errors.<Ref name="exec" /><Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> In a test with Spark 4.3.0, a dry run of three materialized views in which the second selected a missing column ended with:
+
+```text
+Failed to resolve flows in the pipeline.
+...
+Flows with errors: spark_catalog.default.bad
+Flows that failed due to upstream errors: spark_catalog.default.downstream
+```
+
+The error for `bad` itself, `UNRESOLVED_COLUMN.WITH_SUGGESTION`, was printed earlier in the output with a suggestion of the existing column.
+
+## Flow failures and retries
+
+After analysis, the server materializes the tables and runs the flows in dependency order. A flow that throws while running moves to a failed state, and the server decides whether to retry it:<Ref name="trig" /><Ref name="graphexec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphExecution.scala" title="GraphExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+- If the failure count has passed the flow's retry limit, the flow is stopped for good.
+- If the error shows that a streaming flow's set of sources changed since its checkpoint was written, the flow is stopped without retrying, because only a full refresh can recover it.<Ref name="errors" />
+- Otherwise the flow is queued for another attempt after a back-off delay.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `spark.sql.pipelines.maxFlowRetryAttempts` | 2 | Retries per flow, after the first attempt. Can be set for the whole pipeline or for one flow. |
+| `spark.sql.pipelines.execution.watchdog.minRetryTime` | 5 seconds | Delay before the first retry (internal setting) |
+| `spark.sql.pipelines.execution.watchdog.maxRetryTime` | 3,600 seconds | Upper bound on the delay (internal setting) |
+| `spark.sql.pipelines.execution.maxConcurrentFlows` | 16 | Flows that may run at once (internal setting) |
+
+The defaults are from `SQLConf` at v4.3.0.<Ref name="conf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A value for `maxFlowRetryAttempts` set in a flow's own configuration, such as the `spark_conf` argument of a Python decorator, takes precedence over the pipeline-level value; in a test run, a materialized view with the value set to 1 in `spark_conf` was attempted twice.<Ref name="graphexec" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The delay after the *n*th failure is `minRetryTime × 2^(n-1)`, capped at `maxRetryTime`: 5 seconds, then 10, then 20 with the defaults.<Ref name="backoff" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/util/BackoffStrategy.scala" title="BackoffStrategy.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> With the defaults a failing flow is therefore attempted three times. In a test run with a materialized view whose query always raised an error, the three attempts started about 6 and 11 seconds apart, the delays plus the engine's one-second polling interval.
+
+```python
+from pyspark import pipelines as dp
+
+# Allow up to five retries for a flow that reads from a flaky source.
+@dp.materialized_view(spark_conf={"spark.sql.pipelines.maxFlowRetryAttempts": "5"})
+def enriched_orders():
+    return spark.table("orders").join(spark.table("customers"), "customer_id")
+```
+
+## Skipped flows and partial updates
+
+When a flow stops for good, every flow downstream of it that was selected for the run is marked `SKIPPED` "due to upstream failure(s)". Flows that do not depend on the failed one keep running, and flows that already completed are not rolled back. The run ends when nothing is running or waiting, and it counts as successful only if every flow completed, was skipped because it had nothing to do, or was excluded from the run.<Ref name="trig" /> A failed run therefore leaves a **partial update**: some datasets reflect this run and others the previous one.
+
+In the test run above, an `independent` view that read from the same upstream as the failing view completed during the retries, and the view downstream of the failing one was skipped. The run then failed with the flow's error.
+
+What a partially updated dataset contains depends on its type:
+
+- A **materialized view** is truncated when the tables are materialized at the start of the run, before any flow runs.<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> If its flow then fails or is skipped, readers can see it empty until a later run succeeds.
+- A **streaming table** keeps its existing rows on an incremental run.<Ref name="dsm" /> Its checkpoint records each committed micro-batch, so a later run continues from the last commit; see [Pipeline storage](</wiki/Pipeline_storage_(Spark_Declarative_Pipelines)>).
+
+The next `spark-pipelines run` is an ordinary incremental update: it runs every selected flow again, including those that completed in the failed run. The `--refresh` option limits a run to named datasets.<Ref name="guide" />
+
+## How the failure reaches the caller
+
+The server streams flow events, including each `FAILED` event with its error message, to the client. For the run's own failure it does not send a final event; it rethrows the exception that stopped the run, or a `PIPELINE_RUN_FAILED` error when there is no underlying exception, so `spark-pipelines` exits with that error.<Ref name="handler" /> If several flows exhausted their retries, the earliest failure, with ties broken by flow name, determines the reported reason.<Ref name="trig" /> A scheduler that runs `spark-pipelines`, such as [Apache Airflow](/wiki/Apache_Airflow), sees this as a failed command and can apply its own retries to the whole run.
+
+## Errors that need a full refresh
+
+Some failures cannot be fixed by retrying or by an incremental run, and the error messages say so. Changing the set of sources of a streaming flow fails against the existing checkpoint, and the flow is not retried.<Ref name="errors" /> For [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) flows, changing the keys or the type of the sequencing expression fails with `AUTOCDC_INVALID_STATE.KEY_SCHEMA_DRIFT` or `AUTOCDC_INVALID_STATE.SEQUENCING_TYPE_DRIFT`.<Ref name="guide" /> In each case `spark-pipelines run --full-refresh <dataset>` rebuilds the dataset from its sources.
+
+## See also
+
+- [Pipeline events (Spark Declarative Pipelines)](</wiki/Pipeline_events_(Spark_Declarative_Pipelines)>)
+- [Testing Spark Declarative Pipelines](/wiki/Testing_Spark_Declarative_Pipelines)
+- [Dry run (pipelines)](</wiki/Dry_run_(pipelines)>)
+- [Idempotency (data pipelines)](</wiki/Idempotency_(data_pipelines)>)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+
+## References
+
+<References />

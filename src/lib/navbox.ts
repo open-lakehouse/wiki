@@ -281,6 +281,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
   {
     group: "Spark Declarative Pipelines in depth",
     links: [
+      ["Spark Declarative Pipelines quickstart", "Quickstart"],
       ["Flow (Spark Declarative Pipelines)", "Flow"],
       ["Append flow (Spark Declarative Pipelines)", "Append flow"],
       ["Materialized view (Spark Declarative Pipelines)", "Materialized view"],
@@ -297,6 +298,17 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["Refresh selection (Spark Declarative Pipelines)", "Refresh selection"],
       ["Python API (Spark Declarative Pipelines)", "Python API"],
       ["SQL syntax (Spark Declarative Pipelines)", "SQL syntax"],
+      ["Spark Declarative Pipelines on Spark Connect", "On Spark Connect"],
+      ["Pipeline storage (Spark Declarative Pipelines)", "Pipeline storage"],
+      ["Pipeline events (Spark Declarative Pipelines)", "Pipeline events"],
+      ["Error handling in Spark Declarative Pipelines", "Error handling"],
+      ["Testing Spark Declarative Pipelines", "Testing"],
+      ["Migrating Structured Streaming jobs to Spark Declarative Pipelines", "Migrating from Structured Streaming"],
+      ["Spark Declarative Pipelines with Apache Iceberg", "With Apache Iceberg"],
+      ["Spark Declarative Pipelines with Delta Lake", "With Delta Lake"],
+      ["Spark Declarative Pipelines vs dbt", "SDP vs dbt"],
+      ["Spark Declarative Pipelines vs Lakeflow Declarative Pipelines", "SDP vs Lakeflow"],
+      ["History of Spark Declarative Pipelines", "History"],
     ],
   },
   {
