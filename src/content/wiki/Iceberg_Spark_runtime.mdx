@@ -1,0 +1,96 @@
+---
+title: Iceberg Spark runtime
+description: The Iceberg Spark runtime is the single JAR that adds Apache Iceberg support to Apache Spark. Iceberg publishes one runtime per Spark minor version and Scala version, named iceberg-spark-runtime-<spark>_<scala>.
+categories: [Concepts, Glossary terms, Apache Spark, Table formats]
+verified:
+  date: "2026-12-10"
+  against: gradle.properties, gradle/libs.versions.toml, settings.gradle and dev/stage-binaries.sh at the apache-iceberg-0.13.0 to apache-iceberg-1.12.0 tags; the published versions of every iceberg-spark-runtime artifact on Maven Central; the Multi-Engine Support page and the 1.12.0 release notes on the Iceberg site
+infobox:
+  type: concept
+  also_known_as: iceberg-spark-runtime
+  field: Table formats, distributed data processing
+  key_parts: One JAR per Spark minor version and Scala version, bundling the Iceberg Spark integration, its SQL extensions and shaded dependencies
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg)"
+  related: "[Apache Spark](/wiki/Apache_Spark), [SparkCatalog and SparkSessionCatalog (Iceberg)](</wiki/SparkCatalog_and_SparkSessionCatalog_(Iceberg)>), [Iceberg Spark SQL extensions](/wiki/Iceberg_Spark_SQL_extensions)"
+navbox: true
+---
+
+The **Iceberg Spark runtime** is the single JAR that adds [Apache Iceberg](/wiki/Apache_Iceberg) support to [Apache Spark](/wiki/Apache_Spark). Iceberg publishes one runtime for each supported Spark minor version and Scala version, under the Maven coordinates `org.apache.iceberg:iceberg-spark-runtime-<spark>_<scala>`, for example `iceberg-spark-runtime-4.1_2.13`.<Ref name="mes" url="https://iceberg.apache.org/multi-engine-support/" title="Multi-Engine Support" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Iceberg documentation describes the runtime as the only addition to Spark's classpath that Iceberg needs, apart from storage bundles. Choosing a runtime means matching three versions: the Iceberg release, the Spark minor version and the Scala version of the Spark build.
+
+## Why there is one runtime per Spark version
+
+Spark's connector APIs change between minor versions, so Iceberg keeps a separate copy of its Spark integration for each supported Spark line. In the Iceberg source, the code for Spark 3.5 lives under `spark/v3.5` and the code for Spark 4.0 under `spark/v4.0`, and each copy is released as its own artifacts.<Ref name="mes" /> Each copy produces three modules: `iceberg-spark-<v>_<scala>` (the integration), `iceberg-spark-extensions-<v>_<scala>` (the [SQL extensions](/wiki/Iceberg_Spark_SQL_extensions)) and `iceberg-spark-runtime-<v>_<scala>` (the bundled JAR).<Ref name="settings" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/settings.gradle" title="settings.gradle (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The Iceberg documentation warns against putting other Iceberg modules, such as `iceberg-core` or `iceberg-parquet`, on Spark's runtime classpath next to the runtime JAR, because they may cause dependency conflicts. Storage support is added with a separate bundle, such as `iceberg-aws-bundle`, `iceberg-gcp-bundle` or `iceberg-azure-bundle`.<Ref name="mes" /><Ref name="rel" url="https://iceberg.apache.org/releases/" title="Apache Iceberg Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Which Iceberg release supports which Spark version
+
+The table lists the Spark runtimes published to Maven Central for each Iceberg minor release since 1.0.0. Patch releases (such as 1.10.2) publish the same set as their minor release.<Ref name="mvn" url="https://repo1.maven.org/maven2/org/apache/iceberg/" title="org.apache.iceberg artifacts" publisher="Maven Central" accessDate="2026-12-10" /> The last column is the Spark patch version that the release's build compiles against: from 1.4.0 it is pinned in `gradle/libs.versions.toml`, and before that in each `spark/v<version>/build.gradle`.
+
+| Iceberg release | Spark runtimes published | Scala builds | Spark patch versions in the build |
+|---|---|---|---|
+| 1.0.0 | 2.4, 3.0, 3.1, 3.2, 3.3 | 2.4: no suffix; 3.0 and 3.1: 2.12; 3.2 and 3.3: 2.12 and 2.13 | 3.0.3, 3.1.3, 3.2.2, 3.3.0 (Spark 3) |
+| 1.1.0, 1.2.0 | 2.4, 3.1, 3.2, 3.3 | 2.4: no suffix; 3.1: 2.12; 3.2 and 3.3: 2.12 and 2.13 | for 1.2.0: 2.4.8, 3.1.3, 3.2.2, 3.3.2 |
+| 1.3.0 | 3.1, 3.2, 3.3, 3.4 | 3.1: 2.12; others: 2.12 and 2.13 | 3.1.3, 3.2.2, 3.3.2, 3.4.0 |
+| 1.4.0 | 3.2, 3.3, 3.4, 3.5 | 2.12 and 2.13 | 3.2.2, 3.3.2, 3.4.1, 3.5.0 |
+| 1.5.0 to 1.8.0 | 3.3, 3.4, 3.5 | 2.12 and 2.13 | for 1.8.0: 3.3.4, 3.4.4, 3.5.4 |
+| 1.9.0 | 3.4, 3.5 | 2.12 and 2.13 | 3.4.4, 3.5.5 |
+| 1.10.0 | 3.4, 3.5, 4.0 | 3.4 and 3.5: 2.12 and 2.13; 4.0: 2.13 | 3.4.4, 3.5.6, 4.0.0 |
+| 1.11.0 | 3.4, 3.5, 4.0, 4.1 | 3.4 and 3.5: 2.12 and 2.13; 4.0 and 4.1: 2.13 | 3.4.4, 3.5.8, 4.0.2, 4.1.1 |
+| 1.12.0 | 3.5, 4.0, 4.1 | 3.5: 2.12 and 2.13; 4.0 and 4.1: 2.13 | 3.5.9, 4.0.4, 4.1.3 |
+
+Sources for the table: the published versions of each `iceberg-spark-runtime-*` artifact on Maven Central,<Ref name="mvn" /><Ref name="mvn41" url="https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-4.1_2.13/" title="iceberg-spark-runtime-4.1_2.13" publisher="Maven Central" accessDate="2026-12-10" /> and `gradle.properties` and `gradle/libs.versions.toml` at each release tag.<Ref name="props112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/gradle.properties" title="gradle.properties (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="libs112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/gradle/libs.versions.toml" title="libs.versions.toml (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="libs110" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/gradle/libs.versions.toml" title="libs.versions.toml (apache-iceberg-1.10.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="b130" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.3.0/spark/v3.4/build.gradle" title="spark/v3.4/build.gradle (apache-iceberg-1.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Read by Spark version, the Iceberg Multi-Engine Support page gives the first and last Iceberg release for each line:<Ref name="mes" />
+
+| Spark version | Lifecycle stage (Iceberg site) | First Iceberg release | Last Iceberg release |
+|---|---|---|---|
+| 2.4 | End of life | 0.7.0-incubating | 1.2.1 |
+| 3.0 | End of life | 0.9.0 | 1.0.0 |
+| 3.1 | End of life | 0.12.0 | 1.3.1 |
+| 3.2 | End of life | 0.13.0 | 1.4.3 |
+| 3.3 | End of life | 0.14.0 | 1.8.1 |
+| 3.4 | End of life | 1.3.0 | 1.11.0 |
+| 3.5 | Maintained | 1.4.0 | current |
+| 4.0 | Maintained | 1.10.0 | current |
+| 4.1 | Maintained | 1.11.0 | current |
+
+Iceberg 1.12.0, released on 29 September 2026, removed Spark 3.4 support.<Ref name="rel" /><Ref name="pr14122" url="https://github.com/apache/iceberg/pull/14122" title="Spark: Remove Spark 3.4 support (#14122)" publisher="apache/iceberg on GitHub" accessDate="2026-12-10" />
+
+## Scala versions
+
+Iceberg publishes Scala 2.12 and 2.13 builds of its Spark 3.2 to 3.5 runtimes (for Spark 3.2, from 0.14.0), and only Scala 2.12 builds of its Spark 3.0 and 3.1 runtimes. Spark 4.0 and later support only Scala 2.13, so their runtimes exist only with the `_2.13` suffix.<Ref name="mvn" /><Ref name="stage" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/dev/stage-binaries.sh" title="dev/stage-binaries.sh (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Scala suffix of the runtime must match the Scala version of the Spark distribution it runs in.
+
+## Spark 4.2 in Iceberg 1.12.0
+
+The Iceberg 1.12.0 source tree contains a `spark/v4.2` integration, and `gradle.properties` at that tag sets Spark 4.2 as the default version for local builds.<Ref name="props112" /> The release script at the same tag publishes only Spark 3.5, 4.0 and 4.1, and the 1.12.0 download list has runtimes for those three versions only.<Ref name="stage" /><Ref name="rel" /> No `iceberg-spark-runtime-4.2_2.13` artifact had been published as of the check date. Spark 4.2 support is tracked in an open issue.<Ref name="i17959" url="https://github.com/apache/iceberg/issues/17959" title="Iceberg Spark 4.2 feature tracking (#17959)" publisher="apache/iceberg on GitHub" accessDate="2026-12-10" />
+
+## Older artifact names
+
+Before Iceberg 0.13.0, the runtime was not split by Spark minor version. `iceberg-spark-runtime` (no suffix) served Spark 2.4, and `iceberg-spark3-runtime` served Spark 3.0 and 3.1.<Ref name="mes" /> Iceberg 0.13.0 gave Spark 3.1 and 3.2 their own runtimes named with the Spark minor version and Scala version (`iceberg-spark-runtime-3.1_2.12`), while `iceberg-spark3-runtime` stayed the Spark 3.0 runtime through 0.13.2.<Ref name="settings013" url="https://github.com/apache/iceberg/blob/apache-iceberg-0.13.0/settings.gradle" title="settings.gradle (apache-iceberg-0.13.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="mvn" /> From 0.14.0, every runtime uses the new naming: Spark 3.0 as `iceberg-spark-runtime-3.0_2.12` and Spark 2.4 as `iceberg-spark-runtime-2.4`, the latter up to 1.2.1.<Ref name="mvn" />
+
+## Example
+
+Starting Spark SQL 4.1 with the Iceberg 1.12.0 runtime pulled from Maven, a Hadoop-type catalog named `local`, and the SQL extensions, following the Iceberg getting started guide:<Ref name="gs" url="https://iceberg.apache.org/docs/1.12.0/spark-getting-started/" title="Spark Getting Started (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```bash
+spark-sql --packages org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0 \
+    --conf spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions \
+    --conf spark.sql.catalog.local=org.apache.iceberg.spark.SparkCatalog \
+    --conf spark.sql.catalog.local.type=hadoop \
+    --conf spark.sql.catalog.local.warehouse=$PWD/warehouse
+```
+
+The documentation also allows copying the runtime JAR into Spark's `jars` folder instead of using `--packages`.<Ref name="gs" />
+
+## See also
+
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [SparkCatalog and SparkSessionCatalog (Iceberg)](</wiki/SparkCatalog_and_SparkSessionCatalog_(Iceberg)>)
+- [Iceberg Spark SQL extensions](/wiki/Iceberg_Spark_SQL_extensions)
+- [Scala 2.12 and 2.13 in Spark](/wiki/Scala_2.12_and_2.13_in_Spark)
+- [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)
+
+## References
+
+<References />
