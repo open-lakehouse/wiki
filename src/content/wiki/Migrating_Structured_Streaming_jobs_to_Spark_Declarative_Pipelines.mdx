@@ -1,0 +1,110 @@
+---
+title: Migrating Structured Streaming jobs to Spark Declarative Pipelines
+description: Migrating a Structured Streaming job to Spark Declarative Pipelines means turning each readStream and writeStream query into a flow, a function or SQL statement that returns the streaming DataFrame, and letting the pipeline manage checkpoints, triggers, ordering and retries.
+categories: [Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide and Structured Streaming Kafka integration guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/api.py and __init__.py, and sql/pipelines FlowExecution.scala, TriggeredGraphExecution.scala, SystemMetadata.scala and DatasetManager.scala; the Databricks page comparing Lakeflow pipelines with SDP; SPARK-62332; and local spark-pipelines 4.3.0 runs of a streaming aggregation without a watermark, of withWatermark on a pipeline dataset and on a direct source read, and a dry run of the failing aggregation
+infobox:
+  type: concept
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Structured Streaming](/wiki/Structured_Streaming)"
+  key_parts: readStream to flow, writeStream to dataset, checkpoint to pipeline storage, trigger to run
+  related: "[Streaming table](/wiki/Streaming_table), [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)"
+navbox: true
+---
+
+**Migrating Structured Streaming jobs to Spark Declarative Pipelines** is the work of rewriting [Structured Streaming](/wiki/Structured_Streaming) queries, each started with `writeStream ... start()` or `toTable()`, as flows in a [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) project. The reading and transformation code usually stays the same. What changes is everything after it: instead of starting a query with a sink, a checkpoint location, a trigger and an output mode, the code returns the streaming DataFrame from a function or a `CREATE STREAMING TABLE` statement, and SDP starts the query.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="flowexec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowExecution.scala" title="FlowExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> This page describes Spark 4.3.0.
+
+## Mapping writeStream code to flows
+
+| Structured Streaming | Spark Declarative Pipelines (4.3.0) |
+|---|---|
+| `spark.readStream...` | Unchanged, inside a `@dp.table` function, or `FROM STREAM(...)` in SQL<Ref name="guide" /> |
+| `df.writeStream.toTable("t")` | A function `t` decorated with `@dp.table` that returns `df`; SDP creates the streaming table and its flow<Ref name="guide" /> |
+| `.option("checkpointLocation", path)` | Managed by SDP under the spec's `storage`, at `_checkpoints/<catalog>/<database>/<table>/<flow>/<n>`<Ref name="sysmeta" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SystemMetadata.scala" title="SystemMetadata.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| `.trigger(availableNow=True)` | Every `spark-pipelines run`: SDP starts streaming flows with the available-now trigger<Ref name="trig" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecution.scala" title="TriggeredGraphExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| `.trigger(processingTime=...)`, continuous processing, a query that runs until stopped | No equivalent; runs are scheduled from outside, for example by [Apache Airflow](/wiki/Apache_Airflow)<Ref name="trig" /> |
+| `.outputMode("append")` | Always append into streaming tables and sinks<Ref name="flowexec" /> |
+| `.outputMode("complete")` or `"update"` for an aggregation | A [materialized view](/wiki/Materialized_view) over the streaming table, or a watermarked aggregation in append mode |
+| Several queries writing to one table | `dp.create_streaming_table` plus one `@dp.append_flow(target=...)` per query, or `CREATE FLOW ... AS INSERT INTO` in SQL<Ref name="guide" /> |
+| `writeStream.format("kafka")...start()` | `dp.create_sink(name, format, options)` plus an `@dp.append_flow` into the sink; Python only<Ref name="guide" /> |
+| `foreachBatch` that runs a `MERGE` | An [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) flow (Spark 4.2 and later), if the logic is an upsert by key<Ref name="guide" /> |
+| Other `foreachBatch` logic | No equivalent in open source SDP<Ref name="init" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/__init__.py" title="python/pyspark/pipelines/__init__.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| Per-query `spark.conf.set(...)` | The `spark_conf` argument of the decorator, applied while that flow runs<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| Ordering jobs by hand so a downstream query starts after an upstream one | Automatic: SDP orders flows by the tables they read<Ref name="guide" /> |
+| Restart logic around `awaitTermination()` | Retries with back-off inside the run; see [Error handling in Spark Declarative Pipelines](/wiki/Error_handling_in_Spark_Declarative_Pipelines) |
+
+Databricks lists `foreachBatch` sinks and a continuous mode among the features its Lakeflow pipelines add on top of SDP, which matches their absence from the open source API.<Ref name="ldp" url="https://docs.databricks.com/aws/en/ldp/concepts/spark-declarative-pipelines" title="Apache Spark Declarative Pipelines" publisher="Databricks documentation" accessDate="2026-12-10" />
+
+## Example
+
+A Structured Streaming job that ingests a Kafka topic into a table:
+
+```python
+raw = (spark.readStream.format("kafka")
+       .option("kafka.bootstrap.servers", "broker:9092")
+       .option("subscribe", "orders")
+       .load())
+
+(raw.selectExpr("CAST(value AS STRING) AS json", "timestamp")
+    .writeStream
+    .option("checkpointLocation", "s3://bucket/checkpoints/orders_raw")
+    .trigger(availableNow=True)
+    .toTable("lake.sales.orders_raw"))
+```
+
+The same logic as an SDP flow. The table name comes from the function, the catalog and database from the spec (`catalog: lake`, `database: sales`), and the checkpoint from `storage`:
+
+```python
+from pyspark import pipelines as dp
+
+@dp.table
+def orders_raw():
+    return (spark.readStream.format("kafka")
+            .option("kafka.bootstrap.servers", "broker:9092")
+            .option("subscribe", "orders")
+            .load()
+            .selectExpr("CAST(value AS STRING) AS json", "timestamp"))
+```
+
+The function only returns the DataFrame. The guide lists `start()`, `toTable()`, `save()`, `saveAsTable()`, `collect()` and `count()` among the operations that must not appear in SDP dataset code, because SDP evaluates the code several times while planning and running.<Ref name="guide" />
+
+## Aggregations and output modes
+
+SDP writes every streaming flow into a table in append mode.<Ref name="flowexec" /> A streaming aggregation that relied on complete or update mode therefore fails: in a test with Spark 4.3.0, a streaming table defined as `spark.readStream.table("events").groupBy("user").count()` failed with `STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION`, because append mode is not supported for streaming aggregations without a [watermark](/wiki/Watermark). There are two ways to migrate such a query:
+
+- Keep the raw stream in a streaming table and compute the aggregate as a materialized view over it. The view is recomputed from the whole table on each run.<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- Add an event-time watermark and window to the aggregation, so that each window can be written once in append mode. In a test with Spark 4.3.0, a streaming table that read a JSON directory with `spark.readStream`, then applied `withWatermark("ts", "10 minutes")` and grouped by a one-minute `window`, ran successfully.
+
+In the same test the failing flow was retried twice before the run failed, so a deterministic error like this one costs the retry back-off on each run until the code is fixed. A dry run of that pipeline completed without error, because the output mode is checked only when the streaming query starts.
+
+<Warning>In Spark 4.2 and 4.3, some DataFrame operators analyze their input as soon as a flow is defined, among them `withWatermark`, `withColumn`, `withColumnRenamed` and `na.fill`. Applied to a read of another dataset in the same pipeline, they resolve that read against the catalog instead of the pipeline. Operators with no fallback, such as `withWatermark`, fail with `TABLE_OR_VIEW_NOT_FOUND` while the upstream dataset does not exist yet; others, such as `withColumn`, can silently lose the dependency on later runs, so the downstream flow may run at the same time as its upstream and read it mid-refresh. The problem is tracked as SPARK-62332, open with a target of 4.4.0.<Ref url="https://issues.apache.org/jira/browse/SPARK-62332" title="SPARK-62332: Transform the relation of a pipeline flow when the flow is analyzed" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> In a test with Spark 4.3.0, `spark.readStream.table("events").withWatermark(...)`, where `events` was a streaming table of the same pipeline, failed this way, while the same watermark on a direct read of the source files worked. The issue notes that `select` does not analyze its input and keeps the dependency.</Warning>
+
+## Checkpoints and cut-over
+
+SDP derives each flow's checkpoint path from `storage` and the names of the destination and the flow, and it has no option for pointing a flow at an existing checkpoint.<Ref name="sysmeta" /> A migrated flow therefore starts without the old job's offsets or state. What it reads first depends on the source:
+
+- A **Kafka** source starts from its `startingOffsets` option, which applies only when a query starts without a checkpoint. It accepts `earliest`, `latest` or a JSON object with an offset per partition, so the cut-over can start from the offsets the old job last committed.<Ref name="kafka" url="https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-kafka-integration.html" title="Structured Streaming + Kafka Integration Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- A **file** source reads every file in the directory again.
+- **Stateful** operators, such as deduplication or windowed aggregations, start with empty state.
+
+If the SDP dataset has the same name as the table the old job wrote, SDP adopts the existing table: on an incremental run it keeps the rows and merges the schema.<Ref name="dsm" /> Combined with a fresh checkpoint, this can append data the old job already wrote. The two clean options are to write to a new table and switch readers over, or to run the first SDP run as a full refresh (`--full-refresh <table>`), which truncates the table and rebuilds it from the sources.<Ref name="guide" /><Ref name="dsm" />
+
+## What changes in operations
+
+- **Scheduling.** A Structured Streaming job with a processing-time trigger runs until stopped. An SDP run processes the data available at its start and ends, so the pipeline is run on a schedule.<Ref name="trig" />
+- **One command for many queries.** All flows in the project run in one `spark-pipelines run`, up to 16 at a time by default, in dependency order.<Ref name="trig" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- **Spark Connect.** SDP runs only through Spark Connect, so code that needs `SparkContext` or RDDs cannot be used in flows;<Ref url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> see [Spark Declarative Pipelines on Spark Connect](/wiki/Spark_Declarative_Pipelines_on_Spark_Connect).
+- **Monitoring.** Each streaming query is named after its flow, so it appears under that name in the Spark UI.<Ref name="flowexec" /> The pipeline's own events report state changes, not batch metrics; see [Pipeline events (Spark Declarative Pipelines)](</wiki/Pipeline_events_(Spark_Declarative_Pipelines)>).
+
+## See also
+
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Streaming table](/wiki/Streaming_table)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [Pipeline storage (Spark Declarative Pipelines)](</wiki/Pipeline_storage_(Spark_Declarative_Pipelines)>)
+- [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)
+
+## References
+
+<References />
