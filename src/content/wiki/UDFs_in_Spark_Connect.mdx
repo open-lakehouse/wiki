@@ -1,0 +1,101 @@
+---
+title: UDFs in Spark Connect
+description: In Spark Connect, a user-defined function is sent to the server inside the query plan as a CommonInlineUserDefinedFunction message, which carries a pickled Python function, a serialized Scala function or the name of a Java class, and the server runs it on the executors as in classic Spark.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (expressions.proto, relations.proto, commands.proto, python/pyspark/sql/connect/udf.py and expressions.py, python/pyspark/worker_util.py, python/pyspark/errors/error-conditions.json, core PythonRunner.scala, SparkConnectPlanner.scala, UdfPacket.scala, UdfToProtoUtils.scala, ClassFinder.scala, ArtifactManager.scala, SparkConnectClient.scala, docs/spark-connect-overview.md); the same protobuf files at tags v3.4.0, v3.5.0 and v4.0.0
+infobox:
+  type: concept
+  also_known_as: Spark Connect UDF, CommonInlineUserDefinedFunction
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 3.4.0 (`PythonUDF`, `ScalarScalaUDF` and `JavaUDF` messages)
+  key_parts: "`CommonInlineUserDefinedFunction`, `PythonUDF` (eval type, pickled command, Python version), `ScalarScalaUDF` (serialized `UdfPacket`), `JavaUDF` (class name), `register_function` command"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (PySpark and Scala Spark Connect clients)"
+  related: "[User-defined function (Spark)](</wiki/User-defined_function_(Spark)>), [Spark Connect](/wiki/Spark_Connect), [Spark Connect artifacts](/wiki/Spark_Connect_artifacts), [Pandas UDF](/wiki/Pandas_UDF)"
+navbox: true
+---
+
+In [Spark Connect](/wiki/Spark_Connect), a **user-defined function** (UDF) is sent to the server inside the query plan as a `CommonInlineUserDefinedFunction` message, which carries a pickled Python function, a serialized Scala function or the name of a Java class, and the server runs it on the executors as in classic Spark.<Ref name="exprproto" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/expressions.proto" title="expressions.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="planner" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/planner/SparkConnectPlanner.scala" title="SparkConnectPlanner.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Because the client and the server are separate processes, the function's code has to travel with the plan, and anything it depends on (Python modules, JVM class files, JAR files) has to reach the server as [Spark Connect artifacts](/wiki/Spark_Connect_artifacts). The kinds of UDF and their performance are covered in [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>); this page covers how Spark Connect encodes and runs them.
+
+## How is a UDF encoded in the protocol?
+
+A UDF call is an expression in the plan. `CommonInlineUserDefinedFunction` holds the function name, a `deterministic` flag, the argument expressions, an `is_distinct` flag, and a `oneof` with one of three bodies:<Ref name="exprproto" />
+
+| Message | Fields | Used for |
+|---|---|---|
+| `PythonUDF` | `output_type`, `eval_type`, `command` (bytes), `python_ver`, `additional_includes` | Python UDFs of every evaluation type |
+| `ScalarScalaUDF` | `payload` (bytes), `inputTypes`, `outputType`, `nullable`, `aggregate` | Scala UDFs, aggregators and typed Dataset lambdas |
+| `JavaUDF` | `class_name`, optional `output_type`, `aggregate` | A Java UDF or UDAF class already on the server's classpath |
+
+All three messages were already in the protocol in Spark 3.4.0. `additional_includes` was added to `PythonUDF` in Spark 4.0.0.<Ref name="proto340" url="https://github.com/apache/spark/blob/v3.4.0/connector/connect/common/src/main/protobuf/spark/connect/expressions.proto" title="expressions.proto (tag v3.4.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="proto400" url="https://github.com/apache/spark/blob/v4.0.0/sql/connect/common/src/main/protobuf/spark/connect/expressions.proto" title="expressions.proto (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The same message appears outside expressions. The relations `MapPartitions`, `GroupMap`, `CoGroupMap` and `ApplyInPandasWithState` carry a `CommonInlineUserDefinedFunction` as their `func`, which is how `mapInPandas`, `applyInPandas` and the typed Scala operations reach the server.<Ref name="relproto" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/relations.proto" title="relations.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Registering a UDF by name for SQL uses the `register_function` command instead of an expression.<Ref name="cmdproto" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/commands.proto" title="commands.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## How are Python UDFs serialized and run?
+
+In the PySpark Spark Connect client, a `PythonUDF` is built in `to_plan()`: the `command` field is the output of `CloudPickleSerializer().dumps((func, output_type))`, the pair of the Python function and its return type, and `python_ver` is the client's `major.minor` version, such as `3.12`.<Ref name="pyexpr" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/expressions.py" title="pyspark/sql/connect/expressions.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="pyudf" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/udf.py" title="pyspark/sql/connect/udf.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A return type given as a DDL string is parsed by the server first, through an [AnalyzePlan](</wiki/AnalyzePlan_(Spark_Connect)>) `ddl_parse` call.<Ref name="pyexpr" />
+
+On the server, the planner turns the message into a `SimplePythonFunction` with the pickled bytes, the Python version and a Python executable, then into a normal Catalyst `PythonUDF` expression with the given evaluation type.<Ref name="planner" /> From there the UDF runs as in classic Spark: executors start Python worker processes, which unpickle the function and apply it to the data. The Python executable is taken from the server's `PYSPARK_PYTHON` environment variable, else `PYSPARK_DRIVER_PYTHON`, else `python3`; the client cannot choose it.<Ref name="planner" /> Python include paths are the message's `additional_includes` plus the Python files and archives uploaded to the session as artifacts.<Ref name="planner" />
+
+## Why must the Python versions match?
+
+A pickled function can only be loaded by the same Python minor version that pickled it. Spark sends the client's `python_ver` to each Python worker, and the worker compares it with its own `major.minor` version before it runs anything.<Ref name="runner" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/api/python/PythonRunner.scala" title="PythonRunner.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="workerutil" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/worker_util.py" title="pyspark/worker_util.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> If they differ, the worker raises the error `PYTHON_VERSION_MISMATCH`: "Python in worker has different version ... than that in driver ..., PySpark cannot run with different minor versions."<Ref name="errjson" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/errors/error-conditions.json" title="pyspark/errors/error-conditions.json (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+With Spark Connect the "driver" version in that message is the client's. A notebook running Python 3.12 against a cluster whose workers run Python 3.11 can therefore build and send a plan, run queries without UDFs, and fail only when a UDF executes. The client's Python and libraries used inside the function (for example a pandas or PyArrow version that matters to the code) must be available on the executors as well; the [`pyspark-client`](/wiki/Pyspark-client) package does not change this.
+
+## Arrow-optimized and pandas UDFs
+
+The `eval_type` field selects how rows are exchanged with the Python worker. In the 4.3.0 PySpark client, `udf()` without `useArrow` reads the session setting `spark.sql.execution.pythonUDF.arrow.enabled` from the server, and if no evaluation type can be inferred from the function's type hints it uses `SQL_ARROW_BATCHED_UDF` when Arrow is on (and pandas and PyArrow are installed on the client) and `SQL_BATCHED_UDF` otherwise.<Ref name="pyudf" /> [Pandas UDFs](/wiki/Pandas_UDF), Arrow UDFs and [Arrow-optimized Python UDFs](/wiki/Arrow-optimized_Python_UDF) use the same `PythonUDF` message with their own evaluation types; `spark.udf.register` accepts the scalar, iterator and grouped-aggregate pandas and Arrow types and rejects others with `INVALID_UDF_EVAL_TYPE`.<Ref name="pyudf" />
+
+## UDTFs and Python data sources
+
+Python user-defined table functions and Python data sources have their own messages. `PythonUDTF` carries an optional return type, an evaluation type, the pickled `command` and `python_ver`, and is wrapped in `CommonInlineUserDefinedTableFunction`; `PythonDataSource` carries a pickled `command` and `python_ver`, wrapped in `CommonInlineUserDefinedDataSource`.<Ref name="relproto" /> Each can be used inline as a relation, or registered by name with the `register_table_function` or `register_data_source` command, after which the server calls `session.udtf.registerPython` or `session.dataSource.registerPython`.<Ref name="cmdproto" /><Ref name="planner" /> `PythonUDTF` and `register_table_function` first appear at tag v3.5.0, and `PythonDataSource` and `register_data_source` at v4.0.0.<Ref name="cmd350" url="https://github.com/apache/spark/blob/v3.5.0/connector/connect/common/src/main/protobuf/spark/connect/commands.proto" title="commands.proto (tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="cmd400" url="https://github.com/apache/spark/blob/v4.0.0/sql/connect/common/src/main/protobuf/spark/connect/commands.proto" title="commands.proto (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The same Python version check applies, because they run in Python workers too.
+
+## How are Scala UDFs serialized?
+
+The [Spark Connect Scala client](/wiki/Spark_Connect_Scala_client) uses Java serialization. It cleans the function's closure, wraps it in a `UdfPacket` with the input and output encoders (`AgnosticEncoder`s), serializes the packet and puts the bytes in `ScalarScalaUDF.payload`. Before sending, it checks that the bytes can be deserialized again, and rejects a lambda that refers to itself.<Ref name="udftoproto" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/UdfToProtoUtils.scala" title="UdfToProtoUtils.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="udfpacket" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/common/UdfPacket.scala" title="UdfPacket.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The server deserializes the payload with the session's class loader and builds a `ScalaUDF` expression, or a `ScalaAggregator` when `aggregate` is set. Deserialization needs the class files of the lambda and of every class it uses. If they are missing, the server reports a `ClassNotFoundException` or `NoSuchMethodException` with the hint "Make sure the artifact where the class is defined is installed by calling session.addArtifact."<Ref name="planner" />
+
+The client ships these classes through a `ClassFinder`. Each registered finder returns class files as artifacts, and the client uploads all of them before every `ExecutePlan` and `AnalyzePlan` call.<Ref name="classfinder" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/ClassFinder.scala" title="ClassFinder.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="client" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/SparkConnectClient.scala" title="SparkConnectClient.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The Scala shell registers one automatically; a standalone application registers a `REPLClassDirMonitor` on its build output directory and uploads its JAR dependencies with `addArtifact`.<Ref name="overview" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md, tag v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+A `JavaUDF` sends no code at all, only a class name. The server registers it with `registerJava` or `registerJavaUDAF`, so the class must already be on the server's classpath or in an uploaded JAR.<Ref name="planner" />
+
+## Example
+
+The following PySpark code defines a UDF, uses it in a DataFrame and registers it for SQL. Against a Spark Connect server, the first call sends a `PythonUDF` expression inside the plan, and the `register` call sends a `register_function` command:<Ref name="pyudf" /><Ref name="pyexpr" />
+
+```python
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import udf
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+
+@udf(returnType="string")
+def initials(name: str) -> str:
+    return "".join(part[0] for part in name.split())
+
+df = spark.createDataFrame([("Ada Lovelace",), ("Alan Turing",)], ["name"])
+df.select(initials("name").alias("initials")).show()
+
+spark.udf.register("initials", initials)
+spark.sql("SELECT initials('Grace Hopper') AS i").show()
+```
+
+If the server's Python workers run a different minor version of Python from the client, both queries fail with `PYTHON_VERSION_MISMATCH` when the UDF runs.<Ref name="workerutil" />
+
+## See also
+
+- [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>)
+- [Pandas UDF](/wiki/Pandas_UDF)
+- [Arrow-optimized Python UDF](/wiki/Arrow-optimized_Python_UDF)
+- [Spark Connect protocol](/wiki/Spark_Connect_protocol)
+- [Spark Connect relations and expressions](/wiki/Spark_Connect_relations_and_expressions)
+- [Spark Connect artifacts](/wiki/Spark_Connect_artifacts)
+- [Spark Connect Scala client](/wiki/Spark_Connect_Scala_client)
+- [Python versions for PySpark](/wiki/Python_versions_for_PySpark)
+
+## References
+
+<References />

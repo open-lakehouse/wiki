@@ -1,0 +1,113 @@
+---
+title: Spark Connect interceptors
+description: "Spark Connect interceptors are gRPC interceptors that run around every call between a Spark Connect client and server in Apache Spark; server interceptors are loaded from spark.connect.grpc.interceptor.classes, and the clients accept their own interceptors for adding headers or credentials."
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (SparkConnectInterceptorRegistry.scala, SparkConnectService.scala, PreSharedKeyAuthenticationInterceptor.scala, RequestDecompressionInterceptor.scala, LoggingInterceptor.scala, LocalPropertiesCleanupInterceptor.scala, InterceptorRegistrySuite.scala, config/Connect.scala, error-conditions.json, the Scala client SparkSession.scala and SparkConnectClient.scala, python/pyspark/sql/connect/client/core.py and session.py), core.py at v3.5.0 and v4.0.0, SPARK-40857, SPARK-42721, SPARK-44278 and SPARK-55338
+infobox:
+  type: concept
+  also_known_as: Spark Connect gRPC interceptors, ServerInterceptor (Spark Connect)
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 3.4.0 (configurable server interceptors)
+  key_parts: "`io.grpc.ServerInterceptor`, `spark.connect.grpc.interceptor.classes`, `SparkConnectInterceptorRegistry`, client `ClientInterceptor` (Scala) and `ChannelBuilder.add_interceptor` (Python)"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Spark Connect authentication](/wiki/Spark_Connect_authentication), [Spark Connect server](/wiki/Spark_Connect_server), [Spark Connect plugin](/wiki/Spark_Connect_plugin), [Spark Connect client](/wiki/Spark_Connect_client)"
+navbox: true
+---
+
+**Spark Connect interceptors** are gRPC interceptors that run around every call between a [Spark Connect](/wiki/Spark_Connect) client and server in [Apache Spark](/wiki/Apache_Spark); server interceptors are loaded from `spark.connect.grpc.interceptor.classes`, and the clients accept their own interceptors for adding headers or credentials.<Ref name="connectconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="core" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/core.py" title="pyspark/sql/connect/client/core.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> An interceptor is the standard gRPC hook for code that must see each call before the service handles it: it can read and add request headers, reject a call with a gRPC status, or wrap the call to observe messages. Interceptors are how a deployment adds its own [authentication](/wiki/Spark_Connect_authentication), logging or metrics to a [Spark Connect server](/wiki/Spark_Connect_server) without changing Spark.
+
+## Interceptor or plugin?
+
+Spark Connect has two server-side extension mechanisms, and they work at different layers. An interceptor works on gRPC calls and headers and does not know about Spark plans. A [Spark Connect plugin](/wiki/Spark_Connect_plugin) works inside the planner and turns custom protocol messages into Spark plans, expressions or commands.
+
+|  | Server interceptor | Spark Connect plugin |
+|---|---|---|
+| **Sees** | Every RPC: method name, request headers, request and response messages | Only extension messages inside a plan |
+| **Typical use** | Authentication, header checks, logging, metrics | New relations, expressions or commands |
+| **Interface** | `io.grpc.ServerInterceptor` | `RelationPlugin`, `ExpressionPlugin`, `CommandPlugin` |
+| **Configured with** | `spark.connect.grpc.interceptor.classes` | `spark.connect.extensions.*.classes` |
+
+## How are server interceptors configured?
+
+`spark.connect.grpc.interceptor.classes` is a static configuration, available since Spark 3.4.0, that takes a comma-separated list of class names; each class must implement `io.grpc.ServerInterceptor`.<Ref name="connectconf" /> It was added by SPARK-40857, whose description names metrics, authentication and metadata as reasons to modify incoming requests.<Ref name="jira40857" url="https://issues.apache.org/jira/browse/SPARK-40857" title="SPARK-40857: Allow configurable GPRC interceptors for Spark Connect" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+`SparkConnectInterceptorRegistry` creates the interceptors once, when the gRPC service starts. It trims each name, loads the class from the driver's class path and calls its public constructor without arguments.<Ref name="registry" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectInterceptorRegistry.scala" title="SparkConnectInterceptorRegistry.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="service" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectService.scala" title="SparkConnectService.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Two errors can stop the server from starting:
+
+- A class without such a constructor fails with `CONNECT.INTERCEPTOR_CTOR_MISSING`: "Cannot instantiate GRPC interceptor because ... is missing a default constructor without arguments."
+- A constructor that throws fails with `CONNECT.INTERCEPTOR_RUNTIME_ERROR`: "Error instantiating GRPC interceptor: ...".<Ref name="registry" /><Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+Because there are no constructor arguments, an interceptor reads any settings it needs itself, for example from environment variables or from `SparkEnv.get.conf`. The JAR that holds it goes on the server's class path, for example with `--jars`.
+
+## In which order do interceptors run?
+
+gRPC runs server interceptors in the reverse of the order in which they were added to the server builder: the last one added runs first. In Spark 4.3.0 the server adds them in this order:<Ref name="registry" /><Ref name="service" />
+
+1. The built-in list compiled into Spark, which in 4.3.0 holds one entry, `RequestDecompressionInterceptor`. It decompresses compressed plans in `ExecutePlan` and `AnalyzePlan` requests. It was introduced by SPARK-55338, fixed in 4.2.0.<Ref name="decomp" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/RequestDecompressionInterceptor.scala" title="RequestDecompressionInterceptor.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="jira55338" url="https://issues.apache.org/jira/browse/SPARK-55338" title="SPARK-55338: Centralize request decompression logic in gRPC interceptor" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+2. The classes from `spark.connect.grpc.interceptor.classes`, in list order.
+3. `PreSharedKeyAuthenticationInterceptor`, if a pre-shared token is configured.<Ref name="psk" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/PreSharedKeyAuthenticationInterceptor.scala" title="PreSharedKeyAuthenticationInterceptor.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+A call therefore passes the token check first, then the configured interceptors from the last-listed class to the first, then decompression, and then reaches the service. The configuration's documentation notes that configured interceptors only see calls that already passed authentication and cannot supply the `Authorization` header themselves.<Ref name="connectconf" /> Since decompression runs after them, an interceptor that reads request messages can see plans still in compressed form.
+
+## Interceptors shipped with Spark
+
+Spark contains two interceptors that are not active by default but have the required constructor, so they can be listed in the configuration:<Ref name="registry" />
+
+| Class (package `org.apache.spark.sql.connect.service`) | What it does | Added |
+|---|---|---|
+| `LoggingInterceptor` | Logs each request and response message as JSON at INFO level, with a random ID per RPC; its documentation calls it useful for local development<Ref name="logging" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/LoggingInterceptor.scala" title="LoggingInterceptor.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | SPARK-42721, 3.4.1<Ref url="https://issues.apache.org/jira/browse/SPARK-42721" title="SPARK-42721: Add an Interceptor to log RPCs in connect-server" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+| `LocalPropertiesCleanupInterceptor` | Clears the `SparkContext` local properties of the thread when a call completes or is cancelled<Ref name="cleanup" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/LocalPropertiesCleanupInterceptor.scala" title="LocalPropertiesCleanupInterceptor.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> | SPARK-44278, 3.5.0<Ref url="https://issues.apache.org/jira/browse/SPARK-44278" title="SPARK-44278: Implement a GRPC server interceptor that cleans up thread local properties" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+
+## Writing a server interceptor
+
+The following interceptor rejects any call that lacks an `x-tenant-id` header. It follows the same pattern as Spark's own token interceptor: read the header from the `Metadata`, close the call with a status, or pass it on with `next.startCall`.<Ref name="psk" />
+
+```scala
+package com.example
+
+import io.grpc.{Metadata, ServerCall, ServerCallHandler, ServerInterceptor, Status}
+
+class RequireTenantInterceptor extends ServerInterceptor {
+  private val tenantKey =
+    Metadata.Key.of("x-tenant-id", Metadata.ASCII_STRING_MARSHALLER)
+
+  override def interceptCall[ReqT, RespT](
+      call: ServerCall[ReqT, RespT],
+      headers: Metadata,
+      next: ServerCallHandler[ReqT, RespT]): ServerCall.Listener[ReqT] = {
+    val tenant = headers.get(tenantKey)
+    if (tenant == null || tenant.isEmpty) {
+      call.close(
+        Status.PERMISSION_DENIED.withDescription("x-tenant-id header is required"),
+        new Metadata())
+      new ServerCall.Listener[ReqT]() {}
+    } else {
+      next.startCall(call, headers)
+    }
+  }
+}
+```
+
+The server is then started with `--jars tenant-interceptor.jar --conf spark.connect.grpc.interceptor.classes=com.example.RequireTenantInterceptor`. A client can send the header without code: connection string parameters that the PySpark and Scala clients do not recognise are sent as gRPC metadata, so `sc://host:15002/;x-tenant-id=acme` works.<Ref name="core" /><Ref name="scalaclient" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/SparkConnectClient.scala" title="SparkConnectClient.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> To inspect request bodies instead of headers, an interceptor wraps the listener returned by `next.startCall` and overrides `onMessage`, as the test interceptors in Spark do.<Ref name="suite" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/test/scala/org/apache/spark/sql/connect/service/InterceptorRegistrySuite.scala" title="InterceptorRegistrySuite.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Client interceptors
+
+The clients have their own interceptor hooks, for headers that cannot be fixed in a connection string, such as access tokens that expire:
+
+- **Scala client.** `SparkSession.builder().interceptor(interceptor: io.grpc.ClientInterceptor)`, since 3.5.0. The builder keeps one interceptor; a second call replaces the first. Its documentation notes that interceptors added last run first.<Ref name="scalasession" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/SparkSession.scala" title="SparkSession.scala (Spark Connect Scala client, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+- **PySpark client.** `ChannelBuilder.add_interceptor()` adds a `grpc` client interceptor that is applied to the channel with `grpc.intercept_channel`. The method exists at v4.0.0 but not at v3.5.0. The builder is passed to `SparkSession.builder.channelBuilder()`, available since 3.5.0, instead of a connection string.<Ref name="core" /><Ref name="pysession" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py" title="pyspark/sql/connect/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref url="https://github.com/apache/spark/blob/v4.0.0/python/pyspark/sql/connect/client/core.py" title="pyspark/sql/connect/client/core.py (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+In the Scala client, the client's own header interceptor (for connection string metadata) is added before user interceptors.<Ref name="scalaclient" />
+
+## See also
+
+- [Spark Connect authentication](/wiki/Spark_Connect_authentication)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+- [Spark Connect plugin](/wiki/Spark_Connect_plugin)
+- [Spark Connect protocol](/wiki/Spark_Connect_protocol)
+- [Spark Connect error handling](/wiki/Spark_Connect_error_handling)
+
+## References
+
+<References />

@@ -1,0 +1,98 @@
+---
+title: AnalyzePlan (Spark Connect)
+description: "AnalyzePlan is the unary gRPC call of the Spark Connect protocol that asks the server to analyze a plan, or answer a metadata question, without running a query: it returns a schema, an explain string, a version, a storage level and similar results."
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (base.proto, SparkConnectAnalyzeHandler.scala, SessionHolder.scala, config/Connect.scala, the PySpark client core.py, dataframe.py and session.py, the Scala client Dataset.scala and SparkConnectClient.scala), and base.proto at tags v3.4.0, v3.5.0, v4.0.0, v4.1.0 and v4.2.0
+infobox:
+  type: concept
+  also_known_as: AnalyzePlan RPC, analyze call
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 3.4.0
+  key_parts: "`AnalyzePlanRequest` with an `analyze` oneof, `AnalyzePlanResponse` with a `result` oneof, server-side plan cache"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (`SparkConnectService.AnalyzePlan`)"
+  related: "[Spark Connect protocol](/wiki/Spark_Connect_protocol), [ExecutePlan (Spark Connect)](</wiki/ExecutePlan_(Spark_Connect)>), [Spark Connect server](/wiki/Spark_Connect_server), [Logical plan and physical plan](/wiki/Logical_plan_and_physical_plan)"
+navbox: true
+---
+
+**AnalyzePlan** is the unary gRPC call of the [Spark Connect protocol](/wiki/Spark_Connect_protocol) that asks the server to analyze a plan, or answer a metadata question, without running a query: it returns a schema, an explain string, a version, a storage level and similar results.<Ref name="base" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A [Spark Connect client](/wiki/Spark_Connect_client) holds only an unresolved plan, so it cannot know a DataFrame's columns or types by itself; it sends the plan in an AnalyzePlan request, and the server resolves it with the [Catalyst optimizer](/wiki/Catalyst_optimizer)'s analyzer and returns the answer in one response. Queries that produce rows use the streaming [ExecutePlan](</wiki/ExecutePlan_(Spark_Connect)>) call instead.
+
+## What does AnalyzePlan return?
+
+An `AnalyzePlanRequest` carries the session ID, the user context, an optional client type string and exactly one member of the `analyze` oneof. The matching `AnalyzePlanResponse` sets the member of the same name in its `result` oneof.<Ref name="base" /> In Spark 4.3.0 the oneof has fourteen members. All but `json_to_ddl` were already in the protocol of Spark 3.4.0, the first release of [Spark Connect](/wiki/Spark_Connect); `json_to_ddl` first appears at the v4.0.0 tag.<Ref name="base340" url="https://github.com/apache/spark/blob/v3.4.0/connector/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v3.4.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="base400" url="https://github.com/apache/spark/blob/v4.0.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.0.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| Request member | Input | Result | Typical client API |
+|---|---|---|---|
+| `schema` | Plan | Schema as a Spark Connect `DataType` | `df.schema`, `df.columns`, `df.dtypes` |
+| `explain` | Plan and explain mode | Explain string | `df.explain()` |
+| `tree_string` | Plan and optional level | Schema as an indented tree | Not called by the PySpark client; `printSchema` formats the cached schema locally |
+| `is_local` | Plan | Boolean | `df.isLocal()` |
+| `is_streaming` | Plan | Boolean | `df.isStreaming` |
+| `input_files` | Plan | Best-effort list of files that make up the Dataset | `df.inputFiles()` |
+| `spark_version` | None | Server's Spark version string | `spark.version` |
+| `ddl_parse` | DDL string | Parsed `DataType` | Schema strings in `createDataFrame` |
+| `same_semantics` | Two plans | Boolean | `df.sameSemantics(other)` |
+| `semantic_hash` | Plan | 32-bit integer | `df.semanticHash()` |
+| `persist` | Relation and optional storage level | Empty | `df.persist()`, `df.cache()` |
+| `unpersist` | Relation and optional `blocking` flag | Empty | `df.unpersist()` |
+| `get_storage_level` | Relation | Storage level | `df.storageLevel` |
+| `json_to_ddl` | JSON schema string | DDL string | `StructType.toDDL()` |
+
+The client API column follows the PySpark client at v4.3.0.<Ref name="pytypes" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/types.py" title="pyspark/sql/types.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="pyclient" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/core.py" title="pyspark/sql/connect/client/core.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="pydf" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/dataframe.py" title="pyspark/sql/connect/dataframe.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="pysession" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py" title="pyspark/sql/connect/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Explain modes
+
+The `explain` member takes one of five modes, which map to Spark's explain modes on the server:<Ref name="base" /><Ref name="handler" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectAnalyzeHandler.scala" title="SparkConnectAnalyzeHandler.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| Proto value | PySpark `mode` | Output |
+|---|---|---|
+| `EXPLAIN_MODE_SIMPLE` | `simple` | Physical plan only |
+| `EXPLAIN_MODE_EXTENDED` | `extended` | Parsed, analyzed and optimized logical plans and the physical plan |
+| `EXPLAIN_MODE_CODEGEN` | `codegen` | Generated code, if any, and the physical plan |
+| `EXPLAIN_MODE_COST` | `cost` | Logical plan with statistics, if available |
+| `EXPLAIN_MODE_FORMATTED` | `formatted` | Physical plan outline and node details |
+
+The PySpark client rejects any other mode name with a `VALUE_NOT_ALLOWED` error before it sends the request.<Ref name="pyclient" /> See [Logical plan and physical plan](/wiki/Logical_plan_and_physical_plan) for what each plan stage is.
+
+## How does the server handle AnalyzePlan?
+
+The server looks up or creates the session for the request's user ID and session ID, and checks the optional `client_observed_server_side_session_id` against the current server-side session, as every Spark Connect call does (see [Spark Connect sessions](/wiki/Spark_Connect_sessions)). It then converts the plan into a Catalyst logical plan with the Spark Connect planner and builds a `QueryExecution` in a mode that skips eager execution of commands, so analysis does not run the query.<Ref name="handler" /> Because a `persist` request only marks the Dataset for caching, the data is computed and stored when a later query runs; see [Caching and persistence](/wiki/Caching_and_persistence).
+
+The server keeps a small per-session cache of resolved logical plans, keyed by the relation message. AnalyzePlan asks for its plans to be cached, so a later analysis or execution of a plan that contains the same sub-plan can skip resolving it again. The cache holds up to `spark.connect.session.planCache.maxSize` plans (default 32) and can be turned off with `spark.connect.session.planCache.enabled`; both are internal settings added in Spark 4.0.0, and the source calls the caching best-effort.<Ref name="holder" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SessionHolder.scala" title="SessionHolder.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="conf" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/config/Connect.scala" title="Connect.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## When do clients call AnalyzePlan?
+
+Every AnalyzePlan is a network round trip, and the analyzer may have to contact a catalog or list files to resolve tables. Code that asks for a schema inside a loop, for example `for c in df.columns: df = df.withColumn(...)`, therefore costs a round trip per step when the schema is not cached. Classic PySpark answers the same calls inside the driver process, so the cost is new with Spark Connect.
+
+The clients reduce the number of calls by caching. In the PySpark client at v4.3.0, a DataFrame stores its schema after the first `schema` call, and operations that cannot change the schema, such as `filter`, `limit`, `sort`, `distinct`, `repartition`, `alias` and `sample`, copy the cached schema to the new DataFrame. Set operations such as `union` and `intersect` keep it only when both inputs have the same cached schema. `isLocal`, `isStreaming` and `inputFiles` are also cached per DataFrame object.<Ref name="pydf" /> A source comment warns that the cached schema can become stale if a table or view used by the plan changes between the schema call and a later action.<Ref name="pydf" /> In the Scala client, `Dataset.schema` is a lazy value, computed with one AnalyzePlan call per Dataset object.<Ref name="scalads" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/Dataset.scala" title="Dataset.scala (Spark Connect Scala client, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Before each AnalyzePlan, the Scala client also uploads class files found by its registered class finders, so that UDF classes are present when the server deserializes the plan.<Ref name="scalaclient" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/SparkConnectClient.scala" title="SparkConnectClient.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> See [Spark Connect artifacts](/wiki/Spark_Connect_artifacts).
+
+Errors in a plan, such as an unknown column, usually surface at the first AnalyzePlan or ExecutePlan call rather than when the DataFrame is built, because the client does not resolve names itself. The error then comes back over gRPC; see [Spark Connect error handling](/wiki/Spark_Connect_error_handling).
+
+## Example
+
+In PySpark, the first `columns` call sends one AnalyzePlan request with the `schema` member; the `filter` keeps the cached schema, so the second call sends none:
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+print(spark.version)              # AnalyzePlan: spark_version
+
+df = spark.range(10).selectExpr("id", "id * 2 AS doubled")
+print(df.columns)                 # AnalyzePlan: schema
+print(df.filter("id > 3").columns)  # no request; cached schema is reused
+df.explain(mode="formatted")      # AnalyzePlan: explain (EXPLAIN_MODE_FORMATTED)
+```
+
+## See also
+
+- [Spark Connect protocol](/wiki/Spark_Connect_protocol)
+- [ExecutePlan (Spark Connect)](</wiki/ExecutePlan_(Spark_Connect)>)
+- [Spark Connect relations and expressions](/wiki/Spark_Connect_relations_and_expressions)
+- [Spark Connect sessions](/wiki/Spark_Connect_sessions)
+- [Logical plan and physical plan](/wiki/Logical_plan_and_physical_plan)
+
+## References
+
+<References />
