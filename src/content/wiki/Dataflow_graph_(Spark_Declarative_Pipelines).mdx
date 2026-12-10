@@ -1,0 +1,109 @@
+---
+title: Dataflow graph (Spark Declarative Pipelines)
+description: In Spark Declarative Pipelines, the dataflow graph is the directed graph of a pipeline's datasets, sinks and flows, built from the pipeline's definitions; SDP resolves it, checks it for cycles and other errors, and runs its flows in dependency order.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, in sql/pipelines DataflowGraph.scala, DataflowGraphTransformer.scala, FlowAnalysis.scala, GraphValidations.scala, PipelinesErrors.scala, PipelineExecution.scala and TriggeredGraphExecution.scala, and python/pyspark/pipelines/cli.py; SPARK-59663
+infobox:
+  type: concept
+  also_known_as: Pipeline graph, dataflow DAG
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: Datasets (tables and views), sinks, flows, dependency edges, resolution, validation
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Flow (Spark Declarative Pipelines)](</wiki/Flow_(Spark_Declarative_Pipelines)>), [Directed acyclic graph (Spark)](</wiki/Directed_acyclic_graph_(Spark)>), [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), the **dataflow graph** is the directed graph of a pipeline's datasets, sinks and [flows](</wiki/Flow_(Spark_Declarative_Pipelines)>), built from the pipeline's definitions; SDP resolves it, checks it for cycles and other errors, and runs its flows in dependency order.<Ref name="graph" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DataflowGraph.scala" title="DataflowGraph.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The graph is what makes a pipeline declarative: the user writes datasets and the queries that fill them, and SDP derives the order of execution and the parallelism from the graph instead of from a hand-written task order.<Ref name="guide" />
+
+## Nodes and edges
+
+At the v4.3.0 tag, a dataflow graph holds four kinds of element:<Ref name="graph" /><Ref name="transformer" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DataflowGraphTransformer.scala" title="DataflowGraphTransformer.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Element | Examples | Role |
+|---|---|---|
+| Table | [Streaming table](/wiki/Streaming_table), [materialized view](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>) | Stored output, written by flows, readable by other flows |
+| View | [Temporary view](</wiki/Temporary_view_(Spark_Declarative_Pipelines)>), persisted view | A named query, readable by other flows |
+| Sink | A [sink](</wiki/Sink_(Spark_Declarative_Pipelines)>) such as a Kafka topic | External output, written by flows, not readable |
+| Flow | An implicit dataset flow, an [append flow](</wiki/Append_flow_(Spark_Declarative_Pipelines)>), an AUTO CDC flow | Reads inputs and writes one destination |
+
+Edges run from each input that a flow reads to the flow, and from the flow to its destination. The source code gives the example `[Flow1, Flow2] -> ST -> Flow3 -> MV`: two flows write a streaming table, and a third flow reads it to fill a materialized view.<Ref name="transformer" /> A dataset with several flows into it is a fan-in node; a dataset read by several flows is a fan-out node.
+
+## How the graph is built
+
+Building the graph has two phases.
+
+**Registration.** The [spark-pipelines CLI](/wiki/Spark-pipelines_CLI) imports each Python file and sends each SQL file of the [project](</wiki/Pipeline_project_(Spark_Declarative_Pipelines)>) to the server, and every dataset, sink and flow definition is registered in an unresolved graph.<Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Nothing is resolved at this point, so definitions may appear in any order and in any file.<Ref name="guide" />
+
+**Resolution.** SDP then analyzes each flow's query. Every table name the query reads, through `spark.table`, `spark.readStream.table`, a SQL `FROM` or `STREAM` clause, is looked up first among the pipeline's own datasets; a match becomes an edge in the graph, and any other name is read from the catalog as an external table.<Ref name="analysis" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowAnalysis.scala" title="FlowAnalysis.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A flow can be analyzed only once the datasets it reads are resolved, so SDP processes the graph from its sources downstream, and a flow whose input is not yet resolved waits for it.<Ref name="analysis" /><Ref name="transformer" /> A read of a pipeline dataset name that is not defined fails with an error that the dataset is not defined in the pipeline.<Ref name="analysis" />
+
+Because edges are found by analyzing query plans, a dependency is only recorded when the query names the dataset as a table read. SPARK-59663, open as of December 2026 and reported against Spark 4.1 and 4.2, describes a case where `withColumn` on a read of an in-graph table drops the edge once the upstream table exists, so the downstream flow can run at the same time as its upstream.<Ref url="https://issues.apache.org/jira/browse/SPARK-59663" title="SPARK-59663: SDP: withColumn on an in-graph table read silently drops the dependency edge once the upstream table exists" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Validation
+
+After resolution, SDP validates the graph. At the v4.3.0 tag the checks run in this order, and the first failure stops the run:<Ref name="graph" /><Ref name="validations" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphValidations.scala" title="GraphValidations.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+1. Every flow was analyzed successfully; unresolved flows are checked for a cycle.
+2. Declared schemas match the schemas the flows produce.
+3. The flows are in topological order (`PIPELINE_GRAPH_NOT_TOPOLOGICALLY_SORTED` otherwise).
+4. Tables with several flows are allowed to have them: a materialized view or an AUTO CDC target with more than one flow fails.
+5. Persisted views do not read temporary views.
+6. Every table and view has at least one flow (`PIPELINE_DATASET_WITHOUT_FLOW`).
+7. A streaming table whose `pipelines.reset.allowed` property is `false` does not depend on a resettable table in the pipeline (`INVALID_RESETTABLE_DEPENDENCY`).
+8. Each flow's streaming or batch type matches its destination, for example no batch flow into a streaming table.
+
+A name defined twice in the graph fails with `DUPLICATE_GRAPH_ELEMENT`.<Ref name="graph" />
+
+## Cycles
+
+A dataflow graph must be acyclic. When flows fail to resolve because each waits for a dataset that another of them writes, SDP searches the unresolved flows for a cycle; if it finds one, it fails with an error that names the two datasets and states that circular dependencies are not supported in a pipeline.<Ref name="validations" /><Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelinesErrors.scala" title="PipelinesErrors.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> If there is no cycle, SDP reports which flows failed directly and which failed because an upstream flow did.<Ref name="validations" /><Ref name="exec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelineExecution.scala" title="PipelineExecution.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Resolution and validation are exactly what `spark-pipelines dry-run` performs, which is why a dry run catches cyclic dependencies without reading or writing data.<Ref name="exec" /><Ref name="guide" />
+
+## Execution
+
+A `spark-pipelines run` resolves and validates the graph, creates or updates the tables it selects, and then runs the flows. Each flow starts once every upstream flow it depends on has completed, independent flows run in parallel, and a flow that fails without retries left causes its downstream flows to be skipped.<Ref name="triggered" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecution.scala" title="TriggeredGraphExecution.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The run ends when no flow is queued or running.<Ref name="triggered" /> Which flows a run includes is set by [refresh selection](</wiki/Refresh_selection_(Spark_Declarative_Pipelines)>).
+
+## Compared with other graphs
+
+The word "graph" means different things in neighbouring tools:
+
+| | SDP dataflow graph | [Spark job DAG](</wiki/Directed_acyclic_graph_(Spark)>) | [Apache Airflow](/wiki/Apache_Airflow) DAG |
+|---|---|---|---|
+| **Nodes** | Datasets, sinks and flows | RDDs and the stages they form | Tasks |
+| **Edges come from** | The tables each flow's query reads<Ref name="analysis" /> | Dependencies between RDDs, cut into stages at shuffles<Ref name="dagsched" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala" title="DAGScheduler.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Dependencies the author declares between tasks<Ref name="airflow" url="https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/dags.html" title="Dags (Apache Airflow documentation)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| **Scope** | One pipeline, built again for each run<Ref name="cli" /> | One Spark job<Ref name="dagsched" /> | One workflow, scheduled across many runs<Ref name="airflow" /> |
+| **What a node runs** | A flow runs as one or more Spark jobs | Tasks on executors | Any operator, which may submit a Spark job |
+
+A pipeline's dataflow graph sits above the Spark job DAG: each flow it runs is a Spark batch job or streaming query with its own DAG of stages. An Airflow DAG can sit above it, with `spark-pipelines run` as one task.
+
+## Example
+
+This pipeline's graph has three datasets and three flows. `raw_orders` and `customers_source` are not defined in the pipeline, so they are read from the catalog and add no edges. `orders_by_state` depends on both `orders` and `customers`, so those two can be refreshed in parallel, and `orders_by_state` runs after both.
+
+```sql
+CREATE STREAMING TABLE orders
+AS SELECT * FROM STREAM raw_orders;
+
+CREATE MATERIALIZED VIEW customers
+AS SELECT * FROM customers_source;
+
+CREATE MATERIALIZED VIEW orders_by_state
+AS SELECT c.state, count(*) AS order_count
+FROM orders o JOIN customers c ON o.customer_id = c.customer_id
+GROUP BY c.state;
+```
+
+## See also
+
+- [Flow (Spark Declarative Pipelines)](</wiki/Flow_(Spark_Declarative_Pipelines)>)
+- [Spark-pipelines CLI](/wiki/Spark-pipelines_CLI)
+- [Directed acyclic graph (Spark)](</wiki/Directed_acyclic_graph_(Spark)>)
+- [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)
+- [Dry run (pipelines)](</wiki/Dry_run_(pipelines)>)
+
+## References
+
+<References />
