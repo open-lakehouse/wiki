@@ -22,7 +22,7 @@ In [Apache Spark](/wiki/Apache_Spark) 4.3.0 and later, **shuffle-free single-tas
 
 ## Why does a small query shuffle?
 
-An aggregation, a global sort or a window needs its input partitioned in a particular way: all rows with the same key in one task, or all rows in one ordered range. The physical planning rule `EnsureRequirements` compares what each operator needs with what its child provides, and inserts an exchange (a shuffle) where they differ.<Ref name="rule" /> A file scan of a table that is not bucketed reports an unknown partitioning,<Ref name="scan" /> so even a query over one small file gets a shuffle before its aggregation, and the job runs as two [stages](/wiki/Job,_stage_and_task).
+An aggregation, a global sort or a window needs its input partitioned in a particular way: all rows with the same key in one task, or all rows in one ordered range. The physical planning rule `EnsureRequirements` compares what each operator needs with what its child provides, and inserts an exchange (a shuffle) where they differ.<Ref name="rule" /> A file scan of a table that is not bucketed reports an unknown partitioning,<Ref name="scan" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala" title="DataSourceScanExec.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> so even a query over one small file gets a shuffle before its aggregation, and the job runs as two [stages](/wiki/Job,_stage_and_task).
 
 Single-task execution changes what the scan reports. A marked scan reports `SinglePartition`, which already satisfies the operators above it, so `EnsureRequirements` adds no exchange.<Ref name="rule" />
 
@@ -39,7 +39,7 @@ The physical scan then checks the size of its input:
 
 | Leaf | Condition (defaults) | Source |
 |---|---|---|
-| File scan | Number of files between `minNumFiles` (1) and `maxNumFiles` (1), and total size between `minNumBytes` (1) and `spark.sql.files.maxPartitionBytes` (128 MB) | <Ref name="scan" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala" title="DataSourceScanExec.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sqlconf" /> |
+| File scan | Number of files between `minNumFiles` (1) and `maxNumFiles` (1), and total size between `minNumBytes` (1) and `spark.sql.files.maxPartitionBytes` (128 MB) | <Ref name="scan" /><Ref name="sqlconf" /> |
 | Local relation | Number of rows between `localTableScan.minRows` (1) and `localTableScan.threshold` (1000) | <Ref name="rule" /><Ref name="sqlconf" /> |
 
 With the defaults, a file scan qualifies only when it reads exactly one non-empty file that is no larger than one file partition. If the estimate is wrong and the scan would produce more than one partition at run time, it coalesces its input to one partition, so the result stays correct.<Ref name="pr" />
