@@ -1,0 +1,101 @@
+---
+title: apache-spark-connect (Rust crate)
+description: apache-spark-connect is the Rust crate of the Apache Spark Connect Rust client; it provides a synchronous, PySpark-shaped API of SparkSession, DataFrame, Column and functions that builds Spark Connect plans and decodes Arrow results.
+categories: [Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the apache/spark-connect-rust repository at tag v4.3.0 (Cargo.toml, crates/spark-connect/Cargo.toml, crates/spark-connect/src/lib.rs, session.rs and dataframe.rs, README.md, docs/installation.md, docs/quickstart.md, docs/configuration.md, docs/architecture.md) and the crates.io version list of apache-spark-connect
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation) (Apache Spark project)"
+  initial_release: "2026-09-07 (4.2.0)"
+  latest_release: "4.3.0"
+  latest_release_date: "2026-11-16"
+  written_in: Rust
+  type_of: "[Spark Connect client](/wiki/Spark_Connect_client) library"
+  license: Apache License 2.0
+  website: "[docs.rs/apache-spark-connect](https://docs.rs/apache-spark-connect)"
+  repo: "[github.com/apache/spark-connect-rust](https://github.com/apache/spark-connect-rust)"
+  related: "[spark-connect-rust](/wiki/Spark-connect-rust), [spark-connect-core (Rust crate)](</wiki/Spark-connect-core_(Rust_crate)>), [spark-connect-proto (Rust crate)](</wiki/Spark-connect-proto_(Rust_crate)>)"
+navbox: true
+---
+
+**apache-spark-connect** is the Rust crate of the [Apache Spark](/wiki/Apache_Spark) Connect Rust client ([spark-connect-rust](/wiki/Spark-connect-rust)). It provides a synchronous API, shaped like PySpark's, with `SparkSession`, `DataFrame`, `Column`, SQL functions, readers and writers, streaming and the catalog; it builds [Spark Connect](/wiki/Spark_Connect) plans and decodes the [Apache Arrow](/wiki/Apache_Arrow) results that the server returns.<Ref name="lib" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/lib.rs" title="crates/spark-connect/src/lib.rs (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="arch" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/architecture.md" title="Architecture (docs/architecture.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The crate is published as `apache-spark-connect` and imported as `spark_connect`.<Ref name="cargo" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/Cargo.toml" title="crates/spark-connect/Cargo.toml (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Where it fits
+
+apache-spark-connect sits on two lower crates: [apache-spark-connect-proto](</wiki/Spark-connect-proto_(Rust_crate)>), the generated protobuf types, and [apache-spark-connect-core](</wiki/Spark-connect-core_(Rust_crate)>), the gRPC transport. Plan building and Arrow decoding happen in apache-spark-connect itself, which depends on the `arrow` crate; the core crate carries the requests and responses.<Ref name="arch" /><Ref name="cargo" /> The Python package [pyspark-client-rust](/wiki/Pyspark-client-rust) calls the same crate through [pyspark-rs](/wiki/Pyspark-rs), so the Rust and Python front-ends share one implementation.<Ref name="arch" />
+
+## Installing
+
+```toml
+[dependencies]
+apache-spark-connect = "4.3"
+```
+
+At v4.3.0 the crate needs Rust 1.88 or later, and `protoc` (the `protobuf-compiler` package) to build the protobuf types.<Ref name="install" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/installation.md" title="Installation (docs/installation.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="ws" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/Cargo.toml" title="Cargo.toml (workspace, v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The version tracks Spark: 4.3.x supports Spark Connect servers of Spark 4.3.0 and later.<Ref name="install" />
+
+## Optional features
+
+| Feature | What it adds |
+|---|---|
+| `datafusion` | `DataFrame::to_datafusion`, which turns the collected result into an [Apache DataFusion](/wiki/Apache_DataFusion) DataFrame; needs Rust 1.94 |
+| `polars` | `DataFrame::to_polars`, which turns the collected result into a [Polars](/wiki/Polars) DataFrame through Arrow IPC bytes, so Polars' Arrow version need not match the client's |
+| `wasm-udf` | the `wasm_udf` module, for Rust UDFs compiled to WebAssembly; see [WASM UDFs (spark-connect-rust)](</wiki/WASM_UDFs_(spark-connect-rust)>) |
+
+All three are off by default.<Ref name="cargo" /><Ref name="ws" /> Without any feature, `DataFrame::to_arrow` returns the result as Arrow IPC file bytes, which other Arrow libraries can read.<Ref name="df" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/dataframe.rs" title="crates/spark-connect/src/dataframe.rs (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## SparkSession builder
+
+A session is created with `SparkSession::builder()` (or `SparkSessionBuilder::default()`), a server address set with `remote`, and `get_or_create`. At v4.3.0 the builder has only these methods: `get_or_create` fails with `NO_REMOTE_URL` when no address was set, parses the `sc://` connection string and connects.<Ref name="session" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/session.rs" title="crates/spark-connect/src/session.rs (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Session settings are applied afterwards through `spark.conf().set(key, value)`. The connection string takes the standard parameters such as `token`, `use_ssl`, `user_id` and `session_id`, and a token implies TLS except to `localhost`.<Ref name="config" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/configuration.md" title="Configuration and Connection (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## DataFrame
+
+A `DataFrame` holds a lazy plan. Transformations such as `select`, `filter`, `with_column`, `group_by` and `join` return a new DataFrame without contacting the server; actions such as `count`, `show`, `collect` and `to_arrow` send the plan in an `ExecutePlan` call. `spark.sql()` is the exception: as in the reference client, it sends the statement at once.<Ref name="arch" /> Every method is synchronous and blocks the calling thread until the server answers; it may be called from inside a Tokio runtime of either flavor.<Ref name="lib" /> Coverage of the DataFrame API is described in [DataFrames in spark-connect-rust](/wiki/DataFrames_in_spark-connect-rust).
+
+## Quickstart
+
+The following program, from the project README at v4.3.0, connects to a local server on the default port 15002, builds a query and runs two actions:<Ref name="readme" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/README.md" title="Spark Connect Rust Client (README.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```rust
+use spark_connect::{SparkSession, functions as f, lit};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let spark = SparkSession::builder()
+        .remote("sc://localhost:15002")
+        .get_or_create()?;
+
+    let df = spark
+        .range(1_000_000)?
+        .select([(f::col("id") * lit(2)).alias("x")])
+        .filter((f::col("x") % lit(3)).eq(lit(0)));
+
+    println!("count = {}", df.count()?);
+    df.show(20)?;
+    Ok(())
+}
+```
+
+A Spark Connect server can be started from a Spark distribution with `$SPARK_HOME/sbin/start-connect-server.sh`.<Ref name="quick" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/quickstart.md" title="Quickstart (docs/quickstart.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Versions
+
+| Version | Published on crates.io | Targets |
+|---|---|---|
+| 4.2.0 | 2026-09-07 | Spark Connect protocol of Spark 4.2.0 |
+| 4.3.0 | 2026-11-16 | Spark 4.3.0 and later |
+
+<Ref name="crate" url="https://crates.io/crates/apache-spark-connect" title="apache-spark-connect" publisher="crates.io" accessDate="2026-12-10" /><Ref name="proto420" url="https://github.com/apache/spark-connect-rust/blob/v4.2.0/crates/spark-connect-proto/proto/PROTO_VERSION.txt" title="crates/spark-connect-proto/proto/PROTO_VERSION.txt (v4.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="install" />
+
+The crates.io names `spark-connect-rs` and `spark-connect-core` belong to the earlier community project from which this code was donated, and `spark-connect` is an unrelated crate; the Apache crates all start with `apache-`.<Ref name="oldcrate" url="https://crates.io/crates/spark-connect-rs" title="spark-connect-rs" publisher="crates.io" accessDate="2026-12-10" /><Ref name="othercrate" url="https://crates.io/crates/spark-connect" title="spark-connect" publisher="crates.io" accessDate="2026-12-10" />
+
+## See also
+
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+- [pyspark-client-rust](/wiki/Pyspark-client-rust)
+- [Type mapping in spark-connect-rust](/wiki/Type_mapping_in_spark-connect-rust)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+
+## References
+
+<References />
