@@ -1,0 +1,92 @@
+---
+title: Table-valued functions (Spark SQL)
+description: In Apache Spark SQL, a table-valued function (TVF) is a function that returns a relation, a set of rows, instead of a single value, and is called in the FROM clause of a query or, for generator functions, in SELECT and LATERAL VIEW.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/sql-ref-syntax-qry-select-tvf.md, docs/sql-ref-syntax-qry-select-lateral-view.md, docs/sql-ref-syntax-qry-select-lateral-subquery.md, docs/sql-ref-function-invocation.md, the TableFunctionRegistry in FunctionRegistry.scala, SqlBaseParser.g4), JIRA SPARK-58366, the Spark 4.3.0 release notes, and every SQL example on this page run on PySpark 4.3.0
+infobox:
+  type: concept
+  also_known_as: TVF, table function
+  field: SQL query languages
+  key_parts: Built-in TVFs, generator functions, `LATERAL` joins, `LATERAL VIEW`, SQL table functions, Python UDTFs, table arguments
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Python UDTF](/wiki/Python_UDTF), [SQL user-defined functions (Spark)](</wiki/SQL_user-defined_functions_(Spark)>), [Named arguments (Spark SQL)](</wiki/Named_arguments_(Spark_SQL)>)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark) SQL, a **table-valued function** (**TVF**) is a function that returns a relation, a set of rows, instead of a single value, and is called in the `FROM` clause of a query or, for generator functions, in `SELECT` and `LATERAL VIEW`.<Ref name="tvf" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-syntax-qry-select-tvf.md" title="Table-valued Function (TVF) (docs/sql-ref-syntax-qry-select-tvf.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Spark has built-in TVFs, and users can define their own in SQL or Python. This page is a short overview that links to the pages on each kind.
+
+## Built-in table-valued functions
+
+The table function registry of Spark 4.3.0 contains these built-in TVFs:<Ref name="registry" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/FunctionRegistry.scala" title="FunctionRegistry.scala, object TableFunctionRegistry (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Function | Returns |
+|---|---|
+| `range` | A single `BIGINT` column `id`, from a start to an end value with a step |
+| `explode`, `explode_outer`, `posexplode`, `posexplode_outer` | One row per element of an array or map, with the position for the `pos` forms |
+| `inline`, `inline_outer` | One row per struct in an array of structs |
+| `stack` | A set of expressions split into a given number of rows |
+| `json_tuple` | Several fields of a JSON string as string columns |
+| `variant_explode`, `variant_explode_outer` | One row per element or field of a [VARIANT](/wiki/Variant_type) value |
+| `sql_keywords`, `collations` | Spark's SQL keywords, and the [collations](</wiki/Collation_(Spark_SQL)>) it supports |
+
+The `_outer` forms return a row of nulls when the input is empty or null instead of no rows. The TVF reference page at v4.3.0 also lists `parse_url`, but Spark 4.3.0 rejects `parse_url` in a `FROM` clause with `NOT_A_TABLE_FUNCTION`, because it is registered as a scalar function only.<Ref name="tvf" /><Ref name="registry" />
+
+Spark 4.3.0 adds `JSON_TABLE`, the SQL:2016 table function that turns a JSON document into rows with a `COLUMNS` clause (SPARK-58366). Because of that clause, it has its own grammar rule rather than an entry in the registry.<Ref name="j58366" url="https://issues.apache.org/jira/browse/SPARK-58366" title="SPARK-58366: [SQL] Support JSON_TABLE table-valued function" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="grammar" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```sql
+SELECT * FROM range(1, 4);                          -- id: 1, 2, 3
+SELECT * FROM stack(2, 'a', 1, 'b', 2);             -- (a, 1), (b, 2)
+SELECT * FROM json_table('[{"a":1},{"a":2}]', '$[*]'
+  COLUMNS (a INT PATH '$.a'));                      -- a: 1, 2
+```
+
+## Lateral joins with TVFs
+
+A TVF can take its arguments from the columns of a table that comes before it in the `FROM` clause. The `LATERAL` keyword makes this explicit; the function runs once per row of the left side.<Ref name="lateral" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-syntax-qry-select-lateral-subquery.md" title="LATERAL SUBQUERY (docs/sql-ref-syntax-qry-select-lateral-subquery.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The older, Hive-compatible form is `LATERAL VIEW`, which applies a generator function such as `explode` to each input row.<Ref name="lview" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-syntax-qry-select-lateral-view.md" title="LATERAL VIEW Clause (docs/sql-ref-syntax-qry-select-lateral-view.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A generator can also be called directly in the `SELECT` list.<Ref name="tvf" />
+
+```sql
+-- LATERAL join with a TVF
+SELECT t.k, e.col
+FROM VALUES ('x', array(1, 2)), ('y', array(3)) AS t(k, arr),
+     LATERAL explode(t.arr) AS e;
+
+-- The same with LATERAL VIEW
+SELECT k, v
+FROM VALUES ('x', array(1, 2)), ('y', array(3)) AS t(k, arr)
+LATERAL VIEW explode(arr) e AS v;
+```
+
+## User-defined table functions
+
+Two kinds of user-defined function return tables:
+
+- **SQL table functions** are created with `CREATE FUNCTION ... RETURNS TABLE (...) RETURN query`. See [SQL user-defined functions (Spark)](</wiki/SQL_user-defined_functions_(Spark)>).
+- **Python UDTFs** are Python classes whose `eval` method yields rows, registered with PySpark. See [Python UDTF](/wiki/Python_UDTF).
+
+Both are called like built-in TVFs, including in lateral joins:
+
+```sql
+CREATE TEMPORARY FUNCTION evens(n INT)
+  RETURNS TABLE (x INT)
+  RETURN SELECT x FROM explode(sequence(0, n)) AS s(x) WHERE x % 2 = 0;
+
+SELECT t.n, e.x FROM VALUES (3), (5) AS t(n), LATERAL evens(t.n) AS e;
+```
+
+## Table arguments
+
+A function call can pass a whole table as an argument, written `TABLE(t)` or `TABLE(query)`, optionally with `PARTITION BY` (or `WITH SINGLE PARTITION`) and `ORDER BY` to control how rows reach the function.<Ref name="invoke" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-function-invocation.md" title="Function Invocation (docs/sql-ref-function-invocation.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Python UDTFs are the main user of table arguments; see [Python UDTF](/wiki/Python_UDTF). Arguments, including table arguments, can be passed by name; see [Named arguments (Spark SQL)](</wiki/Named_arguments_(Spark_SQL)>).
+
+## See also
+
+- [Python UDTF](/wiki/Python_UDTF)
+- [SQL user-defined functions (Spark)](</wiki/SQL_user-defined_functions_(Spark)>)
+- [Named arguments (Spark SQL)](</wiki/Named_arguments_(Spark_SQL)>)
+- [Variant type](/wiki/Variant_type)
+- [SQL pipe syntax](/wiki/SQL_pipe_syntax)
+
+## References
+
+<References />
