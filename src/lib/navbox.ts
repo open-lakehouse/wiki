@@ -421,6 +421,7 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       "Hive on Spark",
       ["Apache Mesos support in Spark", "Mesos support"],
       "Spark 3 to Spark 4 migration",
+      ["Spark 4 configuration default changes", "Spark 4 default changes"],
       "Scala 2.12 and 2.13 in Spark",
       ["Category:Deprecated", "All deprecated"],
     ],
