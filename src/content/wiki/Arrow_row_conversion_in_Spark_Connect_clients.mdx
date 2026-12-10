@@ -1,0 +1,70 @@
+---
+title: Arrow row conversion in Spark Connect clients
+description: Arrow row conversion is the step in which a Spark Connect client turns the Apache Arrow record batches that the server returns into row objects of its language, such as PySpark Row objects; it runs on the client and can dominate the cost of collecting a large result.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: python/pyspark/sql/connect/dataframe.py, python/pyspark/sql/connect/client/core.py and python/pyspark/sql/conversion.py at tag v4.3.0 of apache/spark; docs/architecture.md and crates/spark-connect/src/dataframe.rs at tag v4.3.0 of apache/spark-connect-rust; docs/row-conversion-benchmark.md and commit 8bb1db17 on master (commit 728281b69c0f85b05eb7657a8f693c107bb6a393); SPARK-61837 in the ASF JIRA
+infobox:
+  type: concept
+  also_known_as: Row materialization, result materialization
+  field: Client-server data transfer
+  key_parts: Arrow IPC decoding, per-column conversion to native values, row object construction
+  implementations: "PySpark Connect client, [pyspark-client-rust](/wiki/Pyspark-client-rust), [apache-spark-connect (Rust crate)](</wiki/Apache-spark-connect_(Rust_crate)>)"
+  related: "[Spark Connect client](/wiki/Spark_Connect_client), [Apache Arrow](/wiki/Apache_Arrow), [spark-connect-rust](/wiki/Spark-connect-rust)"
+navbox: true
+---
+
+In a [Spark Connect client](/wiki/Spark_Connect_client), **Arrow row conversion** is the step in which the client turns the [Apache Arrow](/wiki/Apache_Arrow) record batches that the server returns into row objects of its own language, such as PySpark `Row` objects. A [Spark Connect](/wiki/Spark_Connect) server streams query results back as Arrow-encoded row batches, so a client that offers a row-oriented API, like `collect()`, has to do this work locally after the query has finished on the cluster.<Ref name="overview" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> APIs that return columnar data, such as `toArrow()` and `toPandas()`, avoid building one object per row. The [spark-connect-rust](/wiki/Spark-connect-rust) project moved this step into native code and published a method for measuring it.
+
+## How the reference PySpark client converts results
+
+In the PySpark Connect client of Apache Spark 4.3.0, `DataFrame.collect()` first fetches the whole result as a `pyarrow.Table`. It then calls `ArrowTableToRowsConversion.convert`, which turns each column into a Python list, applies a Python converter function to every value of the columns whose type needs one (for example structs, arrays and maps), and finally creates one `Row` per row with `_create_row`.<Ref name="df" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/dataframe.py" title="python/pyspark/sql/connect/dataframe.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="conv" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/conversion.py" title="python/pyspark/sql/conversion.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> A struct value becomes a nested `Row` in the same way. The cost of this step therefore grows with the number of rows and nested values, and it runs in the Python interpreter.
+
+`toArrow()` returns the fetched table, cast to the schema of the DataFrame, without building rows. `toPandas()` converts the fetched Arrow table to a pandas DataFrame with the helper `_convert_arrow_table_to_pandas`.<Ref name="core" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/core.py" title="python/pyspark/sql/connect/client/core.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| Client call (PySpark Connect 4.3.0) | Output | Per-row Python objects? |
+|---|---|---|
+| `collect()` | `list[Row]` | Yes; one `Row` per row, plus nested `Row`s for structs<Ref name="conv" /> |
+| `toArrow()` | `pyarrow.Table` | No<Ref name="df" /> |
+| `toPandas()` | `pandas.DataFrame` | No `Row` objects; converted from the Arrow table<Ref name="core" /> |
+
+## Conversion in the Rust client
+
+The Rust client decodes Arrow IPC batches in Rust. Its native API, the [apache-spark-connect](</wiki/Apache-spark-connect_(Rust_crate)>) crate, offers both `collect()`, which returns a `Vec<Row>` of Rust values, and `collect_record_batches()`, which returns the decoded Arrow `RecordBatch`es without converting them to rows. The batch path is also what the optional conversions to Apache DataFusion and Polars use.<Ref name="rsdf" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/crates/spark-connect/src/dataframe.rs" title="crates/spark-connect/src/dataframe.rs (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+In the Python drop-in, [pyspark-client-rust](/wiki/Pyspark-client-rust), `toArrow()` hands the decoded batches to pyarrow as one `RecordBatchReader` through arrow-rs. Compatible value and offset buffers are shared rather than copied, although network decoding, sliced validity bitmaps and pandas conversion may still copy.<Ref name="arch" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/architecture.md" title="Architecture (docs/architecture.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+For `collect()`, SPARK-61837 describes the 4.3.0 behavior of the drop-in: it called Python's row-construction helpers for every result row. The change, merged to the master branch on 17 November 2026 with the fix version `connect-rust-4.4.0`, builds the rows with a native tuple constructor instead.<Ref name="jira" url="https://issues.apache.org/jira/browse/SPARK-61837" title="SPARK-61837: Avoid per-row Python calls during result materialization" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="commit" url="https://github.com/apache/spark-connect-rust/commit/8bb1db17383eae7bb2e0d74b913ea3d328b70ecb" title="[SPARK-61837][CONNECT][PYTHON] Avoid per-row Python calls during result materialization (commit 8bb1db1)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> No release containing it had been tagged as of 10 December 2026; the newest tag was v4.3.0.<Ref name="tags" url="https://github.com/apache/spark-connect-rust/tags" title="Tags of apache/spark-connect-rust" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Responsiveness: the trade-off of native conversion
+
+Removing the per-row Python calls also removed the points at which CPython could switch to other Python threads or handle signals. The JIRA issue states that, with the native constructor alone, conversion could starve background Python threads and delay Ctrl+C.<Ref name="jira" /> The change therefore re-enters a cached, trivial Python function and checks for Python signals every 1,024 row or nested-value conversions, including values inside one large array or map. The commit message and the documentation stress that this budget counts conversion work and is not a wall-clock deadline: garbage collection, large allocations, user-defined type callbacks and cleanup can still cause pauses.<Ref name="commit" /><Ref name="bench" url="https://github.com/apache/spark-connect-rust/blob/728281b69c0f85b05eb7657a8f693c107bb6a393/docs/row-conversion-benchmark.md" title="Row conversion throughput and responsiveness (docs/row-conversion-benchmark.md, master, commit 728281b)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## The project's benchmark
+
+The page "Row conversion throughput and responsiveness" (`docs/row-conversion-benchmark.md`) was added with SPARK-61837 and is on the master branch only, not in a release.<Ref name="commit" /><Ref name="bench" /> It is a method rather than a table of results. It compares three builds of the extension: the Python `_create_row` constructor, the native constructor without checkpoints as a negative control, and the native constructor with checkpoints. All three use the same release profile, Python version, dependencies, allocator, CPU affinity and host.<Ref name="bench" />
+
+| Workload | Shape stated in the benchmark |
+|---|---|
+| Numeric (default) | 524,288 rows of eight longs |
+| Nested | 262,144 rows, each with a struct and an array of two structs |
+| Wide | 8,192 rows of 256 longs |
+
+<Ref name="bench" />
+
+The script `scripts/benchmark_row_responsiveness.py` runs one fresh process per sample against the project's mock Connect server, so no Spark cluster is needed, and keeps setup, imports and server start outside the measured collection. Builds are interleaved rather than run in blocks. Throughput runs use `--uninstrumented`, which installs no hooks or handlers; other modes measure heartbeat gaps or the delay between a `SIGINT` and the handler, and must not be reported as throughput.<Ref name="bench" /> The page asks for raw samples and their spread rather than only a minimum or median, and states that no fixed heartbeat or wall-time threshold is a compatibility guarantee.<Ref name="bench" />
+
+The benchmark page itself gives no numbers. The commit message reports results from separate downstream builds, which it says are not an exact-upstream performance claim. Across 126 interleaved samples, all 14 original and 14 checkpoint signal cases were interrupted during a partial result, against none of 14 fast-only cases. The median uninstrumented wall time of the checkpoint build was about 9% lower than the original for numeric results and about 14% lower for nested results, while the ranges for wide results overlapped.<Ref name="commit" />
+
+## See also
+
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [pyspark-client-rust](/wiki/Pyspark-client-rust)
+- [Type mapping in spark-connect-rust](/wiki/Type_mapping_in_spark-connect-rust)
+- [Apache Arrow](/wiki/Apache_Arrow)
+- [spark-connect-rust](/wiki/Spark-connect-rust)
+
+## References
+
+<References />
