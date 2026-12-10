@@ -55,6 +55,13 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "Iceberg format version 4",
+    links: [
+      ["Iceberg format version 4", "Overview"],
+      ["Iceberg adaptive metadata tree", "Adaptive metadata tree"],
+    ],
+  },
+  {
     group: "Delta Lake in depth",
     links: [
       ["Delta Lake transaction log", "Transaction log"],
