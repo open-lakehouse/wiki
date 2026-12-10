@@ -1,0 +1,88 @@
+---
+title: Iceberg table constraints
+description: Table constraints are a feature of Apache Iceberg format version 4, in development. A table can declare check, unique and primary-key constraints, each marked enforced or not, and every snapshot records whether each constraint is known to hold.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: 'the Iceberg table spec at main commit 7c62568c67c8 (Identifier Field IDs, Schema Evolution, Constraints, Snapshots, Table Metadata Fields, Appendix C, Appendix E) and at tag apache-iceberg-1.12.0 (Identifier Field IDs), the Iceberg expressions spec at the same commit, Iceberg pull requests 17822, 18633 and 18776 and issue 19426, SparkTable.java, SparkReadConf.java, SparkSQLProperties.java and TableProperties.java at apache-iceberg-1.12.0 (Spark 4.1) and at main commit 0bf3f3b1 (Spark 4.2), SPARK-51207, PROTOCOL.md at Delta Lake tag v4.4.1, and the dev@iceberg.apache.org thread "[VOTE] Add table constraints to the v4 table spec" (October 2026)'
+infobox:
+  type: concept
+  also_known_as: Iceberg v4 constraints; primary-key constraint
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development); spec change merged 28 October 2026"
+  key_parts: "check, unique and primary-key constraints; enforced flag; per-snapshot constraint-statuses"
+  implementations: "None released; core library support is in open pull requests"
+  related: "[Delta constraints](/wiki/Delta_constraints), [Iceberg schema evolution](/wiki/Iceberg_schema_evolution), [Data contract](/wiki/Data_contract)"
+navbox: true
+---
+
+<Status state="experimental">Part of [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted. The spec states that constraints "are added in v4 and are not supported in v3 or earlier". Support in the Iceberg Java library is in open pull requests, and no release has it.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr18633" url="https://github.com/apache/iceberg/pull/18633" title="Core: Add table constraints and snapshot constraint statuses to metadata (#18633)" publisher="GitHub" accessDate="2026-12-10" /></Status>
+
+In [Apache Iceberg](/wiki/Apache_Iceberg) [format version 4](/wiki/Iceberg_format_version_4), which is in development, a **table constraint** declares a condition that a table's live rows are expected to satisfy.<Ref name="spec" /> The spec defines three types: `check`, `unique` and `primary-key`. Constraint definitions live in table metadata, separate from the schema, and refer to columns by field ID. Each snapshot records the status of every constraint, so a reader or optimizer can tell whether a constraint is known to hold for the data it is reading. In versions 1 to 3, the closest feature is the schema's `identifier-field-ids`, which names the fields that identify a row but which, the spec says, Iceberg does not guarantee or require to be unique.<Ref name="spec112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Constraint types
+
+| Type | Condition | Defined by |
+|---|---|---|
+| `check` | Every row satisfies a predicate | `expression` |
+| `unique` | The values of a set of fields are distinct across all rows in which every field in the set is non-null; rows with a null in the set are not compared | `field-ids` |
+| `primary-key` | The values of a set of fields are distinct across all rows and are never null | `field-ids` |
+
+<Ref name="spec" />
+
+A table may have at most one `primary-key` constraint. Its fields must be `required`, and not nested in an optional struct, so that the schema rejects null keys even when the constraint is not enforced. The fields of `unique` and `primary-key` constraints must be primitive. They may not be inside a `list` or `map`, and may not be of type `float`, `double`, `geometry`, `geography`, `unknown` or `file`.<Ref name="spec" />
+
+A `check` expression is a predicate in the Iceberg expressions spec, using field ID references so that it survives column renames. It may only reference the fields of the row being checked, and it must be pure: its result depends only on those values, and it has no side effects. A user-defined function in it must be declared deterministic.<Ref name="spec" /><Ref name="expr" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/expressions-spec.md" title="Iceberg Expressions (format/expressions-spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Fields of a constraint
+
+Each constraint has a `constraint-id`, a `type`, a `name` for people to read, an `enforced` flag and a `timestamp-ms`, plus either an `expression` (check) or `field-ids` (unique, primary key). IDs are assigned from the table's `last-constraint-id`, a new table metadata field, and the constraints themselves are in a new `constraints` list.<Ref name="spec" />
+
+A constraint's meaning never changes after it is created. To change one, a writer removes it and adds a new constraint with a new ID, so that statuses recorded for the old definition are not applied to the new one. A schema change that drops a field used by a constraint is rejected, unless the same change removes the constraint. Type promotion of such a field is allowed, provided it preserves distinctness for `unique` and `primary-key` constraints.<Ref name="spec" />
+
+## Enforcement and status
+
+The `enforced` flag says whether writers must keep the constraint. When it is true, writers must ensure that the rows they add or modify satisfy the constraint, and a write that would violate it must fail. When it is false, writers need not check.<Ref name="spec" /> Enforcement does not require repairing existing data: a constraint may be enforced while it is still invalid or unvalidated.<Ref name="spec" />
+
+Separately, each snapshot has a `constraint-statuses` field that lists, for each status, the IDs of the constraints with that status:<Ref name="spec" />
+
+| Status | Meaning |
+|---|---|
+| `validated` | The constraint was checked and holds for all rows in the snapshot |
+| `valid` | The writer ensured that its additions and changes do not violate the constraint, which was `valid` or `validated` in the parent snapshot |
+| `invalid` | At least one row is known to violate the constraint |
+| `unvalidated` | Whether the constraint holds is not known |
+
+A constraint missing from every list is treated as `unvalidated`. A commit that adds or changes no rows, such as a delete or a compaction, may carry a `valid` or `validated` status forward as `valid` without checking rows. Statuses cannot be changed in place; recording new statuses needs a new snapshot, with the `replace` operation. When a commit is retried against a new parent, its statuses must be recomputed.<Ref name="spec" />
+
+## Upgrading from identifier fields
+
+In v4, a `primary-key` constraint replaces identifier field IDs. When a table is upgraded to v4, the `identifier-field-ids` of its current schema are rewritten as one `primary-key` constraint that is not enforced. If any of those fields cannot be part of a primary key, such as a `geometry` field, no constraint is created and the upgrade goes on without it. Writers must not set `identifier-field-ids` in a v4 schema, and readers must ignore them.<Ref name="spec" /> See [Upgrading Iceberg tables to v4](/wiki/Upgrading_Iceberg_tables_to_v4).
+
+## Compared with Delta Lake constraints
+
+| | Iceberg v4 constraints (in development) | [Delta Lake constraints](/wiki/Delta_constraints) |
+|---|---|---|
+| Expression rule | `check` | `CHECK` constraint |
+| Uniqueness and keys | `unique` and `primary-key` | Not defined in the protocol |
+| Enforcement | Chosen per constraint with `enforced`; an enforced constraint does not require existing violations to be fixed | Always: every new row must satisfy every `CHECK` constraint, or the write fails |
+| Adding a constraint to a table with data | Allowed; its status records whether it is known to hold | The writer must first validate every existing row |
+
+<Ref name="spec" /><Ref name="delta" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-10" />
+
+## History and status
+
+The spec change, #17822, added the three types, the `enforced` flag, per-snapshot statuses and the conversion of identifier fields. It went to a dev list vote on 22 October 2026 and was merged on 28 October 2026.<Ref name="vote" url="https://lists.apache.org/thread/cv1ks4gcvqpy3jmm8x00hxxyjz776d8r" title="[VOTE] Add table constraints to the v4 table spec" publisher="dev@iceberg.apache.org" date="2026-10-22" accessDate="2026-12-10" /><Ref name="pr17822" url="https://github.com/apache/iceberg/pull/17822" title="Spec: v4 constraints (#17822)" publisher="GitHub" accessDate="2026-12-10" /> In the Java library, a constraint model and parser (#18776) and constraint fields in table and snapshot metadata (#18633) are open pull requests.<Ref name="pr18776" url="https://github.com/apache/iceberg/pull/18776" title="API, Core: Add table constraint model and parser (#18776)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr18633" /> An issue opened on 9 December 2026 proposes two more constraint types, `functional-dependency` and `order-dependency`.<Ref name="i19426" url="https://github.com/apache/iceberg/issues/19426" title="New V4 Constraint Types: Functional & Order Dependency Constraints (#19426)" publisher="GitHub" accessDate="2026-12-10" />
+
+In Apache Spark, the DataSource V2 API gained a constraints interface in Spark 4.1.0 (SPARK-51207).<Ref name="spark51207" url="https://issues.apache.org/jira/browse/SPARK-51207" title="SPARK-51207: SPIP: Constraints in DSv2" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> Iceberg's Spark 4.1 integration in release 1.12.0 uses it for v1 to v3 identifier fields, not v4 constraints. When the table property `identifier-fields.rely` or the session setting `spark.sql.iceberg.identifier-fields-rely` is true (default false), it reports the identifier fields to Spark as a primary key marked not enforced, unvalidated and `RELY`.<Ref name="sparktable" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java" title="SparkTable.java, Spark 4.1 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="tprops" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableProperties.java" title="TableProperties.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> See [Iceberg v4 in Spark](/wiki/Iceberg_v4_in_Spark).
+
+## See also
+
+- [Delta constraints](/wiki/Delta_constraints)
+- [Iceberg schema evolution](/wiki/Iceberg_schema_evolution)
+- [Iceberg equality delete](/wiki/Iceberg_equality_delete)
+- [Upgrading Iceberg tables to v4](/wiki/Upgrading_Iceberg_tables_to_v4)
+
+## References
+
+<References />
