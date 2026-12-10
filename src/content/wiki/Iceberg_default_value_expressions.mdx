@@ -1,0 +1,60 @@
+---
+title: Iceberg default value expressions
+description: Default value expressions are a feature of Apache Iceberg format version 4, in development, that lets a column's write-default be an expression, such as current_timestamp(), evaluated when a row is written, instead of only a fixed literal value.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: 'the Iceberg table spec at main commit 7c62568c67c8 (Format Versioning, Default values, Appendix C, Appendix E) and at tag apache-iceberg-1.12.0 (Default values), the Iceberg expressions spec at the same commit (Value expressions, Appendix A, Appendix B), Iceberg issue 17616 and pull requests 16652, 16777 and 18250, Types.java at main commit 0bf3f3b1, and the dev@iceberg.apache.org threads "[DISCUSS] Default Value Expressions in V4" (June 2026), "[VOTE] Default Value Expressions for v4" and its result (November 2026)'
+infobox:
+  type: concept
+  also_known_as: Write-default expressions
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development); spec change merged 6 November 2026"
+  key_parts: "write-default as a value expression; initial-default stays a literal"
+  implementations: "None; the Java library still models write defaults as literals"
+  related: "[Default column values](/wiki/Default_column_values), [Iceberg schema evolution](/wiki/Iceberg_schema_evolution), [Iceberg table constraints](/wiki/Iceberg_table_constraints)"
+navbox: true
+---
+
+<Status state="experimental">Part of [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted. The spec change was merged on 6 November 2026; no Iceberg release implements it.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr16777" url="https://github.com/apache/iceberg/pull/16777" title="Spec: Add support for default expression values (#16777)" publisher="GitHub" accessDate="2026-12-10" /></Status>
+
+In [Apache Iceberg](/wiki/Apache_Iceberg) [format version 4](/wiki/Iceberg_format_version_4), which is in development, a **default value expression** is a column `write-default` that is an expression, evaluated each time a row is written without a value for the column. The spec gives `current_timestamp()` as an example.<Ref name="spec" /> In format version 3, both of a field's [defaults](/wiki/Default_column_values), `initial-default` for rows written before the column existed and `write-default` for new rows, are literal values.<Ref name="spec112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Version 4 keeps `initial-default` a literal and widens only `write-default`.
+
+## Rules for an expression default
+
+The v4 spec allows a field's `write-default` to be a value expression as defined in the Iceberg expressions spec, subject to these rules:<Ref name="spec" />
+
+- **No field references.** The expression must be a constant, a function application (`apply`), or a combination of the two; it cannot read other columns of the row.
+- **Right type.** It must produce a value of the field's type, subject to the spec's type promotion rules.
+- **When it is evaluated.** It fills the field for records written after the field was added, whenever the writer does not supply a value.
+- **Required fields.** If the write default of a required field is not set or evaluates to null, the writer must fail.
+
+Because a literal is itself a value expression, every existing `write-default` stays valid under the v4 rules. `initial-default` must always be a literal. Columns of type `unknown`, `variant`, `geometry`, `geography` and `file` must still default to null.<Ref name="spec" />
+
+| Kind of default | Version 3 | Version 4 (in development) |
+|---|---|---|
+| `initial-default` (rows written before the column existed) | Literal | Literal |
+| `write-default` (new rows without a value) | Literal | Literal or value expression, without field references |
+
+<Ref name="spec" /><Ref name="spec112" />
+
+## Value expressions and serialization
+
+The expressions spec, which was put to an adoption vote on the dev list in June 2026 and added to the repository on 29 June 2026 (#16652), defines three kinds of value expression: a constant, a field reference and a function applied to zero or more arguments.<Ref name="expr" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/expressions-spec.md" title="Iceberg Expressions (format/expressions-spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="exprvote" url="https://lists.apache.org/thread/6wfmjhgthlykwbk3f7df4zgcm40xtm2o" title="[VOTE] Adopt the expressions spec" publisher="dev@iceberg.apache.org" date="2026-06-24" accessDate="2026-12-10" /><Ref name="pr16652" url="https://github.com/apache/iceberg/pull/16652" title="Spec: Add spec for expressions (#16652)" publisher="GitHub" accessDate="2026-12-10" /> Its overview names default values such as `current_timestamp()` as one use of stored expressions, alongside `CHECK` constraints.<Ref name="expr" /> A function call is serialized in JSON as an object with `"type": "apply"`, a `function` reference and a list of `arguments`.<Ref name="expr" /> The table spec's Appendix C says that constant defaults keep the JSON single-value serialization, while a value expression `write-default` uses the expressions spec's JSON serialization.<Ref name="spec" />
+
+## History and status
+
+The proposal (issue #17616) extends default values to the value expressions discussed in an earlier dev list thread on extending Iceberg expressions.<Ref name="i17616" url="https://github.com/apache/iceberg/issues/17616" title="Default Value Expressions (#17616)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="discuss" url="https://lists.apache.org/thread/w0xqrm0dpnsgvw0dyvy4r34y0dtzmn7f" title="[DISCUSS] Default Value Expressions in V4" publisher="dev@iceberg.apache.org" date="2026-06-11" accessDate="2026-12-10" /> The spec change, #16777, went to a vote on 2 November 2026, passed with 11 binding and 7 non-binding votes in favor, and was merged on 6 November 2026.<Ref name="vote" url="https://lists.apache.org/thread/th30oq0rcvn5gmn2qdx790k8vf4fz1ob" title="[VOTE] Default Value Expressions for v4" publisher="dev@iceberg.apache.org" date="2026-11-02" accessDate="2026-12-10" /><Ref name="result" url="https://lists.apache.org/thread/h5jnk7l2op325x545hfnrpbo3qmh2ovo" title="[RESULT][VOTE] Default Value Expressions for v4" publisher="dev@iceberg.apache.org" date="2026-11-06" accessDate="2026-12-10" /><Ref name="pr16777" />
+
+The Iceberg Java library does not implement expression defaults yet: on `main`, a field's write default is still stored as a `Literal`.<Ref name="types" url="https://github.com/apache/iceberg/blob/0bf3f3b1dc4f706bb6444892c37b3c7ed17a7f96/api/src/main/java/org/apache/iceberg/types/Types.java" title="Types.java (main, commit 0bf3f3b1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Spark integration's support for literal defaults in DDL, added on `main` in October 2026 (#18250), is a v3 feature.<Ref name="pr18250" url="https://github.com/apache/iceberg/pull/18250" title="Spark: support default values with DDL (#18250)" publisher="GitHub" accessDate="2026-12-10" />
+
+## See also
+
+- [Default column values](/wiki/Default_column_values)
+- [Iceberg schema evolution](/wiki/Iceberg_schema_evolution)
+- [Iceberg table constraints](/wiki/Iceberg_table_constraints)
+- [Delta generated columns](/wiki/Delta_generated_columns)
+
+## References
+
+<References />

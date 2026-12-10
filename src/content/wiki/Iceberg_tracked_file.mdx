@@ -1,0 +1,84 @@
+---
+title: Iceberg tracked_file
+description: In Apache Iceberg format version 4, in development, tracked_file is the record that every manifest stores for each file it tracks. It describes a data file or a manifest and holds a tracking struct with the entry's status, snapshot ID and sequence numbers.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at main commit 7c62568c67c8 (Manifest Schema, tracked file requirements, Updating Tracking Metadata, Inheritance, Manifest Deletion Vectors) and at tag apache-iceberg-1.12.0 (Manifests), Iceberg pull requests 15049, 15854, 16025 and 18427, and the Iceberg 1.11.0 and 1.12.0 release notes
+infobox:
+  type: concept
+  also_known_as: v4 manifest entry
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development)"
+  key_parts: "tracking struct, content_stats, deletion_vector, manifest_info, column_files"
+  implementations: "`TrackedFile` interface in the [Apache Iceberg](/wiki/Apache_Iceberg) Java library (since 1.11.0, not yet used by released write paths)"
+  related: "[Iceberg manifest file](/wiki/Iceberg_manifest_file), [Iceberg root manifest](/wiki/Iceberg_root_manifest), [Iceberg columnar statistics](/wiki/Iceberg_columnar_statistics)"
+navbox: true
+---
+
+<Status state="experimental">Part of [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted. The schema was merged with the adaptive metadata tree on 14 October 2026 and can still change.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr16025" url="https://github.com/apache/iceberg/pull/16025" title="Spec: V4 Adaptive Metadata Tree Spec Changes (#16025)" publisher="GitHub" accessDate="2026-12-10" /></Status>
+
+In [Apache Iceberg](/wiki/Apache_Iceberg) [format version 4](/wiki/Iceberg_format_version_4), which is in development, **`tracked_file`** is the record that a manifest stores for each file it tracks. A `tracked_file` describes either a data file or a manifest and contains a `tracking` struct with metadata such as the entry's status. The spec notes that in versions 1 to 3 the relationship is the other way round: each `manifest_entry` holds the tracking fields and nests a `data_file` struct that describes the file.<Ref name="spec" /> The spec states that the v4 manifest schema is not compatible with the v1 to v3 manifest schema.<Ref name="spec" />
+
+## Fields
+
+The spec defines these `tracked_file` fields. The field IDs reuse the IDs of the matching v1 to v3 `data_file` fields where one exists.<Ref name="spec" />
+
+| ID | Field | Required | What it holds |
+|---|---|---|---|
+| 134 | `content_type` | Yes | `0` data file, `3` data manifest or `4` delete manifest |
+| 147 | `tracking` | Yes | Status, snapshot IDs, sequence numbers, first row ID |
+| 100 | `location` | Yes | The file's location, which may be a [relative path](/wiki/Iceberg_relative_paths) |
+| 101 | `file_format` | Yes | `avro`, `orc` or `parquet` |
+| 104 | `file_size_in_bytes` | Yes | File size |
+| 103 | `record_count` | Yes | Rows in a data file, or entries in a manifest |
+| 141 | `spec_id` | No | Partition spec of the file; for a manifest, set only if all its entries share one spec |
+| 102 | `partition` | No | Partition tuple; null if unpartitioned |
+| 146 | `content_stats` | No | Typed [column statistics](/wiki/Iceberg_columnar_statistics) |
+| 151 | `tight_stats` | No | True when the statistics are exact for the file's live rows |
+| 150 | `manifest_info` | No | Counts and the manifest deletion vector, for manifests only |
+| 148 | `deletion_vector` | No | Location, offset, size and cardinality of the data file's [deletion vector](/wiki/Deletion_vector) |
+| 158 | `column_files` | No | [Column files](/wiki/Iceberg_column_files) that store some of the file's fields |
+
+`key_metadata` (131), `split_offsets` (132) and `sort_order_id` (140) carry over from earlier versions. There is no `equality_ids` field, because v4 does not allow new equality delete files; the Java library dropped it from its v4 type in October 2026.<Ref name="spec" /><Ref name="pr18427" url="https://github.com/apache/iceberg/pull/18427" title="Core: Drop equality_ids from v4 TrackedFile (#18427)" publisher="GitHub" accessDate="2026-12-10" />
+
+## The tracking struct
+
+The `tracking` struct records how the entry relates to snapshots:<Ref name="spec" />
+
+| ID | Field | What it holds |
+|---|---|---|
+| 0 | `status` | `0` EXISTING, `1` ADDED, `2` DELETED, `3` REPLACED, `4` MODIFIED (required) |
+| 1 | `snapshot_id` | Snapshot that added, replaced or deleted the file; inherited when null |
+| 5 | `modified_snapshot_id` | Snapshot that last modified the file |
+| 3 | `sequence_number` | Data sequence number; inherited when null |
+| 4 | `file_sequence_number` | Sequence number of the snapshot that added the file; inherited when null |
+| 142 | `first_row_id` | Base for the file's [row lineage](/wiki/Iceberg_row_lineage) IDs |
+| 6, 7 | `deleted_positions`, `replaced_positions` | For a manifest, the entries deleted or replaced through its manifest deletion vector in `modified_snapshot_id` |
+
+An entry is live, and part of the snapshot, when its status is ADDED, EXISTING or MODIFIED. DELETED and REPLACED entries record changes.<Ref name="spec" /> When a data file's deletion vector or column files change, the writer must write two entries. A MODIFIED entry holds the new metadata and records the change in `modified_snapshot_id`. A REPLACED entry holds the previous metadata, for change detection. The REPLACED entry can be produced in place, by marking the old position in the leaf manifest's manifest deletion vector.<Ref name="spec" />
+
+## Rules
+
+The spec sets these requirements on `tracked_file` records:<Ref name="spec" />
+
+- A leaf manifest written in v4 may contain only data files. Manifests are tracked only by the [root manifest](/wiki/Iceberg_root_manifest).
+- In the root manifest, `snapshot_id`, `sequence_number` and `file_sequence_number` are required for every entry, and `first_row_id` for data files, data manifests and v4 leaf manifests.
+- `manifest_info` is set if and only if the entry is a manifest; its file counts by status must add up to the manifest's `record_count`.
+- `deletion_vector` may be set only on data files, and in v4 row-level deletes may only be written there.
+- `column_files` may be set only on data files and v4 leaf manifests, and a field ID may appear in at most one of an entry's column files.
+
+## Implementation status
+
+The Java library has had a `TrackedFile` interface and implementations since release 1.11.0. Release 1.12.0 added adapters between `TrackedFile` and the existing data file, delete file and manifest file types, and a reader for v4 manifests.<Ref name="pr15049" url="https://github.com/apache/iceberg/pull/15049" title="API, Core: Introduce foundational types for V4 manifest support (#15049)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr15854" url="https://github.com/apache/iceberg/pull/15854" title="Core: Add TrackedFileStruct, implementation of v4 TrackedFile (#15854)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" /> No released write path produces v4 tables with this schema: the v4 write code in releases 1.10.0 to 1.12.0 was a copy of the v3 implementation.<Ref name="pr19021" url="https://github.com/apache/iceberg/pull/19021" title="Core: Remove unused v4 implementation, disable tests (#19021)" publisher="GitHub" accessDate="2026-12-10" /> See [Iceberg format version 4](/wiki/Iceberg_format_version_4#Implementation_status).
+
+## See also
+
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Iceberg adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree)
+- [Iceberg root manifest](/wiki/Iceberg_root_manifest)
+- [Iceberg columnar statistics](/wiki/Iceberg_columnar_statistics)
+
+## References
+
+<References />

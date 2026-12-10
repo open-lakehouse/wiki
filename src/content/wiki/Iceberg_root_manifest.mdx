@@ -1,0 +1,69 @@
+---
+title: Iceberg root manifest
+description: In Apache Iceberg format version 4, in development, the root manifest is the one metadata file per snapshot that replaces the manifest list. It can reference data files directly, v4 leaf manifests, and data and delete manifests written before an upgrade.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at main commit 7c62568c67c8 (Overview, Terms, Manifests, Manifest Schema and tracked file requirements, Inheritance, Snapshots, Snapshot Root File First Row ID Assignment, Manifest Lists, Manifest Deletion Vectors) and at tag apache-iceberg-1.12.0 (Manifest Lists), Iceberg pull requests 16025, 17523, 18503, 18780, 19006, 19008 and 19030, and the dev@iceberg.apache.org vote threads on the root manifest size and encryption fields
+infobox:
+  type: concept
+  also_known_as: Snapshot root file (v4)
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development)"
+  key_parts: "tracked_file entries (data files, data manifests, delete manifests), manifest_info, manifest deletion vectors"
+  implementations: "Unreleased work on the main branch of the [Apache Iceberg](/wiki/Apache_Iceberg) Java library"
+  related: "[Iceberg adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree), [Iceberg manifest file](/wiki/Iceberg_manifest_file), [Iceberg snapshot](/wiki/Iceberg_snapshot)"
+navbox: true
+---
+
+<Status state="experimental">Part of [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted. Added to the spec with the adaptive metadata tree on 14 October 2026. No Iceberg release writes root manifests.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr16025" url="https://github.com/apache/iceberg/pull/16025" title="Spec: V4 Adaptive Metadata Tree Spec Changes (#16025)" publisher="GitHub" accessDate="2026-12-10" /></Status>
+
+In [Apache Iceberg](/wiki/Apache_Iceberg) [format version 4](/wiki/Iceberg_format_version_4), which is in development, the **root manifest** is the single metadata file that a [snapshot](/wiki/Iceberg_snapshot) points to, replacing the manifest list of versions 1 to 3. The spec defines it as a manifest that "can reference data files, data manifests, or delete manifests", with one per snapshot.<Ref name="spec" /> Because the root can hold data files itself, a commit that adds a few files can write only a new root. The root manifest is the top of the [adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree).
+
+## What a root manifest can reference
+
+Every entry in a root manifest is a [`tracked_file`](/wiki/Iceberg_tracked_file) record, and its `content_type` says what it points to:<Ref name="spec" />
+
+| `content_type` | Entry | Notes |
+|---|---|---|
+| `0` DATA | A data file | May carry the file's [deletion vector](/wiki/Deletion_vector) and [column files](/wiki/Iceberg_column_files) |
+| `3` DATA_MANIFEST | A data manifest | Either a v4 leaf manifest or a data manifest written before an upgrade to v4 |
+| `4` DELETE_MANIFEST | A delete manifest | Only manifests written before an upgrade; v4 writers do not create delete manifests |
+
+The spec's rules are that a root manifest may contain manifests from any format version, but writers may only create v4 leaf manifests, and a leaf manifest written in v4 holds only data files. Delete files from before an upgrade stay valid and are tracked in the delete manifests written before it.<Ref name="spec" /> Manifests may not be listed inside leaf manifests; only the snapshot root file tracks them.<Ref name="spec" />
+
+## Fields a root manifest records
+
+An entry that points to a manifest carries a `manifest_info` struct, and only such entries may carry it. It records the version the manifest was written with (`V4` or `PRE-V4`), counts of entries and rows by status (added, existing, modified, deleted, replaced) and the minimum data sequence number of the manifest's live entries.<Ref name="spec" /> It can also hold a **manifest deletion vector** (`manifest_info.dv`), a bitmap of the leaf's entries that are no longer live. A commit can remove or replace files in a leaf manifest by changing this bitmap in the root, without rewriting the leaf.<Ref name="spec" />
+
+Tracking values that leaf entries leave null are inherited from the root. In the root itself, `tracking.snapshot_id`, `tracking.sequence_number` and `tracking.file_sequence_number` are required for every entry. `tracking.first_row_id` is also required for data files, data manifests and v4 leaf manifests, so that [row lineage](/wiki/Iceberg_row_lineage) IDs are assigned through the root.<Ref name="spec" /> When a commit is retried, only the snapshot root file has to be rewritten to change sequence numbers, as with the manifest list before.<Ref name="spec" />
+
+## Compared with the manifest list
+
+| | Manifest list (v1 to v3) | Root manifest (v4, in development) |
+|---|---|---|
+| Snapshot field | `manifest-list` | `root-manifest`, plus `root-size-in-bytes` |
+| Can list data files | No | Yes |
+| Entry struct | `manifest_file`, with partition field summaries per manifest | `tracked_file`, with `manifest_info` for manifests |
+| Removing a file from a manifest | Rewrite the manifest | Set its position in the manifest deletion vector |
+| File format | Avro | Parquet |
+
+<Ref name="spec" /><Ref name="spec112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The size field was added after the baseline change. `root-size-in-bytes` became a required v4 snapshot field on 2 December 2026, following a dev list vote.<Ref name="pr18780" url="https://github.com/apache/iceberg/pull/18780" title="Spec: Add a field for root manifest size to Snapshot (#18780)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="sizevote" url="https://lists.apache.org/thread/0sy2yr8x3tx1nljoqbngljro8opl3nf8" title="[VOTE] Add root manifest size field to V4 snapshot" publisher="dev@iceberg.apache.org" date="2026-11-23" accessDate="2026-12-10" /> A proposal to store the root manifest's encryption key directly in v4 snapshots is an open pull request, and its vote opened on 8 December 2026.<Ref name="pr18503" url="https://github.com/apache/iceberg/pull/18503" title="Spec: Store root manifest encryption key directly in V4 snapshots (#18503)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="encvote" url="https://lists.apache.org/thread/wzs8q3gdc9sl6hthpydr99d9t064xkdd" title="[VOTE] Add V4 root manifest encryption fields to snapshot" publisher="dev@iceberg.apache.org" date="2026-12-08" accessDate="2026-12-10" />
+
+## Implementation status
+
+The Java library on `main` has a `Snapshot.rootManifestLocation()` method (#17523). Since #19030 (20 November 2026), appends to a v4 table write a root manifest that holds the new data files.<Ref name="pr17523" url="https://github.com/apache/iceberg/pull/17523" title="API, Core: Add Snapshot.rootManifestLocation() (#17523)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr19030" url="https://github.com/apache/iceberg/pull/19030" title="Core: Implement minimal v4 writes in MergingSnapshotProducer (#19030)" publisher="GitHub" accessDate="2026-12-10" /> Some older code paths read manifests with the pre-v4 schema, so they now refuse tables with root manifests. These are the metadata tables that read manifests, such as `files`, `entries` and `manifests` (#19008), and file cleanup during snapshot expiration (#19006).<Ref name="pr19008" url="https://github.com/apache/iceberg/pull/19008" title="Core: Reject manifest-reading metadata tables for tables with root manifest (#19008)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr19006" url="https://github.com/apache/iceberg/pull/19006" title="Core: Reject ExpireSnapshots file cleanup for snapshots with root manifests (#19006)" publisher="GitHub" accessDate="2026-12-10" />
+
+## See also
+
+- [Iceberg adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree)
+- [Iceberg single-file commits](/wiki/Iceberg_single-file_commits)
+- [Iceberg tracked_file](/wiki/Iceberg_tracked_file)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Iceberg snapshot](/wiki/Iceberg_snapshot)
+
+## References
+
+<References />

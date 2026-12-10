@@ -1,0 +1,79 @@
+---
+title: Iceberg format version 4
+description: Iceberg format version 4 is the next version of the Apache Iceberg table spec, under development and not adopted. It restructures table metadata into an adaptive tree of Parquet manifests and adds relative paths, constraints, column files and a file type.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at main commit 7c62568c67c8 (Format Versioning, Manifests, Snapshots, Constraints, Column Files, Appendix E) and at tag apache-iceberg-1.12.0, the git history of format/spec.md, Iceberg pull requests 13123, 14234, 15630, 16025, 16425, 16777, 17783, 17822, 17918, 19021 and 19030, TableMetadata.java at apache-iceberg-1.10.0 and 1.12.0, the Iceberg releases page, and dev@iceberg.apache.org vote and discussion threads (August to December 2026)
+infobox:
+  type: concept
+  also_known_as: Iceberg v4; format-version 4
+  field: Table formats
+  introduced: "[Apache Iceberg](/wiki/Apache_Iceberg) table spec (in development)"
+  key_parts: Adaptive metadata tree, root manifest, Parquet manifests, columnar statistics, relative paths, constraints, column files, file type
+  implementations: "Partial, unreleased work in the [Apache Iceberg](/wiki/Apache_Iceberg) Java library"
+  related: "[Iceberg table spec versions](/wiki/Iceberg_table_spec_versions), [Iceberg format version 3](/wiki/Iceberg_format_version_3), [Iceberg v4 proposals](/wiki/Iceberg_v4_proposals)"
+navbox: true
+---
+
+<Status state="experimental">In development. The Iceberg spec says that version 4 "is under active development and has not been formally adopted". No Iceberg release implements it: the latest release, 1.12.0, contains only early v4 code, and real v4 metadata writes exist only on the `main` branch.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" /></Status>
+
+**Iceberg format version 4** (v4) is the next version of the [Apache Iceberg](/wiki/Apache_Iceberg) table spec, under development and not yet adopted. The spec titles it "Metadata Structure and Representation": it restructures the metadata tree so that small commits are cheap, and it adds new table features and a new data type.<Ref name="spec" /> Versions 1, 2 and 3 are complete and adopted; version 4 is still being written, one spec pull request at a time, and its contents can change until the community adopts it. This page summarizes what the spec on the `main` branch says v4 changes and links to a page for each part.
+
+## What version 4 changes
+
+The spec's summary of version 4 lists seven changes.<Ref name="spec" /> Each came in through a separate spec pull request, which the community voted on before merging.
+
+| Change | What it does | Spec pull request (merged) |
+|---|---|---|
+| [Adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree) | Replaces the manifest list with a [root manifest](/wiki/Iceberg_root_manifest) that can hold data files directly, so that a small commit can write one metadata file ([single-file commits](/wiki/Iceberg_single-file_commits)); manifests are stored as [Parquet](/wiki/Iceberg_Parquet_manifests) and use the [`tracked_file`](/wiki/Iceberg_tracked_file) schema; one manifest can hold [files from several partition specs](/wiki/Iceberg_multi-spec_manifests) | #16025 (14 October 2026)<Ref name="pr16025" url="https://github.com/apache/iceberg/pull/16025" title="Spec: V4 Adaptive Metadata Tree Spec Changes (#16025)" publisher="GitHub" accessDate="2026-12-10" /> |
+| Colocated deletion vectors | A data file and its [deletion vector](/wiki/Deletion_vector) are stored in one entry, which the spec says removes the need for two-phase planning | #16025<Ref name="pr16025" /> |
+| [Columnar statistics](/wiki/Iceberg_columnar_statistics) | Stores column statistics as typed values in a `content_stats` struct instead of maps keyed by field ID | #14234 (20 May 2026)<Ref name="pr14234" url="https://github.com/apache/iceberg/pull/14234" title="Spec: Add content stats to spec (#14234)" publisher="GitHub" accessDate="2026-12-10" /> |
+| [Relative paths](/wiki/Iceberg_relative_paths) | Lets location fields hold paths relative to the table location, so a table can be moved without rewriting metadata | #15630 (23 May 2026)<Ref name="pr15630" url="https://github.com/apache/iceberg/pull/15630" title="[SPEC] Add relative paths to v4 spec (#15630)" publisher="GitHub" accessDate="2026-12-10" /> |
+| [No new equality deletes](/wiki/Equality_deletes_in_Iceberg_v4) | Writers must not add [equality delete](/wiki/Iceberg_equality_delete) files to v4 tables | #17783 (29 September 2026)<Ref name="pr17783" url="https://github.com/apache/iceberg/pull/17783" title="Spec: Forbid writing new equality deletes in v4 (#17783)" publisher="GitHub" accessDate="2026-12-10" /> |
+| [File type](/wiki/Iceberg_file_type) | A `file` data type for bytes stored inline or in an external file | #17918 (19 October 2026)<Ref name="pr17918" url="https://github.com/apache/iceberg/pull/17918" title="SPEC: Add File Type to v4 spec (#17918)" publisher="GitHub" accessDate="2026-12-10" /> |
+| [Table constraints](/wiki/Iceberg_table_constraints) | `check`, `unique` and `primary-key` constraints, with a per-snapshot status | #17822 (28 October 2026)<Ref name="pr17822" url="https://github.com/apache/iceberg/pull/17822" title="Spec: v4 constraints (#17822)" publisher="GitHub" accessDate="2026-12-10" /> |
+| [Default value expressions](/wiki/Iceberg_default_value_expressions) | A `write-default` may be an expression such as `current_timestamp()` | #16777 (6 November 2026)<Ref name="pr16777" url="https://github.com/apache/iceberg/pull/16777" title="Spec: Add support for default expression values (#16777)" publisher="GitHub" accessDate="2026-12-10" /> |
+
+The spec's summary names [column files](/wiki/Iceberg_column_files) as one of the uses of the adaptive metadata tree. Column files store replacement or added columns for a data file in a separate file; they were merged as their own pull request on 8 December 2026.<Ref name="spec" /><Ref name="pr16425" url="https://github.com/apache/iceberg/pull/16425" title="Spec: Add V4 column updates to the spec (#16425)" publisher="GitHub" accessDate="2026-12-10" /> Appendix E of the spec, "Format version changes", also lists a smaller rule: a snapshot committed to a v4 table must have a `timestamp-ms` strictly greater than its parent's on the same branch.<Ref name="spec" />
+
+## Adoption status
+
+A merged spec pull request is not an adoption of v4. When the community voted to merge the baseline adaptive metadata tree change, the vote stated that it was "specifically for merging the changes into the main repo and this is *not* a vote for adoption".<Ref name="amtvote" url="https://lists.apache.org/thread/qch7jjnwb8pm49lt3h7lqfxj82hlg8ps" title="[VOTE] Merge baseline V4 AMT spec PR into main repo" publisher="dev@iceberg.apache.org" date="2026-10-09" accessDate="2026-12-10" /> Earlier votes, on content statistics and relative paths, said the same in other words: changes can still happen until the v4 spec is finalized.<Ref name="statsvote" url="https://lists.apache.org/thread/v3bq8snhtdwmj20v4s6kv5byg18cv84t" title="[VOTE] Spec: Addition of Content Stats representation to v4" publisher="dev@iceberg.apache.org" date="2026-05-15" accessDate="2026-12-10" /><Ref name="pathvote" url="https://lists.apache.org/thread/dqlgo3rmz1tnshx0bgk2cv4qm1h06k2n" title="[VOTE] Spec: Addition of Relative Paths to v4" publisher="dev@iceberg.apache.org" date="2026-05-19" accessDate="2026-12-10" />
+
+The scope of v4 is also still open. In August 2026 a discussion on the dev list grouped the work in flight into content metadata updates (the adaptive metadata tree, column statistics, relative paths, column appends), table features (check constraints, default value expressions, generated columns) and data types (the file type and a vector type), and asked the community which of these v4 should include.<Ref name="scope" url="https://lists.apache.org/thread/ko8cs3tgol97f0m20yozchpxlotzl1mj" title="[DISCUSS] Iceberg v4 Spec Scope and Priorities" publisher="dev@iceberg.apache.org" date="2026-08-11" accessDate="2026-12-10" /> Proposals that are not yet in the spec are listed in [Iceberg v4 proposals](/wiki/Iceberg_v4_proposals).
+
+## Implementation status
+
+The Iceberg Java library has accepted `format-version` 4 since release 1.10.0, where `TableMetadata` raised its highest supported version from 3 to 4.<Ref name="tm1100" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.10.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> That change came from pull request #13123 (June 2025). A later pull request, #19021, describes that code as a copy of the v3 implementation, "not an implementation of adaptive metadata using the unified v4 manifests", and removed most of it in November 2026, after the 1.12.0 release.<Ref name="pr19021" url="https://github.com/apache/iceberg/pull/19021" title="Core: Remove unused v4 implementation, disable tests (#19021)" publisher="GitHub" accessDate="2026-12-10" />
+
+Release 1.12.0 (29 September 2026) added pieces of v4 support to the core library, including a v4 manifest reader, resolution of relative paths in that reader, and writing Parquet and Avro manifests in the v4 layout.<Ref name="releases" /> On `main`, pull request #19030 (20 November 2026) added the first v4 commits: simple appends that write new data files into the root manifest, without leaf manifests. It rejects deletes, removals and new delete files on v4 tables.<Ref name="pr19030" url="https://github.com/apache/iceberg/pull/19030" title="Core: Implement minimal v4 writes in MergingSnapshotProducer (#19030)" publisher="GitHub" accessDate="2026-12-10" /> What the Spark integration supports is covered in [Iceberg v4 in Spark](/wiki/Iceberg_v4_in_Spark), and what an upgrade does in [Upgrading Iceberg tables to v4](/wiki/Upgrading_Iceberg_tables_to_v4).
+
+## Pages about version 4
+
+- [Iceberg adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree)
+- [Iceberg root manifest](/wiki/Iceberg_root_manifest)
+- [Iceberg single-file commits](/wiki/Iceberg_single-file_commits)
+- [Iceberg tracked_file](/wiki/Iceberg_tracked_file)
+- [Iceberg Parquet manifests](/wiki/Iceberg_Parquet_manifests)
+- [Iceberg multi-spec manifests](/wiki/Iceberg_multi-spec_manifests)
+- [Iceberg columnar statistics](/wiki/Iceberg_columnar_statistics)
+- [Iceberg column files](/wiki/Iceberg_column_files)
+- [Iceberg relative paths](/wiki/Iceberg_relative_paths)
+- [Iceberg table constraints](/wiki/Iceberg_table_constraints)
+- [Iceberg file type](/wiki/Iceberg_file_type)
+- [Iceberg default value expressions](/wiki/Iceberg_default_value_expressions)
+- [Equality deletes in Iceberg v4](/wiki/Equality_deletes_in_Iceberg_v4)
+- [Iceberg v4 proposals](/wiki/Iceberg_v4_proposals)
+- [Upgrading Iceberg tables to v4](/wiki/Upgrading_Iceberg_tables_to_v4)
+- [Iceberg v4 in Spark](/wiki/Iceberg_v4_in_Spark)
+
+## See also
+
+- [Iceberg table spec versions](/wiki/Iceberg_table_spec_versions)
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+
+## References
+
+<References />

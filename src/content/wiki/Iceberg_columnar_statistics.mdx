@@ -1,0 +1,103 @@
+---
+title: Iceberg columnar statistics
+description: In Apache Iceberg format version 4, in development, per-file column statistics are stored as typed fields in a content_stats struct, one nested struct per table column, instead of the maps keyed by field ID with binary-encoded bounds that versions 1 to 3 use.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at main commit 7c62568c67c8 (Schema Evolution, Stats-only Fields, Field-level Metrics and Statistics, Content Stats, Stats Tightness, Content Stats in Manifests, Scan Planning) and at tag apache-iceberg-1.12.0 (Manifests, Appendix D), Iceberg issue 13153, pull requests 13933, 14234, 18308, 18405, 18585, 18598 and 18740, the Iceberg 1.11.0 release notes, and the dev@iceberg.apache.org vote threads on content stats (May 2026) and file-level tight_stats (October 2026)
+infobox:
+  type: concept
+  also_known_as: Content stats; content_stats; v4 column stats
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development)"
+  key_parts: "content_stats struct, per-field stats structs, stats ID ranges, tight_stats flag"
+  implementations: "Content stats classes in the [Apache Iceberg](/wiki/Apache_Iceberg) Java library (since 1.11.0); v4 planning with them on main only"
+  related: "[Iceberg manifest file](/wiki/Iceberg_manifest_file), [Iceberg Parquet manifests](/wiki/Iceberg_Parquet_manifests), [Data skipping](/wiki/Data_skipping), [Zone map](/wiki/Zone_map)"
+navbox: true
+---
+
+<Status state="experimental">Part of [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted. Added to the spec on 20 May 2026 after a vote that said the representation could still change until v4 is finalized.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="vote" url="https://lists.apache.org/thread/v3bq8snhtdwmj20v4s6kv5byg18cv84t" title="[VOTE] Spec: Addition of Content Stats representation to v4" publisher="dev@iceberg.apache.org" date="2026-05-15" accessDate="2026-12-10" /></Status>
+
+In [Apache Iceberg](/wiki/Apache_Iceberg) [format version 4](/wiki/Iceberg_format_version_4), which is in development, **columnar statistics** (the spec calls them *content stats*) are the per-file column statistics stored as typed fields in a `content_stats` struct in each manifest entry. The struct holds one nested struct per table column. Versions 1 to 3 store the same kinds of statistics (bounds and counts) in separate maps keyed by field ID, with the bounds encoded as binary.<Ref name="spec" /> Readers use these statistics to skip data files and manifests that cannot match a query, a form of [data skipping](/wiki/Data_skipping).
+
+## Statistics in versions 1 to 3
+
+A v1 to v3 `data_file` keeps its statistics in maps from column ID to value: `value_counts`, `null_value_counts`, `nan_value_counts`, `lower_bounds`, `upper_bounds` and `column_sizes`. The bounds are bytes in the spec's single-value binary serialization.<Ref name="spec112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Because the Avro manifest format does not store the type of a bound, a reader whose column was promoted, say from `float` to `double`, has to infer the original type from the length of the stored bytes.<Ref name="spec" />
+
+The 2025 proposal that led to the v4 design gave the problems with maps. They have a large memory overhead during planning. A reader cannot project one statistic for one column. Bounds stored as binary lose their type, which makes type widening harder. And because the statistics are tied to the `data_file` record, new kinds of statistics are hard to add; the proposal's goals included per-field statistics structures for complex types such as geospatial and variant columns.<Ref name="i13153" url="https://github.com/apache/iceberg/issues/13153" title="Column Stats Improvements (#13153)" publisher="GitHub" accessDate="2026-12-10" />
+
+## How content stats are laid out
+
+Each table field's statistics are a struct inside `content_stats` (manifest field 146), with IDs taken from a range of 200 reserved for that field. The struct's own ID, the `base-id`, is `10_000 + 200 * field-id`, and each statistic adds a fixed offset to it.<Ref name="spec" />
+
+| Offset | Statistic | Type | Kept for |
+|---|---|---|---|
+| 1 | `lower_bound` | The field's own type | All primitives and `variant` |
+| 2 | `upper_bound` | The field's own type | All primitives and `variant` |
+| 3 | `value_count` | `long` | All fields (includes nulls and NaNs) |
+| 4 | `null_value_count` | `long` | Optional fields |
+| 5 | `nan_value_count` | `long` | `float` and `double` |
+| 6 | `total_bytes` | `long` | `string`, `binary`, `variant`, `geometry`, `geography` |
+
+<Ref name="spec" />
+
+For example, the spec gives the statistics of a required `int` column `id` with field ID 2 and an optional `string` column `data` with field ID 3 as:<Ref name="spec" />
+
+```text
+146: optional struct content_stats {
+  10_400: optional struct id {
+    10_401: optional int lower_bound;
+    10_402: optional int upper_bound;
+    10_403: optional long value_count;
+  }
+  10_600: optional struct data {
+    10_601: optional string lower_bound;
+    10_602: optional string upper_bound;
+    10_603: optional long value_count;
+    10_604: optional long null_value_count;
+    10_606: optional long total_bytes;
+  }
+}
+```
+
+Statistics are resolved by ID, not by name. IDs from 10,000 up to 200,000,000 are reserved for these structs, and a table field whose range would fall outside them cannot have content stats. The [row lineage](/wiki/Iceberg_row_lineage) metadata columns `_row_id` and `_last_updated_sequence_number` have fixed ranges below 10,000.<Ref name="spec" /> Bounds of `geometry` and `geography` columns are bounding-box structs (`geo_lower`, `geo_upper`) with x, y and optional z and m values. Bounds of `variant` columns are unshredded variants that hold one bound per normalized JSON path.<Ref name="spec" /> A missing statistic means it is unknown.<Ref name="spec" />
+
+## Compared with versions 1 to 3
+
+| | Versions 1 to 3 | Version 4 (in development) |
+|---|---|---|
+| Container | Six maps on `data_file`, keyed by column ID | One `content_stats` struct with a struct per column |
+| Bound encoding | Binary single-value serialization | The column's own type |
+| Projecting one statistic for one column | Not possible in a map | Possible, especially with [Parquet manifests](/wiki/Iceberg_Parquet_manifests) |
+| Exactness flag | None | `tight_stats` per file |
+| Size statistic | `column_sizes` (bytes on disk) | `total_bytes` (estimated uncompressed in-memory bytes) |
+
+<Ref name="spec" /><Ref name="spec112" />
+
+## Tight statistics
+
+A file's statistics are *tight* when the bounds and the value, null and NaN counts are exact for its live rows. A [`tracked_file`](/wiki/Iceberg_tracked_file) records this in a file-level boolean, `tight_stats`; when it is absent, readers must assume the statistics are not tight. Bounds of `string` and `binary` columns are never tight, because writers may truncate them, and geospatial bounds are never tight, because they are a bounding box.<Ref name="spec" /> The flag replaced an earlier per-column `tight_bounds` field after a vote in October 2026.<Ref name="pr18585" url="https://github.com/apache/iceberg/pull/18585" title="Spec: Replace per-column tight_bounds with file-level tight_stats in v4 (#18585)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="tightvote" url="https://lists.apache.org/thread/g7qvlhkt3kchgf7sgjdcr0z9sksbqgq6" title="[RESULT][VOTE] Spec: Replace per-column tight_bounds with file-level tight_stats in v4" publisher="dev@iceberg.apache.org" date="2026-10-27" accessDate="2026-12-10" /> Statistics can be recomputed to become tight without rewriting the data file.<Ref name="spec" />
+
+## Schema evolution and stats-only fields
+
+Each writer chooses the `content_stats` struct type for the manifests it writes, and that type becomes part of the manifest's schema. When existing file entries are copied into a new manifest, the writer drops statistics for removed columns, sets those for added columns to null, and promotes bound types for promoted columns. The spec recommends reading old manifests with the current struct type and applying schema evolution rules, such as reading an `int` bound as `long`.<Ref name="spec" />
+
+The spec also defines **stats-only fields**, which reserve field IDs for statistics on derived values that are not columns of the table. The two types are `partition-value`, for the output of a partition field, and `expr-value`, for an expression such as `to_lower_case(name)`. Their statistics are stored in `content_stats` like any other field's. They were added on 2 November 2026.<Ref name="spec" /><Ref name="pr18405" url="https://github.com/apache/iceberg/pull/18405" title="Spec: Add stats-only fields to table metadata (#18405)" publisher="GitHub" accessDate="2026-12-10" />
+
+## History and implementation status
+
+The representation was proposed in May 2025 (#13153), added to the spec by #14234 on 20 May 2026, and then revised. `avg_value_size_in_bytes` was renamed to `total_bytes` in September 2026 (#18308), and the tightness flag was changed in October 2026.<Ref name="i13153" /><Ref name="pr14234" url="https://github.com/apache/iceberg/pull/14234" title="Spec: Add content stats to spec (#14234)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr18308" url="https://github.com/apache/iceberg/pull/18308" title="Spec: Rename avg_value_size_in_bytes to total_bytes (#18308)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr18585" />
+
+Iceberg 1.11.0 introduced Java classes for content stats.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" /> On `main`, the library implements the file-level `tight_stats` flag (#18598, November 2026), and its v4 file planner can project content stats (#18740).<Ref name="pr18598" url="https://github.com/apache/iceberg/pull/18598" title="API, Core: Implement v4 file-level tight_stats (#18598)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr18740" url="https://github.com/apache/iceberg/pull/18740" title="Core: Support projecting content stats in the V4 file planner (#18740)" publisher="GitHub" accessDate="2026-12-10" /> Neither is in a release.
+
+## See also
+
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Iceberg Parquet manifests](/wiki/Iceberg_Parquet_manifests)
+- [Iceberg statistics files (Puffin)](</wiki/Iceberg_statistics_files_(Puffin)>)
+- [Data skipping](/wiki/Data_skipping)
+- [Zone map](/wiki/Zone_map)
+
+## References
+
+<References />

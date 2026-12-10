@@ -72,6 +72,28 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "Iceberg format version 4",
+    links: [
+      ["Iceberg format version 4", "Overview"],
+      ["Iceberg adaptive metadata tree", "Adaptive metadata tree"],
+      ["Iceberg root manifest", "Root manifest"],
+      ["Iceberg single-file commits", "Single-file commits"],
+      ["Iceberg tracked_file", "tracked_file"],
+      ["Iceberg Parquet manifests", "Parquet manifests"],
+      ["Iceberg multi-spec manifests", "Multi-spec manifests"],
+      ["Iceberg columnar statistics", "Columnar statistics"],
+      ["Iceberg column files", "Column files"],
+      ["Iceberg relative paths", "Relative paths"],
+      ["Iceberg table constraints", "Table constraints"],
+      ["Iceberg file type", "File type"],
+      ["Iceberg default value expressions", "Default value expressions"],
+      ["Equality deletes in Iceberg v4", "Equality deletes in v4"],
+      ["Iceberg v4 proposals", "Proposals"],
+      ["Upgrading Iceberg tables to v4", "Upgrading to v4"],
+      ["Iceberg v4 in Spark", "v4 in Spark"],
+    ],
+  },
+  {
     group: "Delta Lake in depth",
     links: [
       ["Delta Lake transaction log", "Transaction log"],

@@ -1,0 +1,60 @@
+---
+title: Iceberg single-file commits
+description: Single-file commits is the name of the Apache Iceberg proposal behind the format version 4 metadata tree, in development. Data files can be listed directly in a snapshot's root manifest, so a small commit writes one new metadata file instead of a manifest and a manifest list.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at main commit 7c62568c67c8 (Format Versioning, Overview, Manifests, Inheritance, Snapshots, Manifest Deletion Vectors) and at tag apache-iceberg-1.12.0 (Overview, Sequence Numbers, Manifest Lists), the s.apache.org/iceberg-single-file-commit short link, Iceberg pull requests 14533, 15146, 16025, 16150 and 19030, and the dev@iceberg.apache.org threads "[DISCUSS] v4 - One file commits" (May 2025), the "V4 Single File Commits Sync" invitations (August 2025) and "[DISCUSS] Iceberg v4 Spec Scope and Priorities" (August 2026)
+infobox:
+  type: concept
+  also_known_as: One-file commits
+  field: Table formats
+  introduced: "Proposal for [Iceberg format version 4](/wiki/Iceberg_format_version_4) (2025); spec change merged October 2026"
+  key_parts: Root manifest holding data files, colocated deletion vectors, manifest deletion vectors
+  implementations: "Appends only, on the main branch of the [Apache Iceberg](/wiki/Apache_Iceberg) Java library (unreleased)"
+  related: "[Iceberg adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree), [Iceberg root manifest](/wiki/Iceberg_root_manifest), [Optimistic concurrency control](/wiki/Optimistic_concurrency_control)"
+navbox: true
+---
+
+<Status state="experimental">A proposal for [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted. The spec changes that implement it were merged on 14 October 2026; no Iceberg release supports them.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr16025" url="https://github.com/apache/iceberg/pull/16025" title="Spec: V4 Adaptive Metadata Tree Spec Changes (#16025)" publisher="GitHub" accessDate="2026-12-10" /></Status>
+
+**Single-file commits** is the name of an [Apache Iceberg](/wiki/Apache_Iceberg) proposal to change table metadata in [format version 4](/wiki/Iceberg_format_version_4), which is in development, so that, in most cases, committing a change requires writing only one new metadata file. The design document, linked from the Iceberg pull requests as `s.apache.org/iceberg-single-file-commit`, is titled "Iceberg Single File Commits".<Ref name="pr15146" url="https://github.com/apache/iceberg/issues/15146" title="Efficient column updates in Iceberg (#15146)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr14533" url="https://github.com/apache/iceberg/pull/14533" title="[WIP] V4 Manifest Read Support (#14533)" publisher="GitHub" accessDate="2026-12-10" /> The structure it led to is called the [adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree) in the spec, which does not use the term "single-file commit"; the spec says the tree enables "efficient small commits".<Ref name="spec" />
+
+## The problem: two metadata files per commit
+
+In versions 1 to 3, a snapshot's files are reached through two levels of metadata. The snapshot points to a manifest list, and the manifest list points to [manifests](/wiki/Iceberg_manifest_file), which list the data and delete files. A manifest list can only list manifests, and a new one is written for each commit attempt.<Ref name="spec112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Adding even one data file therefore means writing a new manifest and a new manifest list before the commit. Frequent small commits also leave many small manifests, which have to be read in parallel and later compacted.<Ref name="onefile" url="https://lists.apache.org/thread/2gvqy1ho959xlws6vrkp26nsxmbx15o4" title="[DISCUSS] v4 - One file commits" publisher="dev@iceberg.apache.org" date="2025-05-29" accessDate="2026-12-10" />
+
+The May 2025 dev list thread that started the work stated the goal as allowing "the manifest list layer to store data and delete files", so that "only one file write would be needed before committing the new snapshot". It also listed using soft deletes so that existing manifests need not be rewritten.<Ref name="onefile" />
+
+## How version 4 allows one metadata file
+
+The v4 spec makes the snapshot's root file a manifest, the [root manifest](/wiki/Iceberg_root_manifest), that can list data files directly as well as leaf manifests.<Ref name="spec" /> A small append can put its new data files into the new root manifest and write no leaf manifest. The metadata files that a small append writes before committing compare as follows:
+
+| Version | Files written before the commit |
+|---|---|
+| 1 to 3 | Data files, a new manifest listing them, a new manifest list<Ref name="spec112" /> |
+| 4 (in development) | Data files, a new root manifest that lists them<Ref name="spec" /> |
+
+In both cases the commit itself then records the new snapshot in the table metadata through the catalog.
+
+Two other v4 changes let more than appends stay small. A data file's [deletion vector](/wiki/Deletion_vector) is stored in the data file's own entry, so a row-level delete can update that entry instead of adding an entry to a separate delete manifest. A file can be removed from an existing leaf manifest by setting its position in a manifest deletion vector, which is stored in the root manifest's entry for that leaf, so the leaf is not rewritten.<Ref name="spec" /> These are the "soft deletes" of the original proposal.<Ref name="onefile" />
+
+Sequence numbers still work with retries. New entries in a leaf manifest leave their sequence numbers null and inherit them from the root, so when a commit is retried, only the snapshot root file needs rewriting.<Ref name="spec" />
+
+## History and status
+
+Work started on the dev list in May 2025, and from August 2025 contributors met in a recurring "V4 Single File Commits Sync".<Ref name="onefile" /><Ref name="sync" url="https://lists.apache.org/thread/djtrbzodx3crxpmw27l9zn5jnzcob4x3" title="Invitation: V4 Single File Commits Sync" publisher="dev@iceberg.apache.org" date="2025-08-14" accessDate="2026-12-10" /> Two prototype pull requests, #14533 and #16150, implemented the design document but were closed without merging.<Ref name="pr14533" /><Ref name="pr16150" url="https://github.com/apache/iceberg/pull/16150" title="WIP: V4 Adaptive Metadata Tree Prototype (#16150)" publisher="GitHub" accessDate="2026-12-10" /> In an August 2026 discussion of v4's scope, "Adaptive Metadata Tree (AMT) / Single File Commits" was listed first among the content metadata changes, as one of the efforts "well into implementation".<Ref name="scope" url="https://lists.apache.org/thread/ko8cs3tgol97f0m20yozchpxlotzl1mj" title="[DISCUSS] Iceberg v4 Spec Scope and Priorities" publisher="dev@iceberg.apache.org" date="2026-08-11" accessDate="2026-12-10" /> The spec change was merged in October 2026.<Ref name="pr16025" />
+
+In the Java library, the first v4 commits landed on `main` in #19030 (20 November 2026). They implement simple appends that write the new data files into the root manifest and write no leaf manifests.<Ref name="pr19030" url="https://github.com/apache/iceberg/pull/19030" title="Core: Implement minimal v4 writes in MergingSnapshotProducer (#19030)" publisher="GitHub" accessDate="2026-12-10" /> The same change rejects removing data files, adding delete files and appending manifests on v4 tables.<Ref name="pr19030" />
+
+## See also
+
+- [Iceberg adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree)
+- [Iceberg root manifest](/wiki/Iceberg_root_manifest)
+- [Iceberg format version 4](/wiki/Iceberg_format_version_4)
+- [Small files problem](/wiki/Small_files_problem)
+- [Optimistic concurrency control](/wiki/Optimistic_concurrency_control)
+
+## References
+
+<References />

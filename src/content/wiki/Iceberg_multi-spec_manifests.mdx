@@ -1,0 +1,61 @@
+---
+title: Iceberg multi-spec manifests
+description: In Apache Iceberg format version 4, in development, one manifest may hold files written with different partition specs. In versions 1 to 3 every manifest belongs to a single partition spec, so a table that has evolved its partitioning needs separate manifests per spec.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at main commit 7c62568c67c8 (Manifests, Manifest Schema and tracked file requirements, Snapshots, Stats-only Fields, Scan Planning) and at tag apache-iceberg-1.12.0 (Manifests, Manifest Lists, Partition Evolution, Scan Planning), Iceberg pull request 16025, and the dev@iceberg.apache.org threads "[DISCUSS] Partition tuples in v4" (May 2026) and "[VOTE] Merge baseline V4 AMT spec PR into main repo" (October 2026)
+infobox:
+  type: concept
+  also_known_as: Mixed-spec manifests
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development)"
+  key_parts: "Per-file spec_id and partition tuple in tracked_file"
+  implementations: "None released"
+  related: "[Iceberg partition evolution](/wiki/Iceberg_partition_evolution), [Iceberg manifest file](/wiki/Iceberg_manifest_file), [Iceberg tracked_file](/wiki/Iceberg_tracked_file)"
+navbox: true
+---
+
+<Status state="experimental">Part of [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted. Merged with the adaptive metadata tree on 14 October 2026; how v4 represents partition values was still being discussed when that change was merged.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="vote" url="https://lists.apache.org/thread/qch7jjnwb8pm49lt3h7lqfxj82hlg8ps" title="[VOTE] Merge baseline V4 AMT spec PR into main repo" publisher="dev@iceberg.apache.org" date="2026-10-09" accessDate="2026-12-10" /></Status>
+
+In [Apache Iceberg](/wiki/Apache_Iceberg) [format version 4](/wiki/Iceberg_format_version_4), which is in development, a **multi-spec manifest** is a manifest that holds files written with different partition specs. The v4 spec states it in one line: "A manifest may store files written with different partition specs".<Ref name="spec" /> In versions 1 to 3, all entries in a manifest use the same partition spec, because the manifest's partition struct schema is derived from that spec.<Ref name="spec" /> The change matters for tables that have gone through [partition evolution](/wiki/Iceberg_partition_evolution) and for the v4 [root manifest](/wiki/Iceberg_root_manifest), which can hold data files directly.
+
+## The single-spec rule in versions 1 to 3
+
+A v1 to v3 [manifest](/wiki/Iceberg_manifest_file) records one partition spec in its file metadata, and its `data_file.partition` struct has the fields of that spec. The manifest list records each manifest's `partition_spec_id`, with summaries of the partition values in that manifest.<Ref name="spec112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> When a table's partitioning changes, files written with the old spec and files written with the new one therefore end up in different manifests. Scan planning converts the query filter into a partition filter separately for each manifest, using the spec that the manifest was written with.<Ref name="spec112" />
+
+## How version 4 tracks the spec per file
+
+In v4, the partition spec moves from the manifest to each entry. A [`tracked_file`](/wiki/Iceberg_tracked_file) record has a `spec_id` (field 141), the ID of the partition spec used to write the file, and a `partition` tuple (field 102); both are null when the file is unpartitioned.<Ref name="spec" /> For an entry that points to a manifest, `spec_id` is set to the spec of the manifest's entries if they all share one spec, and is null otherwise. A reader can therefore tell from the root manifest whether a leaf manifest is single-spec.<Ref name="spec" />
+
+The spec still uses the spec that wrote each data file to turn predicates on table rows into predicates on partition values during planning.<Ref name="spec" /> v4 manifests are also filtered by evaluating the scan's predicates against each file's [column statistics](/wiki/Iceberg_columnar_statistics), while v1 to v3 manifests are still filtered with partition predicates.<Ref name="spec" />
+
+| | Versions 1 to 3 | Version 4 (in development) |
+|---|---|---|
+| Partition spec recorded | Once per manifest (file metadata and manifest list) | Per file, in `tracked_file.spec_id` |
+| Files from several specs in one manifest | Not allowed | Allowed |
+| Manifest pruning | Partition summaries in the manifest list | Column bounds and counts of each tracked file |
+
+<Ref name="spec" /><Ref name="spec112" />
+
+## Why version 4 needs it
+
+The [adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree) lets a commit write data files straight into the root manifest. A May 2026 dev list post on partition tuples noted that these metadata changes mean "we need to write data files with different partition specs into the root manifest at the same time".<Ref name="tuples" url="https://lists.apache.org/thread/5g55jlwf3krh7op5ophs22cpno2v0l8n" title="[DISCUSS] Partition tuples in v4" publisher="dev@iceberg.apache.org" date="2026-05-02" accessDate="2026-12-10" />
+
+## Open questions
+
+How the `partition` tuple is typed when files from several specs share a manifest was an open design question in 2026. The May 2026 post weighed two options. One was to drop partition tuples and recover partition values from column bounds, or to store partition outputs as column statistics. The other was to keep a tuple per data file, using "a struct that is the union of all partition fields"; the author favored that option as the simpler one.<Ref name="tuples" /> The October 2026 vote to merge the adaptive metadata tree listed "dropping the partition tuple" among the areas to iterate on later.<Ref name="vote" />
+
+A related mechanism is already in the spec. **Stats-only fields** of type `partition-value` store statistics for the output of a partition field, which the spec says "may be used to store bucket partition values in stats for filtering".<Ref name="spec" />
+
+## See also
+
+- [Iceberg partition evolution](/wiki/Iceberg_partition_evolution)
+- [Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning)
+- [Iceberg tracked_file](/wiki/Iceberg_tracked_file)
+- [Iceberg root manifest](/wiki/Iceberg_root_manifest)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+
+## References
+
+<References />

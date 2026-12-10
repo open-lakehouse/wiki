@@ -1,0 +1,64 @@
+---
+title: Iceberg Parquet manifests
+description: In Apache Iceberg format version 4, in development, manifests are stored as Parquet files instead of Avro. The columnar format lets readers project only the metadata columns they need, such as statistics for the columns in a query filter.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at main commit 7c62568c67c8 (Manifests, Manifest File Format, Content Stats in Manifests, Scan Planning) and at tag apache-iceberg-1.12.0 (Manifests, Manifest Lists), Iceberg issue 13153, pull requests 15634, 16025 and 19041, the Iceberg 1.12.0 release notes, and the dev@iceberg.apache.org threads "[DISCUSS] V4 - Parquet as Metadata File Format" (May 2025) and "[DISCUSS] should V4 manifests be Parquet-only?" (August 2026)
+infobox:
+  type: concept
+  also_known_as: Parquet metadata files; v4 manifest format
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development)"
+  key_parts: Root and leaf manifests in Parquet, column projection of manifest fields, content_stats struct
+  implementations: "Writing manifests in the v4 layout, in Parquet or Avro, in the [Apache Iceberg](/wiki/Apache_Iceberg) Java library since 1.12.0"
+  related: "[Iceberg manifest file](/wiki/Iceberg_manifest_file), [Apache Parquet](/wiki/Apache_Parquet), [Apache Avro](/wiki/Apache_Avro), [Iceberg columnar statistics](/wiki/Iceberg_columnar_statistics)"
+navbox: true
+---
+
+<Status state="experimental">Part of [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted. The v4 spec on `main` lists Parquet as the file format of root and leaf manifests; adopted versions 1 to 3 use Avro.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /></Status>
+
+In [Apache Iceberg](/wiki/Apache_Iceberg) [format version 4](/wiki/Iceberg_format_version_4), [manifests](/wiki/Iceberg_manifest_file) are stored as [Apache Parquet](/wiki/Apache_Parquet) files. In versions 1 to 3 they are [Apache Avro](/wiki/Apache_Avro) files.<Ref name="spec" /> Avro is a row-oriented format, so a reader has to decode whole records. Parquet is columnar, so a reader can project only the manifest fields it needs, such as file locations and the statistics of the columns in a query filter. The change applies to both kinds of v4 manifest, the [root manifest](/wiki/Iceberg_root_manifest) and leaf manifests.
+
+## What the spec says
+
+The spec's table of manifest types lists the file format of each:<Ref name="spec" />
+
+| Version | Manifest type | Contents | File format |
+|---|---|---|---|
+| 1 to 3 | Data manifest | Data files | Avro |
+| 2 to 3 | Delete manifest | Delete files | Avro |
+| 4 | Root manifest | Leaf manifests, data files, or v1 to v3 manifests | Parquet |
+| 4 | Leaf manifest | Data files | Parquet |
+
+A manifest must be a valid Iceberg data file: it must use a valid Iceberg file format, schema and column projection.<Ref name="spec" /> The key-value metadata that a v4 manifest stores is also smaller. A v1 to v3 manifest stores the full table schema and partition spec as JSON, plus their IDs, the format version and the content type. A v4 manifest stores only `schema-id` and `format-version`.<Ref name="spec" /><Ref name="spec112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Why Parquet
+
+The proposal was opened on the dev list in May 2025. It said Avro had been chosen for manifests and manifest lists on the assumption that most metadata would be read in its entirety, which "has turned out to seldom be the case", and that reading single elements of the metrics would help query planning. It proposed that in v4 Avro files would still be readable, but all new metadata files would be written in Parquet.<Ref name="pqthread" url="https://lists.apache.org/thread/phdo75zmt8j9r44ngd7vdhtxqq63yxsp" title="[DISCUSS] V4 - Parquet as Metadata File Format" publisher="dev@iceberg.apache.org" date="2025-05-29" accessDate="2026-12-10" />
+
+Projection matters most for statistics. In v4, [column statistics](/wiki/Iceberg_columnar_statistics) are typed fields in a `content_stats` struct that becomes part of the manifest's schema. A Parquet reader can therefore read, for example, only the lower and upper bounds of one column across all entries.<Ref name="spec" /> The column statistics proposal named projectability as a goal, and listed "Parquet column amplification in manifest files", from tables with very many columns, as out of its scope.<Ref name="i13153" url="https://github.com/apache/iceberg/issues/13153" title="Column Stats Improvements (#13153)" publisher="GitHub" accessDate="2026-12-10" />
+
+In August 2026 a dev list thread asked whether v4 manifests should be Parquet-only. Keeping an Avro option would force every integration to choose, and Avro does not support projection reads of manifests. The thread reported that most participants in a community sync favored Parquet only.<Ref name="pqonly" url="https://lists.apache.org/thread/fym02576n5sqy298fjxl0xmsv9z5rb7y" title="[DISCUSS] should V4 manifests be Parquet-only?" publisher="dev@iceberg.apache.org" date="2026-08-11" accessDate="2026-12-10" />
+
+## Impact on readers
+
+A reader of v4 tables needs a Parquet reader for metadata as well as for data. It also still needs an Avro manifest reader. After an upgrade to v4, the root manifest can reference data and delete manifests written before the upgrade, and those stay in Avro until they are rewritten.<Ref name="spec" /> In the Java library, reading v1 to v3 data manifests from the v4 file planner is an open pull request as of December 2026.<Ref name="pr19041" url="https://github.com/apache/iceberg/pull/19041" title="Core: Read v1-v3 data manifests in the v4 file planner (#19041)" publisher="GitHub" accessDate="2026-12-10" />
+
+The manifest schema also varies between manifests. Each writer includes its own `content_stats` struct type in the manifest schema, which changes with schema evolution and metrics settings. The spec recommends that readers read manifests with their current `content_stats` type and apply schema evolution rules, such as reading an `int` bound as `long` for a promoted column.<Ref name="spec" />
+
+## Implementation status
+
+Iceberg 1.12.0 (29 September 2026) can write Parquet and Avro manifests in the v4 layout (#15634).<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr15634" url="https://github.com/apache/iceberg/pull/15634" title="Core, Parquet: Allow for Writing Parquet/Avro Manifests in V4 (#15634)" publisher="GitHub" accessDate="2026-12-10" /> This is a building block for the library; no released commit path writes v4 tables with these manifests (see [Iceberg format version 4](/wiki/Iceberg_format_version_4#Implementation_status)).
+
+## See also
+
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Iceberg columnar statistics](/wiki/Iceberg_columnar_statistics)
+- [Iceberg adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [File format vs table format](/wiki/File_format_vs_table_format)
+
+## References
+
+<References />

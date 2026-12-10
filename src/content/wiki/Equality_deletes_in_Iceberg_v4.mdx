@@ -1,0 +1,78 @@
+---
+title: Equality deletes in Iceberg v4
+description: The Apache Iceberg format version 4 spec, in development, forbids writing new equality delete files. Existing equality deletes in upgraded tables must still be applied, and deletion vectors stored with each data file take their place.
+categories: [Concepts, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: 'the Iceberg table spec at main commit 7c62568c67c8 (Row-level Deletes, Delete Formats, Equality Delete Files, Scan Planning, tracked file requirements, Appendix E) and at tag apache-iceberg-1.12.0, the Flink writes and Flink maintenance docs at apache-iceberg-1.12.0, Iceberg pull requests 17142, 17783, 18003, 18301, 18993, 18994 and 19030 and issue 19151, RootManifestProducer.java at main commit 0bf3f3b1, and the dev@iceberg.apache.org threads "[DISCUSS] - Deprecate Equality Deletes" (October 2024), "[DISCUSS] Deprecate Equality Deletes in Iceberg V4" (July 2026), "[VOTE] Deprecate equality deletes in Iceberg V4 (forbid new writes)" (August 2026) and "[VOTE][SPEC] Forbid writing new equality deletes in v4 (#17783)" (September 2026)'
+infobox:
+  type: concept
+  also_known_as: v4 equality delete prohibition
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development); spec change merged 29 September 2026"
+  key_parts: No new equality delete files or delete manifests; existing ones still applied; colocated deletion vectors
+  implementations: "None released"
+  related: "[Iceberg equality delete](/wiki/Iceberg_equality_delete), [Deletion vector](/wiki/Deletion_vector), [Iceberg position delete](/wiki/Iceberg_position_delete)"
+navbox: true
+---
+
+<Status state="experimental">The prohibition is part of [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted; it was merged into the spec on 29 September 2026. [Equality deletes](/wiki/Iceberg_equality_delete) are not deprecated in format versions 2 and 3, the adopted versions, and readers must keep applying them there.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr17783" url="https://github.com/apache/iceberg/pull/17783" title="Spec: Forbid writing new equality deletes in v4 (#17783)" publisher="GitHub" accessDate="2026-12-10" /></Status>
+
+The [Apache Iceberg](/wiki/Apache_Iceberg) spec for [format version 4](/wiki/Iceberg_format_version_4) forbids writing new [equality deletes](/wiki/Iceberg_equality_delete). Writers must not add equality delete files to a v4 table, and equality deletes cannot be added as an entry to a v4 manifest. In a table upgraded to v4, the delete manifests written before the upgrade, and the equality delete files they track, remain valid and must still be applied when reading.<Ref name="spec" /> Row-level deletes in v4 are written only as [deletion vectors](/wiki/Deletion_vector), stored in the entry of the data file they modify.<Ref name="spec" />
+
+## What the spec says
+
+The v4 spec changes several sections:<Ref name="spec" />
+
+- The summary of version 4 says that writing new equality deletes "is no longer allowed".
+- The section on delete formats says that v4 "forbids new equality deletes and delete manifests", and moves deletion vector metadata into the data file's own manifest entry.
+- The section on equality delete files says they "must not be added to v4 tables and cannot be written to new v4 leaf manifests", while those tracked by existing v2 or v3 delete manifests "must still be applied in a v4 table".
+- Appendix E repeats these rules and adds that readers must continue to apply equality deletes for v2 and v3 tables.
+
+A further rule comes from [column files](/wiki/Iceberg_column_files). A column update gives a data file a new data sequence number, so the old equality deletes that applied to it no longer do. The spec requires those deletes to be rewritten into a deletion vector.<Ref name="spec" /> The v4 [`tracked_file`](/wiki/Iceberg_tracked_file) schema has no `equality_ids` field.<Ref name="spec" />
+
+## Why they were removed
+
+An equality delete moves the cost of a delete from the writer to every reader. A 2024 dev list thread set out the trade-off. With equality deletes, there can be an unlimited number of deletes, and all of them must be checked for every data file that is read. Position deletes, by contrast, make the writer find the deleted rows, which keeps reads predictable.<Ref name="discuss2024" url="https://lists.apache.org/thread/z0gvco6hn2bpgngvk4h6xqrnw8b32sw6" title="[DISCUSS] - Deprecate Equality Deletes" publisher="dev@iceberg.apache.org" date="2024-10-30" accessDate="2026-12-10" />
+
+The August 2026 vote on the v4 direction gave this rationale: equality deletes "impose an asymmetric cost paid on every read, complicate the format, and block features such as CDC, row lineage, and incremental index/materialized-view maintenance". Deletion vectors, it said, make deletion "a flat, one-time cost".<Ref name="vote1" url="https://lists.apache.org/thread/5x8ovvz3ppf4krqs543sqjcy3dqdhthm" title="[VOTE] Deprecate equality deletes in Iceberg V4 (forbid new writes)" publisher="dev@iceberg.apache.org" date="2026-08-13" accessDate="2026-12-10" /> The vote proposed three points:<Ref name="vote1" />
+
+1. V4 metadata does not define equality deletes as an allowed entry type, so new ones cannot be written.
+2. The reference implementation keeps reading equality deletes, in v2 and v3 tables and when carried over into upgraded v4 tables.
+3. An upgrade to v4 is metadata-only; converting the old equality deletes to deletion vectors is a separate, optional maintenance step.
+
+The proposal followed a July 2026 discussion thread. A second vote, in September 2026, approved the spec wording in #17783.<Ref name="discuss" url="https://lists.apache.org/thread/ks01jpv40qjlvz4yop5tlqv4x5oxbwy6" title="[DISCUSS] Deprecate Equality Deletes in Iceberg V4" publisher="dev@iceberg.apache.org" date="2026-07-14" accessDate="2026-12-10" /><Ref name="vote2" url="https://lists.apache.org/thread/2pgfvf8v5ob221q5t2xwzjo4xvw5ltz1" title="[VOTE][SPEC] Forbid writing new equality deletes in v4 (#17783)" publisher="dev@iceberg.apache.org" date="2026-09-23" accessDate="2026-12-10" /> A follow-up change in November 2026 clarified the other row-level delete sections of the spec (#18301).<Ref name="pr18301" url="https://github.com/apache/iceberg/pull/18301" title="Spec: Clarify row-level delete sections after v4 equality-delete prohibition (#18301)" publisher="GitHub" accessDate="2026-12-10" />
+
+## What replaces them
+
+In v4, a delete is written as a deletion vector in the data file's [`tracked_file`](/wiki/Iceberg_tracked_file) entry. A reader applies that vector to the data file in the same entry, with no path, sequence number or partition matching.<Ref name="spec" /> The writer therefore has to know which rows of which files it is deleting, which is the work that equality deletes let streaming writers skip.
+
+| | Equality deletes (v2, v3) | Deletion vectors in v4 |
+|---|---|---|
+| What the writer records | Column values of deleted rows | Positions of deleted rows in one data file |
+| Where it is stored | A delete file in a delete manifest | A Puffin blob, referenced from the data file's entry |
+| Reader's work | Check every older data file in the partition | Apply one bitmap to one file |
+| Allowed for new writes in v4 | No | Yes, and the only way to write row-level deletes |
+
+<Ref name="spec" />
+
+Tools for writers that use equality deletes, such as upsert streams from [Apache Flink](/wiki/Apache_Flink) and Kafka Connect, are still being built:
+
+- Iceberg 1.12.0 has a Flink maintenance task, `ConvertEqualityDeletes`, which the `IcebergSink` can run after commits. It still has the sink write equality deletes to a staging branch, then resolves them into deletion vectors that it commits to the target branch. It requires format version 3 or later.<Ref name="flinkmaint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/flink-maintenance.md" title="Flink Maintenance (docs/docs/flink-maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr17142" url="https://github.com/apache/iceberg/pull/17142" title="Flink: Integrate ConvertEqualityDeletes with IcebergSink (#17142)" publisher="GitHub" accessDate="2026-12-10" /> The vote cited this work as a viable replacement path.<Ref name="vote1" />
+- An open issue proposes a Flink sink that writes only deletion vectors (#19151), and an open pull request adds a converter from equality deletes to deletion vectors for Kafka Connect (#18003).<Ref name="i19151" url="https://github.com/apache/iceberg/issues/19151" title="Flink: Support DvOnlySink to get rid of equal delete (#19151)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr18003" url="https://github.com/apache/iceberg/pull/18003" title="Kafka Connect: Add a converter from equality deletes to deletion vectors (#18003)" publisher="GitHub" accessDate="2026-12-10" />
+
+## Implementation status
+
+No Iceberg release enforces the rule, because no release writes v4 metadata. On `main`, the v4 commit code added in November 2026 supports only appends. It throws "Cannot add new delete files in v4" for any new delete file, equality deletes included.<Ref name="pr19030" url="https://github.com/apache/iceberg/pull/19030" title="Core: Implement minimal v4 writes in MergingSnapshotProducer (#19030)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="rmp" url="https://github.com/apache/iceberg/blob/0bf3f3b1dc4f706bb6444892c37b3c7ed17a7f96/core/src/main/java/org/apache/iceberg/RootManifestProducer.java" title="RootManifestProducer.java (main, commit 0bf3f3b1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Two open pull requests add explicit checks. One rejects new equality deletes on v4 tables in core, including deletes staged on v3 and committed after an upgrade (#18993). The other makes the Flink sink reject UPSERT writes to v4 tables (#18994).<Ref name="pr18993" url="https://github.com/apache/iceberg/pull/18993" title="Core: Reject new equality deletes in v4 tables (#18993)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr18994" url="https://github.com/apache/iceberg/pull/18994" title="Flink: Reject UPSERT writes to v4 tables (#18994)" publisher="GitHub" accessDate="2026-12-10" />
+
+## See also
+
+- [Iceberg equality delete](/wiki/Iceberg_equality_delete)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Iceberg position delete](/wiki/Iceberg_position_delete)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Upgrading Iceberg tables to v4](/wiki/Upgrading_Iceberg_tables_to_v4)
+
+## References
+
+<References />

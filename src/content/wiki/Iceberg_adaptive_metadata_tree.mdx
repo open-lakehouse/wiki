@@ -1,0 +1,68 @@
+---
+title: Iceberg adaptive metadata tree
+description: The adaptive metadata tree is the metadata structure of Apache Iceberg format version 4, in development. A snapshot points to one root manifest, which can list data files directly as well as leaf manifests, so that small commits write less metadata.
+categories: [Concepts, Glossary terms, Table formats, Experimental]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at main commit 7c62568c67c8 (Format Versioning, Overview, Terms, Manifests, Manifest Schema, Snapshots, Scan Planning, Manifest Deletion Vectors) and at tag apache-iceberg-1.12.0, Iceberg pull requests 14533, 16025, 16150 and 19030, and the dev@iceberg.apache.org threads "[DISCUSS] v4 - One file commits" (May 2025) and "[VOTE] Merge baseline V4 AMT spec PR into main repo" (October 2026)
+infobox:
+  type: concept
+  also_known_as: AMT; v4 metadata tree
+  field: Table formats
+  introduced: "[Iceberg format version 4](/wiki/Iceberg_format_version_4) (in development)"
+  key_parts: Root manifest, leaf manifests (data and delete manifests), tracked_file entries, manifest deletion vectors
+  implementations: "Unreleased work on the main branch of the [Apache Iceberg](/wiki/Apache_Iceberg) Java library"
+  related: "[Iceberg root manifest](/wiki/Iceberg_root_manifest), [Iceberg manifest file](/wiki/Iceberg_manifest_file), [Iceberg single-file commits](/wiki/Iceberg_single-file_commits)"
+navbox: true
+---
+
+<Status state="experimental">Part of [Iceberg format version 4](/wiki/Iceberg_format_version_4), which the spec describes as under active development and not formally adopted. The baseline spec change was merged on 14 October 2026 after a vote that was explicitly not a vote to adopt v4. No Iceberg release writes this structure.<Ref name="spec" url="https://github.com/apache/iceberg/blob/7c62568c67c820997c22c7aa5b47dfacab67882e/format/spec.md" title="Iceberg Table Spec (format/spec.md at main, commit 7c62568c67c8)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="vote" url="https://lists.apache.org/thread/qch7jjnwb8pm49lt3h7lqfxj82hlg8ps" title="[VOTE] Merge baseline V4 AMT spec PR into main repo" publisher="dev@iceberg.apache.org" date="2026-10-09" accessDate="2026-12-10" /></Status>
+
+The **adaptive metadata tree** (AMT) is the metadata structure for tracking a snapshot's files in [Apache Iceberg](/wiki/Apache_Iceberg) [format version 4](/wiki/Iceberg_format_version_4), which is in development. In versions 1 to 3, a [snapshot](/wiki/Iceberg_snapshot) points to a manifest list, which lists [manifests](/wiki/Iceberg_manifest_file), which list data and delete files. In v4 the manifest list is replaced by one [root manifest](/wiki/Iceberg_root_manifest) per snapshot, which can list data files directly as well as leaf manifests.<Ref name="spec" /> The spec's version summary says the tree enables "efficient small commits, column files, and columnar statistics representation".<Ref name="spec" />
+
+## Structure of the tree
+
+In the v4 spec, a table's metadata tree is made of manifests only. Leaf manifests are the lowest level and track data or delete files. The snapshot root file tracks leaf manifests; in v4 the root is itself a manifest, so it can also track data files.<Ref name="spec" />
+
+| Level | Versions 1 to 3 | Version 4 (in development) |
+|---|---|---|
+| Snapshot points to | A manifest list (`manifest-list`) | A root manifest (`root-manifest`, with its size in `root-size-in-bytes`) |
+| Root file holds | Manifests only | Data files, data manifests and delete manifests, including manifests written before an upgrade to v4 |
+| Leaf files hold | Data files (data manifests) or delete files (delete manifests) | Data files only, for leaf manifests written in v4 |
+| Format | Avro | Parquet |
+| Entry schema | `manifest_entry` wrapping a `data_file` struct | [`tracked_file`](/wiki/Iceberg_tracked_file) containing a `tracking` struct |
+| Deletion vectors | Separate entries in delete manifests | Stored in the data file's own entry |
+
+<Ref name="spec" />
+
+The entry type is the same at both levels. A `tracked_file` record has a `content_type` of `0` (data), `3` (data manifest) or `4` (delete manifest), so one schema describes a data file in the root, a data file in a leaf, and a reference from the root to a leaf.<Ref name="spec" /> A reference to a manifest carries a `manifest_info` struct with file and row counts by status, and the minimum data sequence number of the manifest's live entries.<Ref name="spec" />
+
+## How the tree changes a commit
+
+In v1 to v3, every commit attempt writes a new manifest list, and adding files means writing at least one manifest as well.<Ref name="spec112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="onefile" url="https://lists.apache.org/thread/2gvqy1ho959xlws6vrkp26nsxmbx15o4" title="[DISCUSS] v4 - One file commits" publisher="dev@iceberg.apache.org" date="2025-05-29" accessDate="2026-12-10" /> In v4 a writer can put new data files straight into the new root manifest. That is the basis of [single-file commits](/wiki/Iceberg_single-file_commits). The idea was first raised on the dev list in May 2025 as "one-file commits": the goal was to let the manifest list layer store data and delete files, so that "only one file write would be needed before committing the new snapshot".<Ref name="onefile" />
+
+Removing or changing files no longer requires rewriting a leaf manifest. A **manifest deletion vector** is a bitmap of entry positions in a leaf manifest that are no longer live. It is stored inline in the root manifest's entry for that leaf, in `manifest_info.dv`. Two more bitmaps in the entry's `tracking` struct, `deleted_positions` and `replaced_positions`, record which positions changed in the snapshot named by `modified_snapshot_id`. The bitmaps use the Mumbling bitmap spec.<Ref name="spec" /> A commit can therefore drop a file from a large leaf manifest by rewriting only the root.
+
+Each entry has a status. ADDED, EXISTING and MODIFIED entries are live and part of the snapshot. DELETED and REPLACED entries record changes. MODIFIED and REPLACED are new in v4: when a data file's deletion vector or [column files](/wiki/Iceberg_column_files) change, the writer adds a MODIFIED entry with the new metadata and a REPLACED entry with the old.<Ref name="spec" />
+
+## How a reader plans a scan
+
+A reader plans a v4 scan by collecting live data files from the root manifest and from any live leaf manifests that the root references. It can skip a manifest when its file counts, partition summaries or [column statistics](/wiki/Iceberg_columnar_statistics) show that no file matches.<Ref name="spec" /> A deletion vector stored in a data file's entry is applied to that data file directly, with no path, sequence number or partition comparison. Deletion vectors and delete files in delete manifests written before an upgrade still follow the v2 and v3 matching rules.<Ref name="spec" /> The spec's version summary says that storing data files and their deletion vectors together removes the need for two-phase planning.<Ref name="spec" />
+
+## History and status
+
+Prototypes were published as draft pull requests in November 2025 (#14533) and April 2026 (#16150). Both linked to the design document at `s.apache.org/iceberg-single-file-commit`. The second ran end to end from Spark for scan planning and fast appends, but always wrote both a leaf and a root, and did not implement merge DML.<Ref name="pr14533" url="https://github.com/apache/iceberg/pull/14533" title="[WIP] V4 Manifest Read Support (#14533)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr16150" url="https://github.com/apache/iceberg/pull/16150" title="WIP: V4 Adaptive Metadata Tree Prototype (#16150)" publisher="GitHub" accessDate="2026-12-10" /> Neither was merged. The spec change, #16025, was merged on 14 October 2026.<Ref name="pr16025" url="https://github.com/apache/iceberg/pull/16025" title="Spec: V4 Adaptive Metadata Tree Spec Changes (#16025)" publisher="GitHub" accessDate="2026-12-10" /> Its merge vote named encryption, requirements for column file updates and dropping the partition tuple as areas still to be worked out.<Ref name="vote" />
+
+In the Java library on `main`, #19030 (20 November 2026) added the first commits that write a root manifest. They are simple appends that put new data files into the root, without leaf manifests.<Ref name="pr19030" url="https://github.com/apache/iceberg/pull/19030" title="Core: Implement minimal v4 writes in MergingSnapshotProducer (#19030)" publisher="GitHub" accessDate="2026-12-10" />
+
+## See also
+
+- [Iceberg format version 4](/wiki/Iceberg_format_version_4)
+- [Iceberg root manifest](/wiki/Iceberg_root_manifest)
+- [Iceberg tracked_file](/wiki/Iceberg_tracked_file)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Deletion vector](/wiki/Deletion_vector)
+
+## References
+
+<References />
