@@ -1,0 +1,92 @@
+---
+title: Iceberg row lineage in Spark
+description: In Apache Spark with the Iceberg runtime, row lineage is on for every format version 3 table. The _row_id and _last_updated_sequence_number metadata columns can be selected in queries, and UPDATE, MERGE and compaction keep row IDs from Iceberg 1.10.0.
+categories: [Concepts, Glossary terms, Table formats, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Row Lineage, Reserved Field IDs), SparkMetadataColumns.java (Spark 4.1), SparkTable.java, SparkCopyOnWriteOperation.java and SparkPositionDeltaOperation.java (Spark 3.5, 4.0, 4.1), IcebergSparkSessionExtensions.scala and RewriteUpdateTableForRowLineage.scala (Spark 3.5) and TableUtil.java at apache-iceberg-1.12.0, TableProperties.java at apache-iceberg-1.8.0, MetadataColumn.java at Apache Spark tag v4.0.0, the Iceberg releases page (1.8.0 to 1.12.0), and apache/iceberg PRs 12596, 12736, 12836, 12928, 13070, 13310, 13555, 13637, 15776 and 17039 (first release checked against tags)
+infobox:
+  type: concept
+  also_known_as: _row_id in Spark
+  field: Table formats
+  introduced: Iceberg 1.9.0 (metadata columns); 1.10.0 (lineage kept by UPDATE, MERGE and compaction)
+  key_parts: _row_id, _last_updated_sequence_number, format-version 3
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark runtime for Spark 3.5, 4.0 and 4.1"
+  related: "[Iceberg row lineage](/wiki/Iceberg_row_lineage), [Iceberg v3 in Spark](/wiki/Iceberg_v3_in_Spark), [Apache Spark](/wiki/Apache_Spark)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark) with the [Apache Iceberg](/wiki/Apache_Iceberg) runtime, **row lineage** is the [format version 3](/wiki/Iceberg_format_version_3) feature that gives every row a stable `_row_id` and records in `_last_updated_sequence_number` the commit that last changed it; Spark exposes both as metadata columns that a query can select by name.<Ref name="sparkmeta" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkMetadataColumns.java" title="SparkMetadataColumns.java, Spark 4.1 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> There is no setting to turn it on: the Iceberg spec requires v3 tables to track lineage, and the Iceberg Java library treats every table at format version 3 or higher as supporting it.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="tableutil" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableUtil.java" title="TableUtil.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> How the IDs are assigned is described in [Iceberg row lineage](/wiki/Iceberg_row_lineage); this page covers what Spark does with them.
+
+## Enabling it
+
+A table has row lineage when its `format-version` is 3, either from creation or after an upgrade:
+
+```sql
+-- Spark SQL with Iceberg 1.12.0
+CREATE TABLE demo.db.orders (id BIGINT, status STRING) USING iceberg
+TBLPROPERTIES ('format-version' = '3');
+
+-- or, for an existing v2 table (one way; see "Upgrading Iceberg tables to v3")
+ALTER TABLE demo.db.orders SET TBLPROPERTIES ('format-version' = '3');
+```
+
+Iceberg 1.8.0 had a separate `row-lineage` table property.<Ref name="props180" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.8.0/core/src/main/java/org/apache/iceberg/TableProperties.java" title="TableProperties.java (apache-iceberg-1.8.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg 1.9.0 enabled row lineage for all v3 tables, and the REST catalog spec then dropped its separate update to enable it, because it is always on for v3.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="releasestag" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/site/docs/releases.md" title="Releases (site/docs/releases.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Reading the columns
+
+The two columns are hidden metadata columns of type `BIGINT` (Spark `LongType`), both nullable. They appear only when a query names them.<Ref name="sparkmeta" />
+
+```sql
+SELECT id, status, _row_id, _last_updated_sequence_number
+FROM demo.db.orders
+WHERE _last_updated_sequence_number > 41;
+```
+
+Rows in files written before the table became v3, in snapshots from before the upgrade, read with null row IDs. The first snapshot after the upgrade assigns IDs to all existing files.<Ref name="spec" />
+
+## What DML and compaction do
+
+| Operation | `_row_id` | `_last_updated_sequence_number` |
+|---|---|---|
+| `INSERT` | New, assigned by inheritance | The commit's sequence number |
+| `UPDATE`, or `MERGE` with `WHEN MATCHED THEN UPDATE` | Kept | Set to the new commit's sequence number |
+| `MERGE` with `WHEN NOT MATCHED THEN INSERT` | New | The commit's sequence number |
+| `DELETE` | Row removed | Row removed |
+| `rewrite_data_files` (compaction) | Kept | Kept |
+
+These follow the spec's rules for copying rows into new files: a modified row keeps its ID and writes a null sequence number so that it inherits the new commit's; an unmodified row keeps both.<Ref name="spec" /> The Iceberg Spark integration adds the two columns to the metadata it requests in both copy-on-write and merge-on-read row-level operations, on Spark 3.5, 4.0 and 4.1.<Ref name="cow35" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkCopyOnWriteOperation.java" title="SparkCopyOnWriteOperation.java, Spark 3.5 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="delta35" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkPositionDeltaOperation.java" title="SparkPositionDeltaOperation.java, Spark 3.5 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## How Spark 3.5 and Spark 4 differ
+
+The two Spark lines keep lineage through DML by different means.
+
+- **Spark 4.0 and 4.1.** Spark 4.0 added flags to its `MetadataColumn` interface that tell a row-level operation whether to keep or null a metadata column's value for deleted, updated and reinserted rows.<Ref name="sparkmc" url="https://github.com/apache/spark/blob/v4.0.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/MetadataColumn.java" title="MetadataColumn.java (Apache Spark v4.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg marks `_row_id` to be kept on update and on reinsert (when an update is split into a delete and an insert), and `_last_updated_sequence_number` to be nulled on update and reinsert.<Ref name="sparkmeta" /> Iceberg 1.10.0 added this for Spark 4.0.<Ref name="pr13310" url="https://github.com/apache/iceberg/pull/13310" title="Spark 4.0: Row Lineage support (#13310)" publisher="GitHub" accessDate="2026-12-10" />
+- **Spark 3.5.** Spark 3.5 has no such flags, so the Iceberg SQL extensions (`org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions`) inject analyzer rules that rewrite `UPDATE` and `MERGE` plans: the rule for `UPDATE` adds assignments that keep `_row_id` and set `_last_updated_sequence_number` to null.<Ref name="ext35" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v3.5/spark-extensions/src/main/scala/org/apache/iceberg/spark/extensions/IcebergSparkSessionExtensions.scala" title="IcebergSparkSessionExtensions.scala, Spark 3.5 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="rule35" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v3.5/spark-extensions/src/main/scala/org/apache/spark/sql/catalyst/analysis/RewriteUpdateTableForRowLineage.scala" title="RewriteUpdateTableForRowLineage.scala, Spark 3.5 (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> This first shipped in Iceberg 1.10.0.<Ref name="pr12736" url="https://github.com/apache/iceberg/pull/12736" title="Spark 3.5: Update MERGE and UPDATE for row lineage (#12736)" publisher="GitHub" accessDate="2026-12-10" />
+
+## Version history
+
+| Iceberg release | Row lineage in Spark |
+|---|---|
+| 1.9.0 | `_row_id` and `_last_updated_sequence_number` surfaced as Spark metadata columns; Parquet readers for them<Ref name="pr12596" url="https://github.com/apache/iceberg/pull/12596" title="Core, Spark: Add row lineage metadata columns, and surface them in SparkTable metadata columns (#12596)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr12836" url="https://github.com/apache/iceberg/pull/12836" title="Spark: Add _row_id and _last_updated_sequence_number readers (#12836)" publisher="GitHub" accessDate="2026-12-10" /> |
+| 1.10.0 | `UPDATE` and `MERGE` keep lineage on Spark 3.5 and 4.0; compaction keeps lineage; Avro and vectorized Parquet readers<Ref name="pr12736" /><Ref name="pr13310" /><Ref name="pr13555" url="https://github.com/apache/iceberg/pull/13555" title="Spark 4.0: Preserve row lineage information on compaction (#13555)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr13637" url="https://github.com/apache/iceberg/pull/13637" title="Spark 3.5: Backport #13555 for preserving row lineage on compaction (#13637)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr12928" url="https://github.com/apache/iceberg/pull/12928" title="Spark 3.5, Arrow: Support for Row lineage when using the Parquet Vectorized reader (#12928)" publisher="GitHub" accessDate="2026-12-10" /><Ref name="pr13070" url="https://github.com/apache/iceberg/pull/13070" title="Spark, Avro: Add support for row lineage in Avro reader (#13070)" publisher="GitHub" accessDate="2026-12-10" /> |
+| 1.11.0 | ORC reader for the two columns; Spark 4.1 support<Ref name="releases" /> |
+| 1.12.0 | Fix: an inherited `_last_updated_sequence_number` now comes from the file's data sequence number rather than its file sequence number<Ref name="pr17039" url="https://github.com/apache/iceberg/pull/17039" title="Core: Fix row lineage last updated sequence inheritance (#17039)" publisher="GitHub" accessDate="2026-12-10" /> |
+
+The 1.12.0 fix matters for tables that were compacted while on v2 and then upgraded. Before it, rows in a file that compaction had written with an older data sequence number reported the compaction's commit as their last update, instead of the commit that last changed them.<Ref name="pr17039" />
+
+## Limits
+
+- Rows changed through [equality deletes](/wiki/Iceberg_equality_delete), which some writers use, get new row IDs: the spec treats such an update as a removal and a new insert.<Ref name="spec" />
+- Metadata tables do not carry row lineage; the Java library's check returns false for them.<Ref name="tableutil" />
+
+## See also
+
+- [Iceberg row lineage](/wiki/Iceberg_row_lineage)
+- [Iceberg v3 in Spark](/wiki/Iceberg_v3_in_Spark)
+- [Iceberg sequence numbers](/wiki/Iceberg_sequence_numbers)
+- [Upgrading Iceberg tables to v3](/wiki/Upgrading_Iceberg_tables_to_v3)
+
+## References
+
+<References />
