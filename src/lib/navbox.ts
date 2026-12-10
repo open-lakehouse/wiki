@@ -67,6 +67,9 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
       ["Iceberg columnar statistics", "Columnar statistics"],
       ["Iceberg column files", "Column files"],
       ["Iceberg relative paths", "Relative paths"],
+      ["Iceberg table constraints", "Table constraints"],
+      ["Iceberg file type", "File type"],
+      ["Iceberg default value expressions", "Default value expressions"],
     ],
   },
   {
