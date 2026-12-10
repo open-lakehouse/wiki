@@ -1,0 +1,104 @@
+---
+title: Storage-partitioned join
+description: A storage-partitioned join (SPJ) is an Apache Spark optimization that joins two Data Source V2 tables without a shuffle when both are already partitioned compatibly on the join keys, using the partitioning the source reports.
+categories: [Concepts, Glossary terms, Apache Spark, Table formats]
+verified:
+  date: "2026-12-10"
+  against: SQLConf.scala and docs/sql-performance-tuning.md at Spark v3.4.0, v3.5.0, v4.1.0 and v4.3.0; SPARK-37375 and its sub-tasks and follow-up JIRAs (SPARK-42038, SPARK-41471, SPARK-44647, SPARK-47094, SPARK-48949, SPARK-55848); the apache-iceberg-1.12.0 tag of apache/iceberg (SparkSQLProperties.java, SparkReadConf.java, SparkPartitioningAwareScan.java, Partitioning.java, docs/spark-configuration.md); SparkSQLProperties.java at apache-iceberg-1.1.0 and 1.2.0; BucketFunction.java and HoursFunction.java at apache-iceberg-1.10.0; apache/iceberg PRs 6371, 13166 and 13167
+infobox:
+  type: concept
+  also_known_as: SPJ; Storage Partition Join; V2 bucketing
+  field: Query optimization; joins
+  introduced: Apache Spark 3.3.0 (SPARK-37375)
+  key_parts: "KeyGroupedPartitioning reported by the scan; spark.sql.sources.v2.bucketing.* settings; partition transforms registered as functions"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) with [Apache Iceberg](/wiki/Apache_Iceberg) and other Data Source V2 connectors"
+  related: "[Bucketing](/wiki/Bucketing), [Shuffle](/wiki/Shuffle), [Sort-merge join](/wiki/Sort-merge_join), [Data Source V2](/wiki/Data_Source_V2)"
+navbox: true
+---
+
+A **storage-partitioned join** (SPJ) is an [Apache Spark](/wiki/Apache_Spark) optimization that joins two [Data Source V2](/wiki/Data_Source_V2) tables without a [shuffle](/wiki/Shuffle) when both are already partitioned compatibly on the join keys. The scan reports how its data is grouped on storage, and Spark uses that grouping in place of an exchange.<Ref name="tuning" url="https://spark.apache.org/docs/4.1.0/sql-performance-tuning.html" title="Performance Tuning: Storage Partition Join (Spark 4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Spark's documentation, which calls it "Storage Partition Join", describes it as a generalization of the [bucket join](/wiki/Bucketing) to tables partitioned by functions registered in a `FunctionCatalog`. [Apache Iceberg](/wiki/Apache_Iceberg) tables are the example used there.<Ref name="tuning" />
+
+## History
+
+SPJ was proposed in the SPIP SPARK-37166 and delivered under the umbrella SPARK-37375, both fixed in Spark 3.3.0. The first version added the `HasPartitionKey` interface and the initial planner support (SPARK-37376, SPARK-37377).<Ref name="umbrella" url="https://issues.apache.org/jira/browse/SPARK-37375" title="SPARK-37375: Umbrella: Storage Partitioned Join (SPJ)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Later releases relaxed its conditions:
+
+| Spark release | Change | JIRA |
+|---|---|---|
+| 3.4.0 | Avoid the shuffle when partition values differ but join keys are compatible (push down common partition values) | SPARK-41413<Ref url="https://issues.apache.org/jira/browse/SPARK-41413" title="SPARK-41413: SPJ: Avoid shuffle when partition keys mismatch, but join expressions are compatible" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 3.4.0 | Partially clustered distribution, for skewed partitions | SPARK-42038<Ref url="https://issues.apache.org/jira/browse/SPARK-42038" title="SPARK-42038: SPJ: Support partially clustered distribution" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 4.0.0 | Shuffle only one side when only one side reports a usable partitioning | SPARK-41471<Ref url="https://issues.apache.org/jira/browse/SPARK-41471" title="SPARK-41471: SPJ: Reduce Spark shuffle when only one side of a join is KeyGroupedPartitioning" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 4.0.0 | Join keys that are a subset of the partition keys | SPARK-44647<Ref url="https://issues.apache.org/jira/browse/SPARK-44647" title="SPARK-44647: SPJ: Support SPJ when join key is subset of partition keys" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 4.0.0 | Compatible but different transforms, such as bucket counts with a common divisor | SPARK-47094<Ref url="https://issues.apache.org/jira/browse/SPARK-47094" title="SPARK-47094: SPJ: Dynamically rebalance number of buckets when they are not equal" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 4.0.0 | Runtime partition filtering | SPARK-48949<Ref url="https://issues.apache.org/jira/browse/SPARK-48949" title="SPARK-48949: SPJ: Runtime Partition Filtering" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+
+## Spark settings
+
+These are the SPJ settings in Spark 4.1.0, with their defaults and the version in which each was added:<Ref name="sqlconf41" url="https://github.com/apache/spark/blob/v4.1.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="tuning" />
+
+| Setting | Default | Since | What it does |
+|---|---|---|---|
+| `spark.sql.sources.v2.bucketing.enabled` | `true` | 3.3.0 | Use the partitioning that a V2 source reports through `SupportsReportPartitioning` to avoid shuffles |
+| `spark.sql.sources.v2.bucketing.pushPartValues.enabled` | `true` | 3.4.0 | When both sides are key-grouped with compatible keys but different partition values, compute a common set of values and use empty partitions for missing ones |
+| `spark.sql.requireAllClusterKeysForCoPartition` | `true` | 3.3.0 (internal) | Requires the join keys to be exactly the partition keys; must be `false` for joins on fewer or reordered keys |
+| `spark.sql.sources.v2.bucketing.partiallyClusteredDistribution.enabled` | `false` | 3.4.0 | Split the larger side's partitions and replicate the matching partitions of the smaller side, to handle skew; not for full outer joins |
+| `spark.sql.sources.v2.bucketing.shuffle.enabled` | `false` | 4.0.0 | Shuffle only the side without a usable partitioning |
+| `spark.sql.sources.v2.bucketing.allowJoinKeysSubsetOfPartitionKeys.enabled` | `false` | 4.0.0 | Allow SPJ when the join keys are a subset of the partition keys |
+| `spark.sql.sources.v2.bucketing.allowCompatibleTransforms.enabled` | `false` | 4.0.0 | Allow SPJ when the partition transforms are compatible but not identical |
+| `spark.sql.sources.v2.bucketing.partition.filter.enabled` | `false` | 4.0.0 | Skip scanning partitions that have no match on the other side, when the join type allows |
+| `spark.sql.sources.v2.bucketing.sorting.enabled` | `false` | 4.0.0 | Use the reported partitioning to avoid a shuffle before a sort |
+
+Spark 4.3.0 renamed the subset setting to `spark.sql.sources.v2.bucketing.allowKeysSubsetOfPartitionKeys.enabled`, kept the old name as an alternative, and extended it to aggregates and windows.<Ref name="sqlconf43" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Using SPJ with Iceberg
+
+An Iceberg scan reports its partitioning only when the session setting `spark.sql.iceberg.planning.preserve-data-grouping` is `true`; its default is `false`.<Ref name="icesparkconf" url="https://iceberg.apache.org/docs/latest/spark-configuration/" title="Spark Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> When it is set, the scan groups its tasks by partition and reports a `KeyGroupedPartitioning`; otherwise it reports an unknown partitioning and Spark shuffles as usual.<Ref name="scan" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkPartitioningAwareScan.java" title="SparkPartitioningAwareScan.java (apache-iceberg-1.12.0, Spark 4.1 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The setting arrived in Iceberg 1.2.0 with the Spark 3.3 module (PR 6371).<Ref name="pr6371" url="https://github.com/apache/iceberg/pull/6371" title="Spark 3.3: Support storage-partitioned joins (#6371)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" />
+
+Spark's documentation gives this example for two Iceberg tables partitioned the same way:<Ref name="tuning" />
+
+```sql
+CREATE TABLE prod.db.target (id INT, salary INT, dep STRING)
+USING iceberg PARTITIONED BY (dep, bucket(8, id));
+CREATE TABLE prod.db.source (id INT, salary INT, dep STRING)
+USING iceberg PARTITIONED BY (dep, bucket(8, id));
+
+SET spark.sql.sources.v2.bucketing.enabled = true;
+SET spark.sql.iceberg.planning.preserve-data-grouping = true;
+SET spark.sql.sources.v2.bucketing.pushPartValues.enabled = true;
+SET spark.sql.requireAllClusterKeysForCoPartition = false;
+SET spark.sql.sources.v2.bucketing.partiallyClusteredDistribution.enabled = true;
+
+EXPLAIN SELECT * FROM prod.db.target t JOIN prod.db.source s
+ON t.dep = s.dep AND t.id = s.id;
+```
+
+When SPJ applies, the physical plan has no `Exchange` node below the join.<Ref name="tuning" />
+
+For compatible transforms, Iceberg 1.10.0's Spark 4.0 module added reducers that Spark can use to align different layouts: a bucket reducer based on the greatest common divisor of two bucket counts (PR 13167) and an hours-to-days reducer (PR 13166).<Ref name="bucketfn" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/functions/BucketFunction.java" title="BucketFunction.java (apache-iceberg-1.10.0, Spark 4.0 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://github.com/apache/iceberg/pull/13166" title="spark 4.0 : SPJ : add hour to day reducer (#13166)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /> These take effect only when `allowCompatibleTransforms` is enabled in Spark, which also requires partially clustered distribution to be off.<Ref name="sqlconf41" />
+
+## When it applies
+
+SPJ needs all of the following:
+
+- Both sides are scans of V2 tables whose connector reports a key-grouped partitioning; with Iceberg, `preserve-data-grouping` must be on.<Ref name="scan" />
+- The join condition is an equi-join on the partition columns. By default the join keys must match the partition keys exactly; joins on a subset need the 4.0 settings above.<Ref name="tuning" />
+- The partition transforms on both sides are the same, or compatible with `allowCompatibleTransforms`.<Ref name="sqlconf41" />
+- For Iceberg tables whose partitioning has evolved, only partition fields present in every spec take part. Iceberg's grouping key is the intersection of the non-void partition fields across specs, so a field added later is not part of it and a table with no common fields reports no grouping.<Ref name="partitioning" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/Partitioning.java" title="Partitioning.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Grouping all files of a partition into one task can make tasks uneven when partitions differ in size; partially clustered distribution exists for that case.<Ref name="sqlconf41" />
+
+## Correctness fixes
+
+SPJ has had several wrong-result bugs fixed in patch releases. For example, SPARK-55848, in which partially clustered SPJ gave incorrect results with a later `dropDuplicates` or window deduplication, was fixed in Spark 3.5.9, 4.0.3, 4.1.2 and 4.2.0.<Ref url="https://issues.apache.org/jira/browse/SPARK-55848" title="SPARK-55848: SPJ partial clustering produces incorrect results for post-join dropDuplicates and Window dedup operations" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## See also
+
+- [Bucketing](/wiki/Bucketing)
+- [Data Source V2](/wiki/Data_Source_V2)
+- [Shuffle](/wiki/Shuffle)
+- [Sort-merge join](/wiki/Sort-merge_join)
+- [Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning)
+- [Iceberg partition evolution](/wiki/Iceberg_partition_evolution)
+
+## References
+
+<References />

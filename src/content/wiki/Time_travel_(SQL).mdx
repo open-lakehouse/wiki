@@ -3,8 +3,8 @@ title: Time travel (SQL)
 description: Time travel in SQL is a query that reads a table as it was at an earlier version or point in time, written in Apache Spark SQL as SELECT...
 categories: [Concepts, Glossary terms, Apache Spark, Table formats]
 verified:
-  date: "2026-11-23"
-  against: the v4.3.0 tag of apache/spark (SqlBaseParser.g4, SQLConf.scala, TableCatalog.java, TimeTravelSpec.scala, DataFrameReader.scala, docs/sql-migration-guide.md), the Spark 3.3.0, 3.4.0, 4.0.0 and 4.3.0 release notes, Delta Lake batch reads and writes docs, Apache Iceberg 1.12.0 Spark queries and configuration docs, Apache Hudi 1.2.1 SQL queries and quick start docs, Trino 484 Iceberg and Delta Lake connector docs, the Snowflake AT/BEFORE reference and the BigQuery query syntax and time travel docs
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (SqlBaseParser.g4, SQLConf.scala, TableCatalog.java, TimeTravelSpec.scala, DataFrameReader.scala, docs/sql-migration-guide.md), the Spark 3.3.0, 3.4.0, 4.0.0 and 4.3.0 release notes, Delta Lake batch reads and writes docs, Apache Iceberg 1.12.0 Spark queries and configuration docs, Apache Hudi 1.2.1 SQL queries and quick start docs, Trino 484 Iceberg and Delta Lake connector docs, the Snowflake AT/BEFORE reference and the BigQuery query syntax and time travel docs; on 2026-12-10, the Iceberg Spark integration at apache-iceberg-1.12.0 (SparkCatalog.java, SparkReadOptions.java, Spark3Util.java, IcebergSource.java and docs/docs/spark-queries.md) and apache/iceberg PR 15240
 infobox:
   type: concept
   also_known_as: AS OF query, temporal query, snapshot query
@@ -60,12 +60,36 @@ df_nov = spark.read.option("timestampAsOf", "2026-11-01 00:00:00").table("sales.
 | **What a version is** | A commit version in the transaction log, listed by `DESCRIBE HISTORY`<Ref name="delta" /> | A snapshot ID, or a branch or tag name<Ref name="iceq" /> | A commit time (instant)<Ref name="hudiqs" url="https://hudi.apache.org/docs/quick-start-guide/" title="Spark Quick Start (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> |
 | **Spark SQL syntax** | `VERSION AS OF`, `TIMESTAMP AS OF`<Ref name="delta" /> | `VERSION AS OF`, `TIMESTAMP AS OF`, `FOR SYSTEM_VERSION AS OF`, `FOR SYSTEM_TIME AS OF`<Ref name="iceq" /> | `TIMESTAMP AS OF`<Ref name="hudisql" url="https://hudi.apache.org/docs/sql_queries/" title="SQL Queries (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> |
 | **Timestamp forms** | Any expression castable to a timestamp, such as `'2018-10-18'` or `current_timestamp() - interval 12 hours`; no subqueries<Ref name="delta" /> | Timestamp string, or Unix time in seconds in SQL<Ref name="iceq" /> | `yyyy-MM-dd HH:mm:ss.SSS`, `yyyy-MM-dd` or `yyyyMMddHHmmssSSS`<Ref name="hudisql" /> |
-| **DataFrame options** | `versionAsOf`, `timestampAsOf`<Ref name="delta" /> | `snapshot-id`, `as-of-timestamp` (milliseconds), `branch`, `tag`<Ref name="iceq" /> | `as.of.instant`<Ref name="hudiqs" /> |
+| **DataFrame options** | `versionAsOf`, `timestampAsOf`<Ref name="delta" /> | `snapshot-id`, `as-of-timestamp` (milliseconds), `branch`, `tag`; with Spark 4.1, `versionAsOf` and `timestampAsOf` replace `snapshot-id`, `as-of-timestamp` and `tag`<Ref name="iceq" /><Ref name="iceopts" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/Spark3Util.java" title="Spark3Util.java (Spark 4.1 module, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | `as.of.instant`<Ref name="hudiqs" /> |
 | **What limits how far back** | `delta.logRetentionDuration` (default 30 days) and `VACUUM`, governed by `delta.deletedFileRetentionDuration` (default 7 days)<Ref name="delta" /> | Snapshot expiration; `history.expire.max-snapshot-age-ms` defaults to 5 days and `history.expire.min-snapshots-to-keep` to 1<Ref name="icecfg" url="https://iceberg.apache.org/docs/latest/configuration/" title="Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> | Not described on the cited Hudi pages |
 
 Delta Lake documents that, by default, a table can be read up to 30 days back unless `VACUUM` has run or the retention properties were changed. Because version timestamps come from log file timestamps, time travel by timestamp can break if the table directory is copied to a new location, while time travel by version is unaffected.<Ref name="delta" />
 
 Iceberg branches and tags give names to snapshots. A query by snapshot ID or timestamp uses the schema of that snapshot, a query on a branch uses the table's current schema, and a query on a tag uses the schema of the tagged snapshot.<Ref name="iceq" /> Iceberg snapshots remain until they are expired, so expiration settings, not a fixed window, decide what can be read.<Ref name="icemaint" url="https://iceberg.apache.org/docs/latest/maintenance/" title="Maintenance (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+
+## Apache Iceberg time travel in Spark
+
+Iceberg's Spark catalog resolves a `VERSION AS OF` string by checking snapshot IDs first: if a branch or tag has the same name as a snapshot ID, the snapshot wins, so the Iceberg documentation suggests prefixing reference names (for example `snapshot-1`).<Ref name="iceqsrc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A branch or tag can also be named in the table identifier, as `branch_<name>` or `tag_<name>` after the table name; names with a hyphen must be quoted with backticks, and this form cannot be combined with `VERSION AS OF`.<Ref name="iceqsrc" /> `SparkCatalog` also accepts `snapshot_id_<id>` and `at_timestamp_<millis>` in the same position, and rejects a query that combines a selector with a Spark time travel clause.<Ref name="icecat" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkCatalog.java" title="SparkCatalog.java (Spark 4.1 module, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```sql
+-- Iceberg identifier forms (Spark SQL)
+SELECT * FROM prod.db.orders.`branch_audit-branch`;
+SELECT * FROM prod.db.orders.`tag_historical-snapshot`;
+
+-- Unix time in seconds is accepted in SQL
+SELECT * FROM prod.db.orders TIMESTAMP AS OF 499162860;
+```
+
+The DataFrame options depend on the Spark version of the Iceberg runtime. The Iceberg 1.12.0 documentation lists `snapshot-id`, `as-of-timestamp` (milliseconds), `branch` and `tag`, and says that `branch` and `tag` cannot be combined with `as-of-timestamp`.<Ref name="iceqsrc" /> In the Spark 4.1 integration, shipped in Iceberg 1.11.0 and 1.12.0, `snapshot-id`, `as-of-timestamp` and `tag` are rejected with an error that points to Spark's built-in `versionAsOf` and `timestampAsOf` options, the latter taking a formatted timestamp rather than milliseconds. The change came with the migration of the 4.1 module to Spark's new table version framework (apache/iceberg PR 15240, merged on 6 March 2026). The Spark 3.5 and 4.0 integrations in 1.12.0 do not have this check.<Ref name="iceopts" /><Ref url="https://github.com/apache/iceberg/pull/15240" title="Spark 4.1: Migrate to new version framework in DSv2 (#15240)" publisher="Apache Software Foundation (GitHub)" accessDate="2026-12-10" />
+
+```python
+# Iceberg with Spark 4.1 (Iceberg 1.11.0 or later)
+df_snap = spark.read.option("versionAsOf", "10963874102873").table("prod.db.orders")
+df_tag = spark.read.option("versionAsOf", "historical-snapshot").table("prod.db.orders")
+df_ts = spark.read.option("timestampAsOf", "2026-11-01 00:00:00").table("prod.db.orders")
+```
+
+Reads between two snapshots, rather than at one, are [incremental reads](/wiki/Iceberg_incremental_reads_in_Spark) or a [changelog view](/wiki/Iceberg_changelog_view). Creating and retaining branches and tags is covered in [Iceberg branching and tagging](/wiki/Iceberg_branching_and_tagging).
 
 ## Time travel in other engines
 
@@ -80,6 +104,8 @@ Iceberg branches and tags give names to snapshots. A query by snapshot ID or tim
 - [Delta Lake](/wiki/Delta_Lake)
 - [Apache Iceberg](/wiki/Apache_Iceberg)
 - [Apache Hudi](/wiki/Apache_Hudi)
+- [Iceberg branching and tagging](/wiki/Iceberg_branching_and_tagging)
+- [Iceberg incremental reads in Spark](/wiki/Iceberg_incremental_reads_in_Spark)
 - [Open table format](/wiki/Open_table_format)
 - [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)
 

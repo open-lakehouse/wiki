@@ -1,0 +1,111 @@
+---
+title: Iceberg changelog view
+description: In Apache Iceberg's Spark integration, a changelog view is a temporary Spark view, created with the create_changelog_view procedure, that lists the rows inserted and deleted between two snapshots of a table, with the change type, order and commit snapshot of each row.
+categories: [Concepts, Glossary terms, Apache Spark, Table formats]
+verified:
+  date: "2026-12-10"
+  against: docs/docs/spark-procedures.md (create_changelog_view) at apache-iceberg-1.12.0; CreateChangelogViewProcedure.java, SparkChangelogTable.java and SparkChangelogScanBuilder.java for Spark 4.1 at apache-iceberg-1.12.0; core BaseIncrementalChangelogScan.java and MetadataColumns.java at apache-iceberg-1.12.0 and on main; apache/iceberg PRs 5382, 5740, 6012, 6350 and 7326, with the first release tag containing each
+infobox:
+  type: concept
+  also_known_as: create_changelog_view; Iceberg CDC view
+  field: Change data capture
+  introduced: Iceberg 1.2.0 (procedure); Iceberg 1.1.0 (changes table)
+  key_parts: _change_type, _change_ordinal, _commit_snapshot_id, net_changes, compute_updates, identifier_columns
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark runtime"
+  related: "[Change data capture](/wiki/Change_data_capture), [Change data feed](/wiki/Change_data_feed), [Iceberg snapshot](/wiki/Iceberg_snapshot), [Iceberg incremental reads in Spark](/wiki/Iceberg_incremental_reads_in_Spark)"
+navbox: true
+---
+
+In [Apache Iceberg](/wiki/Apache_Iceberg)'s [Apache Spark](/wiki/Apache_Spark) integration, a **changelog view** is a temporary Spark view, created with the `create_changelog_view` procedure, that lists the rows inserted and deleted between two [snapshots](/wiki/Iceberg_snapshot) of a table, with the change type, order and commit snapshot of each row.<Ref name="proc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It is Iceberg's way to read [change data capture](/wiki/Change_data_capture) (CDC) records from a table in Spark. Iceberg has no change log stored in the table: the view is computed at query time by comparing the data files that each snapshot added and removed, so it is only available while those snapshots have not been expired.
+
+## How it works
+
+The view is built in two layers.
+
+1. **The `changes` table.** Every Iceberg table in Spark has a `changes` metadata table, `catalog.db.tbl.changes`, backed by an incremental changelog scan. It returns each row from every data file added by a snapshot in the range as an `INSERT`, and each row from every data file removed as a `DELETE`. Snapshots of type `replace`, such as compaction, are left out, because they do not change the table's rows.<Ref name="table" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkChangelogTable.java" title="SparkChangelogTable.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="scan" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/BaseIncrementalChangelogScan.java" title="BaseIncrementalChangelogScan.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+2. **The procedure.** `create_changelog_view` reads the `changes` table, cleans up the rows and registers the result as a temporary view in the Spark session. By default the view is named `<table>_changes`.<Ref name="impl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/CreateChangelogViewProcedure.java" title="CreateChangelogViewProcedure.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The cleanup matters because of copy-on-write. A copy-on-write `DELETE`, `UPDATE` or `MERGE` rewrites a whole data file, so the unchanged rows in it appear in the `changes` table as a `DELETE` and an identical `INSERT`. Iceberg calls these **carry-over rows**. The procedure always removes them; the `changes` table keeps them.<Ref name="proc" /><Ref name="impl" />
+
+## Arguments
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `table` | string | (required) | The source table |
+| `changelog_view` | string | `<table>_changes` | Name of the temporary view to create |
+| `options` | map of strings | none | Spark read options, mainly the range below |
+| `net_changes` | boolean | `false` | Output only the net change of each row across the whole range |
+| `compute_updates` | boolean | `true` if `identifier_columns` is given, else `false` | Turn matching `DELETE` and `INSERT` pairs into update images |
+| `identifier_columns` | array of strings | the table's identifier fields | Columns that identify a row, used to compute updates |
+
+<Ref name="proc" /><Ref name="impl" />
+
+The range is set in `options` with `start-snapshot-id` (exclusive) and `end-snapshot-id` (inclusive), or with `start-timestamp` (exclusive) and `end-timestamp` (inclusive) in milliseconds. Without a start, the range begins at the table's first snapshot, inclusive; without an end, it runs to the current snapshot.<Ref name="proc" /> A snapshot ID and a timestamp cannot both be given for the same end of the range.<Ref name="builder" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkChangelogScanBuilder.java" title="SparkChangelogScanBuilder.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+`net_changes` and `compute_updates` cannot be combined; the procedure rejects the call.<Ref name="impl" /> If the table has columns that Spark cannot sort, such as maps, identifier columns are required.<Ref name="impl" />
+
+## Columns of the view
+
+The view has the table's columns plus three CDC metadata columns:<Ref name="proc" /><Ref name="mc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/MetadataColumns.java" title="MetadataColumns.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="scan" />
+
+| Column | Type | Meaning |
+|---|---|---|
+| `_change_type` | string | `INSERT`, `DELETE`, `UPDATE_BEFORE` or `UPDATE_AFTER` |
+| `_change_ordinal` | int | The position of the change's snapshot within the range, oldest first, starting at 0 |
+| `_commit_snapshot_id` | long | The snapshot that made the change |
+
+With `compute_updates`, a `DELETE` and an `INSERT` in the same snapshot that share the identifier column values become an `UPDATE_BEFORE` and `UPDATE_AFTER` pair. Without it, an update shows as a delete and an insert.<Ref name="proc" />
+
+## Example
+
+```sql
+-- Spark SQL, Iceberg 1.12.0: changes after snapshot 1 up to and including snapshot 2
+CALL lake.system.create_changelog_view(
+  table => 'db.customers',
+  options => map('start-snapshot-id', '1', 'end-snapshot-id', '2'),
+  identifier_columns => array('id')
+);
+
+SELECT id, name, _change_type, _change_ordinal, _commit_snapshot_id
+FROM customers_changes
+ORDER BY _change_ordinal, id;
+```
+
+With `net_changes => true`, a row inserted in one snapshot and deleted in a later one in the same range does not appear at all, because its net change is nothing.<Ref name="proc" />
+
+## Limitations
+
+- **No delete files.** In Iceberg 1.12.0 the changelog scan throws `Delete files are currently not supported in changelog scans` when a snapshot in the range references delete files. Tables that use merge-on-read for `DELETE`, `UPDATE` or `MERGE`, which write [position deletes](/wiki/Iceberg_position_delete), [equality deletes](/wiki/Iceberg_equality_delete) or deletion vectors, cannot be read this way. The same check is still present on the main branch.<Ref name="scan" /><Ref name="scanmain" url="https://github.com/apache/iceberg/blob/main/core/src/main/java/org/apache/iceberg/BaseIncrementalChangelogScan.java" title="BaseIncrementalChangelogScan.java (main branch)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> See [copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read).
+- **Session scope.** The result is a temporary view, so it exists only in the Spark session that called the procedure.<Ref name="impl" />
+- **Snapshot retention.** Changes can be read only for snapshots that are still in the table's history; [snapshot expiration](/wiki/Iceberg_maintenance_procedures) removes them.<Ref name="scan" />
+
+## Compared with other ways to read changes
+
+| | Changelog view | [Incremental read](/wiki/Iceberg_incremental_reads_in_Spark) | [Streaming read](/wiki/Iceberg_Structured_Streaming_source_and_sink) |
+|---|---|---|---|
+| Rows returned | Inserts and deletes, optionally update images | Rows added by `append` snapshots only | Rows added by `append` snapshots only |
+| Overwrite snapshots | Included as deletes and inserts | Not read | Fail the query unless skipped |
+| Delete files | The scan fails | Not applied; only data manifests are planned | Snapshots that add them fail the query unless skipped |
+| Interface | `CALL ... create_changelog_view`, then SQL | `spark.read` options | `spark.readStream` |
+
+<Ref name="proc" /><Ref name="scan" /><Ref name="queries" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="appendscan" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/BaseIncrementalAppendScan.java" title="BaseIncrementalAppendScan.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="ss" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-structured-streaming.md" title="Spark Structured Streaming (docs/docs/spark-structured-streaming.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## History
+
+| Release | Change |
+|---|---|
+| 1.1.0 | The `changes` table for Spark 3.3 (PR 5740), on top of the core incremental changelog scan without deletes (PR 5382)<Ref name="pr5740" url="https://github.com/apache/iceberg/pull/5740" title="Spark 3.3: Add SparkChangelogTable (#5740)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /><Ref name="pr5382" url="https://github.com/apache/iceberg/pull/5382" title="Core: Implement IncrementalChangelogScan without deletes (#5382)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /> |
+| 1.2.0 | The `create_changelog_view` procedure (PR 6012) and the `start-timestamp` and `end-timestamp` range options (PR 6350)<Ref name="pr6012" url="https://github.com/apache/iceberg/pull/6012" title="Spark 3.3: Add a procedure to generate table changes (#6012)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /><Ref name="pr6350" url="https://github.com/apache/iceberg/pull/6350" title="Spark 3.3: Time range query of changelog tables (#6350)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /> |
+| 1.4.0 | The `net_changes` argument (PR 7326)<Ref name="pr7326" url="https://github.com/apache/iceberg/pull/7326" title="Spark 3.3: Output the net changes across snapshots in CDC (#7326)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /> |
+
+## See also
+
+- [Change data capture](/wiki/Change_data_capture)
+- [Iceberg incremental reads in Spark](/wiki/Iceberg_incremental_reads_in_Spark)
+- [Iceberg metadata columns in Spark](/wiki/Iceberg_metadata_columns_in_Spark)
+- [Iceberg Spark procedures](/wiki/Iceberg_Spark_procedures)
+- [Iceberg metadata tables](/wiki/Iceberg_metadata_tables)
+
+## References
+
+<References />

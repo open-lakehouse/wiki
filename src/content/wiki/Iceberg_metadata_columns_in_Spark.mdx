@@ -1,0 +1,104 @@
+---
+title: Iceberg metadata columns in Spark
+description: Iceberg metadata columns are hidden per-row columns, such as _file, _pos, _spec_id, _partition and _deleted, that Apache Iceberg's Spark integration exposes on every table; they can be selected by name but are not part of the table schema.
+categories: [Concepts, Glossary terms, Apache Spark, Table formats]
+verified:
+  date: "2026-12-10"
+  against: core MetadataColumns.java, Partitioning.java, TableUtil.java and data DeleteFilter.java at apache-iceberg-1.12.0; BaseSparkTable.java, SparkMetadataColumns.java, SparkChangelogTable.java, SparkCopyOnWriteOperation.java and SparkPositionDeltaOperation.java for Spark 4.1 at apache-iceberg-1.12.0; SparkTable.java for Spark 3.0 to 3.2 at apache-iceberg-0.13.0; Spark SupportsMetadataColumns.java at v4.1.0, Dataset.scala and python/pyspark/sql/dataframe.py at v4.0.0; SPARK-31255; apache/iceberg PRs 3373, 4683 and 12596, with the first release tag containing each
+infobox:
+  type: concept
+  also_known_as: Iceberg hidden columns; Iceberg reserved columns
+  field: Table formats
+  introduced: Iceberg 0.13.0 (Spark 3.2)
+  key_parts: _file, _pos, _spec_id, _partition, _deleted, _row_id, _last_updated_sequence_number
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark runtime"
+  related: "[Iceberg row lineage](/wiki/Iceberg_row_lineage), [Iceberg metadata tables](/wiki/Iceberg_metadata_tables), [Iceberg changelog view](/wiki/Iceberg_changelog_view)"
+navbox: true
+---
+
+**Iceberg metadata columns** are hidden per-row columns, such as `_file`, `_pos`, `_spec_id`, `_partition` and `_deleted`, that [Apache Iceberg](/wiki/Apache_Iceberg)'s [Apache Spark](/wiki/Apache_Spark) integration exposes on every table. They can be selected by name but are not part of the table schema, so `SELECT *` does not return them.<Ref name="base" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/BaseSparkTable.java" title="BaseSparkTable.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="smc" url="https://github.com/apache/spark/blob/v4.1.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/SupportsMetadataColumns.java" title="SupportsMetadataColumns.java (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> They tell a query where each row is stored, and Iceberg itself uses them to carry out row-level `DELETE`, `UPDATE` and `MERGE`. They are different from [Iceberg metadata tables](/wiki/Iceberg_metadata_tables), which describe a table's snapshots and files rather than its rows.
+
+## The columns
+
+| Column | Spark type | Meaning | Available on |
+|---|---|---|---|
+| `_file` | string | Path of the data file that stores the row | All tables |
+| `_pos` | long | Ordinal position of the row in that data file | All tables |
+| `_spec_id` | int | ID of the partition spec the row's file was written with | All tables |
+| `_partition` | struct | Partition values of the row's file | All tables |
+| `_deleted` | boolean | Whether the row has been deleted | All tables |
+| `_row_id` | long | Stable row ID from [row lineage](/wiki/Iceberg_row_lineage) | Format version 3 and later |
+| `_last_updated_sequence_number` | long | Sequence number of the commit that last added or changed the row | Format version 3 and later |
+
+<Ref name="mc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/MetadataColumns.java" title="MetadataColumns.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="base" /><Ref name="sparkmc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkMetadataColumns.java" title="SparkMetadataColumns.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The row lineage columns are added only when the table's format version is 3 or higher.<Ref name="base" /><Ref name="tableutil" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableUtil.java" title="TableUtil.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> How their values are assigned and inherited is covered in [Iceberg row lineage](/wiki/Iceberg_row_lineage).
+
+Each metadata column has a reserved field ID near the top of the 32-bit integer range: `_file` is 2147483646 (`Integer.MAX_VALUE - 1`), `_pos` 2147483645, `_deleted` 2147483644, `_spec_id` 2147483643 and `_partition` 2147483642. The code reserves IDs `Integer.MAX_VALUE` minus 1 to 100 for metadata columns.<Ref name="mc" />
+
+### `_partition` after partition evolution
+
+The type of `_partition` depends on the table's history. With one partition spec, it is that spec's partition struct. After [partition evolution](/wiki/Iceberg_partition_evolution), it is a struct of every partition field that any spec of the table has ever had.<Ref name="partitioning" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/Partitioning.java" title="Partitioning.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Reading `_spec_id` alongside `_partition` shows which spec each row's file uses.
+
+### `_deleted`
+
+Normally, rows removed by delete files are filtered out during the read. When a query projects `_deleted`, the reader instead returns those rows and marks them `true`.<Ref name="deletefilter" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/data/src/main/java/org/apache/iceberg/data/DeleteFilter.java" title="DeleteFilter.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> This applies to rows deleted with merge-on-read delete files; rows removed by copy-on-write are gone from the new data files and cannot be marked. See [copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read).
+
+## Selecting metadata columns
+
+In Spark SQL, metadata columns are selected by name like ordinary columns:
+
+```sql
+-- Iceberg 1.12.0 on Spark 4.1: which files and partitions hold the late orders?
+SELECT _spec_id, _partition, _file, count(*) AS row_count
+FROM lake.db.orders
+WHERE status = 'late'
+GROUP BY _spec_id, _partition, _file
+ORDER BY row_count DESC;
+```
+
+In the DataFrame API, `df.select("_file", "_pos")` works the same way. Spark's `Dataset.metadataColumn` (Scala, since Spark 3.5.0) and `DataFrame.metadataColumn` (PySpark, since Spark 4.0.0) select a metadata column by its name.<Ref name="dataset" url="https://github.com/apache/spark/blob/v4.0.0/sql/api/src/main/scala/org/apache/spark/sql/Dataset.scala" title="Dataset.scala (v4.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pydf" url="https://github.com/apache/spark/blob/v4.0.0/python/pyspark/sql/dataframe.py" title="python/pyspark/sql/dataframe.py (v4.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```python
+orders = spark.table("lake.db.orders")
+orders.select("id", orders.metadataColumn("_file")).show(truncate=False)
+```
+
+If a table has a data column with the same name as a metadata column, Spark lets the data column hide the metadata column unless the source allows renaming. Iceberg does not override that default.<Ref name="smc" /><Ref name="base" />
+
+## How Iceberg uses them in row-level operations
+
+Spark's row-level operation API lets a source ask for metadata columns to be carried through a `DELETE`, `UPDATE` or `MERGE` plan. In Iceberg 1.12.0:<Ref name="cow" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkCopyOnWriteOperation.java" title="SparkCopyOnWriteOperation.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="mor" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkPositionDeltaOperation.java" title="SparkPositionDeltaOperation.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Mode | Metadata columns requested | Why |
+|---|---|---|
+| Copy-on-write | `_file`, plus `_pos` for `DELETE` and `UPDATE` | To identify the data files that hold changed rows |
+| Merge-on-read | `_spec_id` and `_partition`; `_file` and `_pos` as the row ID | To identify each changed row by file and position, and the spec and partition of its file |
+| Either, on format version 3 | `_row_id`, `_last_updated_sequence_number` | To keep row lineage |
+
+Iceberg's Spark 4.1 integration marks `_row_id` to be preserved on update and on reinsert, and `_last_updated_sequence_number` not to be preserved, so that an updated row keeps its ID and gets the new commit's sequence number.<Ref name="sparkmc" />
+
+## Changelog columns
+
+The `changes` table and the [changelog view](/wiki/Iceberg_changelog_view) add three more reserved columns, `_change_type`, `_change_ordinal` and `_commit_snapshot_id`. These are ordinary columns of the changelog schema, not metadata columns of the table; the changelog table offers only the first five metadata columns listed above.<Ref name="mc" /><Ref name="changelog" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkChangelogTable.java" title="SparkChangelogTable.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## History
+
+| Release | Change |
+|---|---|
+| Spark 3.1.0 | Data Source V2 metadata columns, the `SupportsMetadataColumns` interface (SPARK-31255)<Ref name="spark31255" url="https://issues.apache.org/jira/browse/SPARK-31255" title="SPARK-31255: DataSourceV2: Add metadata columns" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| Iceberg 0.13.0 | `_file`, `_pos`, `_spec_id` and `_partition` exposed in the Spark 3.2 integration; the Spark 3.0 and 3.1 integrations of that release do not expose them (PR 3373)<Ref name="pr3373" url="https://github.com/apache/iceberg/pull/3373" title="Spark: Support metadata columns in 3.2 (#3373)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /><Ref name="t0130" url="https://github.com/apache/iceberg/blob/apache-iceberg-0.13.0/spark/v3.2/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java" title="SparkTable.java (apache-iceberg-0.13.0, Spark 3.2)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| Iceberg 0.14.0 | `_deleted` (PR 4683)<Ref name="pr4683" url="https://github.com/apache/iceberg/pull/4683" title="Core: Support _deleted metadata column in non-vectorized reads (#4683)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /> |
+| Iceberg 1.9.0 | `_row_id` and `_last_updated_sequence_number` on format version 3 tables (PR 12596); reader support followed in later releases, as described in [Iceberg row lineage](/wiki/Iceberg_row_lineage)<Ref name="pr12596" url="https://github.com/apache/iceberg/pull/12596" title="Core, Spark: Add row lineage metadata columns, and surface them in SparkTable metadata columns (#12596)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /> |
+
+## See also
+
+- [Iceberg row lineage](/wiki/Iceberg_row_lineage)
+- [Iceberg metadata tables](/wiki/Iceberg_metadata_tables)
+- [Iceberg changelog view](/wiki/Iceberg_changelog_view)
+- [Iceberg position delete](/wiki/Iceberg_position_delete)
+- [Iceberg partition evolution](/wiki/Iceberg_partition_evolution)
+
+## References
+
+<References />

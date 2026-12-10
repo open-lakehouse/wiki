@@ -1,0 +1,108 @@
+---
+title: Iceberg Spark procedures
+description: Iceberg Spark procedures are the stored procedures that Apache Iceberg registers in the system namespace of its Spark catalogs, called with CALL to manage snapshots, maintain and migrate tables, build changelog views and compute statistics.
+categories: [Concepts, Glossary terms, Apache Spark, Table formats]
+verified:
+  date: "2026-12-10"
+  against: SparkProcedures.java and BaseCatalog.java at every Iceberg release tag from apache-iceberg-0.11.0 to apache-iceberg-1.12.0 (spark3/, spark/v3.x and spark/v4.x modules), docs/docs/spark-procedures.md and docs/docs/spark-configuration.md at apache-iceberg-1.12.0, SqlBaseParser.g4 at Spark v4.0.0 and v4.1.0, and SPARK-48781, SPARK-48782 and SPARK-51350
+infobox:
+  type: concept
+  also_known_as: Iceberg stored procedures; CALL procedures
+  field: Table formats; Apache Spark
+  introduced: Apache Iceberg 0.11.0
+  key_parts: "CALL catalog.system.procedure(...); 20 procedures in Iceberg 1.12.0"
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark runtime"
+  related: "[Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures), [Iceberg Spark SQL extensions](/wiki/Iceberg_Spark_SQL_extensions), [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)"
+navbox: true
+---
+
+**Iceberg Spark procedures** are the stored procedures that [Apache Iceberg](/wiki/Apache_Iceberg) registers in the `system` namespace of its [Apache Spark](/wiki/Apache_Spark) catalogs. They are called with `CALL catalog.system.procedure(...)` and cover jobs that have no standard SQL statement: rolling a table back to an earlier [snapshot](/wiki/Iceberg_snapshot), compacting files, migrating Hive tables, building a changelog view and computing statistics.<Ref name="docs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg 1.12.0 ships 20 procedures, the same set for each Spark version it publishes a runtime for (3.5, 4.0 and 4.1).<Ref name="sp112" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java" title="SparkProcedures.java (spark/v4.1 at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sp112v35" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java" title="SparkProcedures.java (spark/v3.5 at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> This page lists them by job and gives the release that added each one; the [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures) article covers the maintenance procedures in depth.
+
+## How CALL works
+
+Every procedure lives in the `system` namespace of an Iceberg catalog, so the full name has three parts: the catalog name configured in Spark, `system`, and the procedure name. Arguments can be passed by name, in any order and with optional arguments left out, or by position, where only trailing optional arguments can be omitted. A call cannot mix the two styles.<Ref name="docs" />
+
+```sql
+-- named arguments (recommended by the Iceberg docs)
+CALL lake.system.expire_snapshots(table => 'db.events', retain_last => 10);
+
+-- positional arguments
+CALL lake.system.rollback_to_snapshot('db.events', 5781947118336215154);
+```
+
+Each catalog resolves the procedure itself. In Iceberg's Spark catalogs, `loadProcedure` accepts only a one-level namespace equal to `system` (compared case-insensitively) and looks the name up in `SparkProcedures`; any other name fails with "Procedure ... not found".<Ref name="basecat" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/BaseCatalog.java" title="BaseCatalog.java (spark/v4.0 at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Spark 3 and Spark 4
+
+On Spark 3.x, `CALL` is not part of Spark SQL. Iceberg adds it through its [SQL extensions](/wiki/Iceberg_Spark_SQL_extensions), so procedures are available only when `spark.sql.extensions` includes `org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions`.<Ref name="docs" /><Ref name="sparkconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (docs/docs/spark-configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Spark 4.0 added stored procedures to the [catalog plugin API](</wiki/Catalog_plugin_API_(Spark)>): a `ProcedureCatalog` interface for loading procedures (SPARK-48781) and a `CALL` statement in the Spark SQL grammar (SPARK-48782).<Ref name="j48781" url="https://issues.apache.org/jira/browse/SPARK-48781" title="SPARK-48781: Add Catalog APIs for loading stored procedures" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="j48782" url="https://issues.apache.org/jira/browse/SPARK-48782" title="SPARK-48782: Add support for loading stored procedures in catalogs" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="g400" url="https://github.com/apache/spark/blob/v4.0.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v4.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg's Spark 4 catalogs implement Spark's own `ProcedureCatalog`, while the Spark 3.5 module implements an Iceberg copy of that interface.<Ref name="basecat" /> The Iceberg docs therefore state that on Spark 4.0 procedures work natively, without the Iceberg SQL extensions, but that procedure names are case-sensitive there.<Ref name="docs" />
+
+Spark 4.1 added `SHOW PROCEDURES [FROM | IN catalog.namespace]` (SPARK-51350).<Ref name="j51350" url="https://issues.apache.org/jira/browse/SPARK-51350" title="SPARK-51350: Implement Show Procedures" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="g410" url="https://github.com/apache/spark/blob/v4.1.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg's Spark 4.1 catalog answers it by listing every registered procedure in the `system` namespace.<Ref name="basecat41" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/BaseCatalog.java" title="BaseCatalog.java (spark/v4.1 at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Procedures by job
+
+The "Added in" column is the first Iceberg release whose `SparkProcedures` registry contains the procedure, checked at each release tag from 0.11.0 to 1.12.0. Release 0.10.0 has no procedures.<Ref name="sp011" url="https://github.com/apache/iceberg/blob/apache-iceberg-0.11.0/spark3/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java" title="SparkProcedures.java (spark3 at apache-iceberg-0.11.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The descriptions follow the Iceberg 1.12.0 documentation.<Ref name="docs" />
+
+| Job | Procedure | What it does | Added in |
+|---|---|---|---|
+| Snapshot management | `rollback_to_snapshot` | Rolls the table back to a snapshot ID | 0.11.0 |
+| Snapshot management | `rollback_to_timestamp` | Rolls the table back to the snapshot that was current at a given time | 0.11.0 |
+| Snapshot management | `set_current_snapshot` | Sets the current snapshot, or a branch or tag (`ref`); the snapshot need not be an ancestor of the current state | 0.11.0 |
+| Snapshot management | `cherrypick_snapshot` | Creates a new snapshot from an existing append or dynamic overwrite snapshot, leaving the original in place | 0.11.0 |
+| Snapshot management | `publish_changes` | Publishes the snapshot staged under a write-audit-publish ID (`wap_id`) | 0.14.0 |
+| Snapshot management | `fast_forward` | Moves one branch forward to the latest snapshot of another | 1.4.0 |
+| Maintenance | `expire_snapshots` | Removes old snapshots and the files only they reference | 0.11.0 |
+| Maintenance | `remove_orphan_files` | Deletes files in the table location that no metadata references | 0.11.0 |
+| Maintenance | `rewrite_manifests` | Rewrites manifests to speed up scan planning | 0.11.0 |
+| Maintenance | `rewrite_data_files` | Compacts data files, with bin-pack or sort (including z-order) strategies | 0.13.0 |
+| Maintenance | `rewrite_position_delete_files` | Compacts position delete files and drops entries that point at data files no longer live | 1.3.0 |
+| Table migration | `snapshot` | Creates an Iceberg table that reads a source table's files without changing the source | 0.11.0 |
+| Table migration | `migrate` | Replaces a table with an Iceberg table that uses the source's data files (Avro, Parquet or ORC) | 0.11.0 |
+| Table migration | `add_files` | Adds files from a Hive or path-based table to an existing Iceberg table without moving them | 0.12.0 |
+| Table migration | `register_table` | Creates a catalog entry for an existing `metadata.json` file | 0.14.0 |
+| Metadata information | `ancestors_of` | Lists the live ancestor snapshot IDs of a snapshot | 0.13.0 |
+| Change data capture | `create_changelog_view` | Creates a view of the row-level changes between snapshots | 1.2.0 |
+| Statistics | `compute_table_stats` | Computes number-of-distinct-values statistics into a Puffin file | 1.8.0 |
+| Statistics | `compute_partition_stats` | Computes partition statistics, incrementally from the last partition statistics file | 1.10.0 |
+| Table replication | `rewrite_table_path` | Stages a copy of the table's metadata with an absolute path prefix replaced, as a starting point for copying the table elsewhere | 1.8.0 |
+
+<Ref name="sp012" url="https://github.com/apache/iceberg/blob/apache-iceberg-0.12.0/spark3/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java" title="SparkProcedures.java (spark3 at apache-iceberg-0.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sp013" url="https://github.com/apache/iceberg/blob/apache-iceberg-0.13.0/spark/v3.2/spark/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java" title="SparkProcedures.java (spark/v3.2 at apache-iceberg-0.13.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sp014" url="https://github.com/apache/iceberg/blob/apache-iceberg-0.14.0/spark/v3.3/spark/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java" title="SparkProcedures.java (spark/v3.3 at apache-iceberg-0.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sp120" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.2.0/spark/v3.3/spark/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java" title="SparkProcedures.java (spark/v3.3 at apache-iceberg-1.2.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sp130" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.3.0/spark/v3.4/spark/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java" title="SparkProcedures.java (spark/v3.4 at apache-iceberg-1.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sp140" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.4.0/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java" title="SparkProcedures.java (spark/v3.5 at apache-iceberg-1.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sp180" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.8.0/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java" title="SparkProcedures.java (spark/v3.5 at apache-iceberg-1.8.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sp1100" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java" title="SparkProcedures.java (spark/v3.5 at apache-iceberg-1.10.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The "Added in" release is when the procedure first appeared for the newest Spark version Iceberg supported at the time. A procedure is only available on a Spark version that the Iceberg release supports; for example, `compute_partition_stats` is registered in the Spark 3.5 and 4.0 modules of Iceberg 1.10.0 but not in its Spark 3.4 module.<Ref name="sp1100" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/spark/v3.4/spark/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java" title="SparkProcedures.java (spark/v3.4 at apache-iceberg-1.10.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> No procedure has been removed between 0.11.0 and 1.12.0.<Ref name="sp112" />
+
+## Choosing a procedure
+
+Several procedures look alike but differ in what they require:
+
+- **Rollback versus set current snapshot.** `rollback_to_snapshot` and `rollback_to_timestamp` move the table back along its own history, while `set_current_snapshot` can point the table at any snapshot or reference, including one that is not an ancestor of the current state.<Ref name="docs" />
+- **Cherry-pick versus publish.** Both create a new snapshot from an existing one and accept only append and dynamic overwrite snapshots; `cherrypick_snapshot` takes a snapshot ID and `publish_changes` takes the `wap_id` the snapshot was staged with.<Ref name="docs" /> For branch-based staging, `fast_forward` moves `main` to the head of an audit branch; see [Iceberg branching and tagging](/wiki/Iceberg_branching_and_tagging).
+- **Snapshot, migrate and add_files.** `snapshot` and `migrate` create a new Iceberg table from a source table, and `snapshot` leaves the source untouched; `add_files` imports files, or selected partitions, into an Iceberg table that already exists, creating metadata without moving the files.<Ref name="docs" />
+
+## Example
+
+A write-audit-publish flow with a branch, run on Spark 4.0 or later, or on Spark 3.5 with the Iceberg SQL extensions:<Ref name="docs" />
+
+```sql
+-- see the snapshot history
+CALL lake.system.ancestors_of('db.events');
+
+-- after validating the 'audit' branch, move main to it
+CALL lake.system.fast_forward('db.events', 'main', 'audit');
+
+-- undo the last change if it turns out to be wrong
+CALL lake.system.rollback_to_timestamp('db.events', TIMESTAMP '2026-12-01 00:00:00');
+```
+
+## See also
+
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+- [Iceberg Spark SQL extensions](/wiki/Iceberg_Spark_SQL_extensions)
+- [Iceberg changelog view](/wiki/Iceberg_changelog_view)
+- [Iceberg branching and tagging](/wiki/Iceberg_branching_and_tagging)
+- [Iceberg snapshot](/wiki/Iceberg_snapshot)
+- [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)
+
+## References
+
+<References />

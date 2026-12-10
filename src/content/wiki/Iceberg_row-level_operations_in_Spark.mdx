@@ -1,0 +1,99 @@
+---
+title: Iceberg row-level operations in Spark
+description: Iceberg row-level operations in Spark are the SQL DELETE, UPDATE and MERGE INTO commands on Apache Iceberg tables; per-command table properties choose between copy-on-write and merge-on-read and set the isolation level checked at commit.
+categories: [Concepts, Glossary terms, Apache Spark, Table formats]
+verified:
+  date: "2026-12-10"
+  against: the apache-iceberg-1.12.0 tag of apache/iceberg (TableProperties.java, SparkRowLevelOperationBuilder.java, SparkWrite.java, SparkPositionDeltaWrite.java, SparkWriteConf.java and IcebergSparkSessionExtensions.scala in spark/v3.5 and spark/v4.1, docs/spark-writes.md, docs/configuration.md, docs/spark-configuration.md), IcebergSparkSessionExtensions.scala for Spark 3.4 at apache-iceberg-1.4.0, SparkWriteConf.java at apache-iceberg-1.7.0 and 1.8.0, apache/iceberg PRs 11478 and 11561, and SPARK-35801 with its sub-tasks
+infobox:
+  type: concept
+  also_known_as: Iceberg DML in Spark; DELETE, UPDATE and MERGE INTO on Iceberg tables
+  field: Table formats; Spark SQL
+  key_parts: "write.delete.mode, write.update.mode, write.merge.mode; write.*.isolation-level; delete files or deletion vectors; metadata-only deletes"
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark runtime"
+  related: "[Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read), [Iceberg position delete](/wiki/Iceberg_position_delete), [Deletion vector](/wiki/Deletion_vector), [Iceberg write distribution modes](/wiki/Iceberg_write_distribution_modes)"
+navbox: true
+---
+
+**Iceberg row-level operations in Spark** are the SQL `DELETE FROM`, `UPDATE` and `MERGE INTO` commands run by [Apache Spark](/wiki/Apache_Spark) against [Apache Iceberg](/wiki/Apache_Iceberg) tables. Each command changes individual rows in files that are never modified in place, so Iceberg either rewrites the affected data files (copy-on-write) or writes delete records next to them (merge-on-read).<Ref name="writes" url="https://iceberg.apache.org/docs/latest/spark-writes/" title="Spark Writes (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="conf" url="https://iceberg.apache.org/docs/latest/configuration/" title="Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The choice is a table property per command, and a second property per command sets how strictly Iceberg checks for conflicting concurrent commits. The general tradeoff between the two strategies, across table formats, is on [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read).
+
+## The commands
+
+All three commands are written in ordinary Spark SQL:<Ref name="writes" />
+
+```sql
+DELETE FROM lake.db.orders WHERE order_date < DATE '2020-01-01';
+
+UPDATE lake.db.orders SET status = 'returned'
+WHERE order_id IN (SELECT order_id FROM lake.db.returns);
+
+MERGE INTO lake.db.orders t
+USING lake.db.order_updates s
+ON t.order_id = s.order_id
+WHEN MATCHED AND s.op = 'delete' THEN DELETE
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;
+```
+
+`MERGE INTO` fails if more than one source row matches the same target row. Spark 3.5 added `WHEN NOT MATCHED BY SOURCE`, which updates or deletes target rows that have no match in the source. Spark 4.0 added a DataFrame form, `DataFrame.mergeInto(...)`, through the `DataFrameWriterV2` API.<Ref name="writes" /> The Iceberg documentation recommends `MERGE INTO` over `INSERT OVERWRITE`, because it replaces only the affected files.<Ref name="writes" />
+
+## Copy-on-write or merge-on-read
+
+Three table properties choose the strategy, one per command:<Ref name="conf" /><Ref name="tp" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableProperties.java" title="TableProperties.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Property | Values | Default |
+|---|---|---|
+| `write.delete.mode` | `copy-on-write`, `merge-on-read` | `copy-on-write` |
+| `write.update.mode` | `copy-on-write`, `merge-on-read` | `copy-on-write` |
+| `write.merge.mode` | `copy-on-write`, `merge-on-read` | `copy-on-write` |
+
+Merge-on-read requires table format version 2 or later.<Ref name="conf" /> New tables have been created as version 2 by default since Iceberg 1.4.0.<Ref name="conf" />
+
+- **Copy-on-write.** Spark reads every data file that contains a matching row and writes a replacement file with the change applied; the commit swaps old files for new ones. The snapshot summary field `spark.delete.num-copied-rows` (and `spark.update.num-copied-rows`) counts the unchanged rows that had to be rewritten; these summary fields are written only with Spark 4.2 and later.<Ref name="writes" />
+- **Merge-on-read.** Spark writes the changed rows as new data files and marks the old rows as deleted with delete records, leaving the existing data files in place. On a format version 2 table the records are [position deletes](/wiki/Iceberg_position_delete). On a version 3 table Spark writes [deletion vectors](/wiki/Deletion_vector) in Puffin files instead.<Ref name="wconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkWriteConf.java" title="SparkWriteConf.java (apache-iceberg-1.12.0, Spark 4.1 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Writing deletion vectors for v3 tables arrived in Iceberg 1.8.0 (PR 11561).<Ref name="pr11561" url="https://github.com/apache/iceberg/pull/11561" title="Spark: Write DVs for V3 MoR tables (#11561)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" />
+
+Spark's merge-on-read path in Iceberg produces position-based deletes, not [equality deletes](/wiki/Iceberg_equality_delete): the Spark 4.1 module of Iceberg 1.12.0 has no equality delete writer.<Ref name="deltawrite" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkPositionDeltaWrite.java" title="SparkPositionDeltaWrite.java (apache-iceberg-1.12.0, Spark 4.1 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> For position delete files, `write.delete.granularity` controls whether one delete file covers a whole partition or one data file. The table property is documented with default `partition`, but Spark's write path has used `file` as its default since Iceberg 1.8.0 (PR 11478), and the write option `delete-granularity` overrides it per write.<Ref name="conf" /><Ref name="sparkconf" url="https://iceberg.apache.org/docs/latest/spark-configuration/" title="Spark Configuration (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr11478" url="https://github.com/apache/iceberg/pull/11478" title="Spark: Change Delete granularity to file for Spark 3.5 (#11478)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" />
+
+```sql
+ALTER TABLE lake.db.orders SET TBLPROPERTIES (
+  'write.delete.mode' = 'merge-on-read',
+  'write.update.mode' = 'merge-on-read',
+  'write.merge.mode'  = 'merge-on-read'
+);
+```
+
+Merge-on-read tables accumulate delete records that every read must apply. Compaction with the `rewrite_data_files` and `rewrite_position_delete_files` procedures folds them back into data files; see [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures).
+
+## Metadata-only deletes
+
+When a `DELETE FROM` filter matches whole partitions, Iceberg commits a delete that only removes files from table metadata, without reading or writing any data. When the filter matches only some rows of a file, the configured row-level mode applies.<Ref name="writes" />
+
+## Isolation levels
+
+Row-level commands commit optimistically. At commit time Iceberg checks whether concurrent commits since the command's starting snapshot conflict with it, and the check depends on three properties, `write.delete.isolation-level`, `write.update.isolation-level` and `write.merge.isolation-level`, each `serializable` (the default) or `snapshot`.<Ref name="conf" /><Ref name="tp" />
+
+In the 1.12.0 Spark source, both levels make the commit fail if a concurrent commit deleted or replaced files that the command read, or added conflicting delete files. `serializable` also fails the commit if a concurrent commit added data files that match the command's condition, which `snapshot` allows.<Ref name="sparkwrite" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkWrite.java" title="SparkWrite.java (apache-iceberg-1.12.0, Spark 4.1 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="deltawrite" /> See [Serializable isolation](/wiki/Serializable_isolation), [Snapshot isolation](/wiki/Snapshot_isolation) and [Optimistic concurrency control](/wiki/Optimistic_concurrency_control).
+
+## Which Spark versions plan the commands
+
+Spark planned row-level commands for [Data Source V2](/wiki/Data_Source_V2) tables in stages, under the SPIP SPARK-35801: `DELETE` for sources that rewrite groups of rows in Spark 3.3.0 (SPARK-38085), `DELETE` for sources that write deltas in Spark 3.4.0 (SPARK-40550), and `UPDATE` and `MERGE` for both kinds in Spark 3.5.0 (SPARK-43975, SPARK-43963, SPARK-43324, SPARK-43885).<Ref name="spip" url="https://issues.apache.org/jira/browse/SPARK-35801" title="SPARK-35801: SPIP: Row-level operations in Data Source V2" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Before Spark 3.5, Iceberg's [Spark SQL extensions](/wiki/Iceberg_Spark_SQL_extensions) supplied the missing rewrite rules: the Spark 3.4 module of Iceberg 1.4.0 injects rules such as `RewriteUpdateTable` and `RewriteMergeIntoTable`.<Ref name="ext34" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.4.0/spark/v3.4/spark-extensions/src/main/scala/org/apache/iceberg/spark/extensions/IcebergSparkSessionExtensions.scala" title="IcebergSparkSessionExtensions.scala (apache-iceberg-1.4.0, Spark 3.4 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> In Iceberg 1.12.0, the Spark 3.5 module's extensions only add rules for [row lineage](/wiki/Iceberg_row_lineage) on `UPDATE` and `MERGE`, and the Spark 4.1 module's extensions add no rule for these commands.<Ref name="ext35" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v3.5/spark-extensions/src/main/scala/org/apache/iceberg/spark/extensions/IcebergSparkSessionExtensions.scala" title="IcebergSparkSessionExtensions.scala (apache-iceberg-1.12.0, Spark 3.5 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="ext41" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark-extensions/src/main/scala/org/apache/iceberg/spark/extensions/IcebergSparkSessionExtensions.scala" title="IcebergSparkSessionExtensions.scala (apache-iceberg-1.12.0, Spark 4.1 module)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Iceberg 1.12.0 documentation still lists the extensions as required for `MERGE INTO`, `UPDATE` and row-level `DELETE`, so configuring `spark.sql.extensions` remains the documented setup.<Ref name="writes" />
+
+## Shuffles before the write
+
+Row-level writes have their own distribution properties, `write.delete.distribution-mode`, `write.update.distribution-mode` and `write.merge.distribution-mode`, which decide how Spark shuffles the rewritten rows or delete records before writing them.<Ref name="conf" /> Their defaults are on [Iceberg write distribution modes](/wiki/Iceberg_write_distribution_modes).
+
+## See also
+
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Iceberg position delete](/wiki/Iceberg_position_delete)
+- [Iceberg equality delete](/wiki/Iceberg_equality_delete)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+- [Iceberg write distribution modes](/wiki/Iceberg_write_distribution_modes)
+- [Delta Lake MERGE](/wiki/Delta_Lake_MERGE)
+
+## References
+
+<References />

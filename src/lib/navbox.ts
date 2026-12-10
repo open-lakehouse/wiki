@@ -94,6 +94,26 @@ export const NAVBOX: ReadonlyArray<{ group: string; links: readonly NavLink[] }>
     ],
   },
   {
+    group: "Iceberg with Spark",
+    links: [
+      ["Iceberg Spark runtime", "Spark runtime"],
+      ["SparkCatalog and SparkSessionCatalog (Iceberg)", "SparkCatalog and SparkSessionCatalog"],
+      ["Iceberg Spark SQL extensions", "SQL extensions"],
+      ["Iceberg Spark configuration", "Configuration"],
+      ["Iceberg REST catalog with Spark", "REST catalog with Spark"],
+      ["Iceberg with Spark Connect", "Spark Connect"],
+      ["Iceberg write distribution modes", "Write distribution modes"],
+      ["Iceberg row-level operations in Spark", "Row-level operations"],
+      ["Iceberg Structured Streaming source and sink", "Structured Streaming"],
+      ["Iceberg changelog view", "Changelog view"],
+      ["Iceberg incremental reads in Spark", "Incremental reads"],
+      "Storage-partitioned join",
+      ["Iceberg vectorized reads in Spark", "Vectorized reads"],
+      ["Iceberg metadata columns in Spark", "Metadata columns"],
+      ["Iceberg Spark procedures", "Procedures"],
+    ],
+  },
+  {
     group: "Delta Lake in depth",
     links: [
       ["Delta Lake transaction log", "Transaction log"],

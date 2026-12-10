@@ -1,0 +1,113 @@
+---
+title: SparkCatalog and SparkSessionCatalog (Iceberg)
+description: SparkCatalog and SparkSessionCatalog are the two classes Apache Iceberg provides to register Iceberg catalogs in Apache Spark. SparkCatalog is a standalone Iceberg catalog; SparkSessionCatalog wraps Spark's built-in spark_catalog and adds Iceberg tables to it.
+categories: [Concepts, Glossary terms, Apache Spark, Catalogs, Table formats]
+verified:
+  date: "2026-12-10"
+  against: SparkCatalog.java, SparkSessionCatalog.java and BaseCatalog.java in spark/v4.1 and core CatalogUtil.java at the apache-iceberg-1.12.0 tag; docs/docs/spark-configuration.md, spark-ddl.md and spark-queries.md at the same tag; SPARK-54760
+infobox:
+  type: concept
+  also_known_as: Iceberg Spark catalog, Iceberg session catalog
+  field: Data catalogs, table formats
+  key_parts: Catalog class, type or catalog-impl, uri, warehouse, cache settings, table defaults and overrides
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark integration"
+  related: "[Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Hive Metastore](/wiki/Hive_Metastore), [Iceberg Spark runtime](/wiki/Iceberg_Spark_runtime)"
+navbox: true
+---
+
+**SparkCatalog** and **SparkSessionCatalog** are the two classes that [Apache Iceberg](/wiki/Apache_Iceberg) provides to register Iceberg catalogs in [Apache Spark](/wiki/Apache_Spark). `org.apache.iceberg.spark.SparkCatalog` is a standalone catalog that serves only Iceberg tables from one underlying Iceberg catalog, such as a [Hive Metastore](/wiki/Hive_Metastore) or an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog). `org.apache.iceberg.spark.SparkSessionCatalog` replaces Spark's built-in `spark_catalog`, serves Iceberg tables itself and hands every other table to the built-in catalog.<Ref name="conf" url="https://iceberg.apache.org/docs/1.12.0/spark-configuration/" title="Spark Configuration (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Both are plugins of Spark's [catalog plugin API](</wiki/Catalog_plugin_API_(Spark)>) and ship in the [Iceberg Spark runtime](/wiki/Iceberg_Spark_runtime).
+
+## How a catalog is configured
+
+A Spark catalog is created by setting `spark.sql.catalog.<name>` to an implementation class; the catalog's own options sit under the same prefix.<Ref name="conf" /> For an Iceberg catalog, the most important option chooses the underlying Iceberg catalog, either with `type` or with `catalog-impl`:
+
+| `type` value | Iceberg catalog class loaded |
+|---|---|
+| `hive` | `org.apache.iceberg.hive.HiveCatalog` |
+| `hadoop` | `org.apache.iceberg.hadoop.HadoopCatalog` |
+| `rest` | `org.apache.iceberg.rest.RESTCatalog` |
+| `glue` | `org.apache.iceberg.aws.glue.GlueCatalog` |
+| `jdbc` | `org.apache.iceberg.jdbc.JdbcCatalog` |
+| `nessie` | `org.apache.iceberg.nessie.NessieCatalog` |
+
+The mapping is in `CatalogUtil.buildIcebergCatalog`, which in 1.12.0 also accepts `bigquery`. If neither `type` nor `catalog-impl` is set, the Hive catalog is loaded; if both are set, catalog creation fails with an error.<Ref name="cu" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/CatalogUtil.java" title="CatalogUtil.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> `catalog-impl` names any class that implements Iceberg's `Catalog` interface, which is how third-party catalogs are plugged in.<Ref name="conf" />
+
+Other common options, from the Iceberg Spark configuration page:<Ref name="conf" />
+
+| Option (after `spark.sql.catalog.<name>.`) | Meaning |
+|---|---|
+| `uri` | Hive Metastore URI (`thrift://host:port`) for `type=hive`, or service URL for `type=rest` |
+| `warehouse` | Base path of the warehouse directory |
+| `io-impl` | A custom `FileIO` implementation |
+| `default-namespace` | The default current namespace for the catalog |
+| `cache-enabled` | Whether the catalog caches loaded tables (default `true`) |
+| `cache.expiration-interval-ms` | How long cached entries live (default 30000); `-1` never expires them and `0` disables caching |
+| `table-default.<key>` | A table property set on new tables unless the user sets it |
+| `table-override.<key>` | A table property forced on new tables; users cannot override it |
+| `hadoop.<key>` | A Hadoop configuration value for this catalog only, taking precedence over `spark.hadoop.*` |
+
+Catalog-specific options, such as REST authentication or storage credentials, are passed under the same prefix and handed to the underlying Iceberg catalog.<Ref name="conf" />
+
+## SparkCatalog
+
+`SparkCatalog` wraps one Iceberg catalog and exposes it to Spark under the configured name, so `hive_prod.db.events` loads table `db.events` from the catalog `hive_prod`.<Ref name="conf" /> In the 1.12.0 source, its base class implements Spark's `StagingTableCatalog`, `SupportsNamespaces`, `ViewCatalog`, `SupportsFunctions` and `ProcedureCatalog` interfaces, which is why a `SparkCatalog` can run atomic `CREATE TABLE ... AS SELECT`, serve Iceberg views, Iceberg SQL functions in the `system` namespace and `CALL` procedures.<Ref name="base" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/BaseCatalog.java" title="BaseCatalog.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="ddl" url="https://iceberg.apache.org/docs/1.12.0/spark-ddl/" title="Spark DDL (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+A `SparkCatalog` of `type=hive` loads only Iceberg tables. Parquet, ORC or other non-Iceberg tables in the same metastore are not visible through it; the Iceberg documentation points to the session catalog for that case.<Ref name="conf" />
+
+## SparkSessionCatalog
+
+`spark_catalog` is the name of Spark's built-in session catalog, the one used for unqualified table names and for tables tracked by Spark's own Hive Metastore integration. Setting `spark.sql.catalog.spark_catalog` to `org.apache.iceberg.spark.SparkSessionCatalog` makes Iceberg a wrapper around that built-in catalog.<Ref name="conf" /> The class implements Spark's `CatalogExtension` interface, which gives it a reference to the built-in catalog it wraps.<Ref name="ssc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkSessionCatalog.java" title="SparkSessionCatalog.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The delegation rules in the 1.12.0 source are:<Ref name="ssc" />
+
+- **Loading a table:** it first asks the Iceberg catalog; if that reports no such table, it asks the built-in catalog.
+- **Creating a table:** it creates an Iceberg table when the table's `provider` property is `iceberg` or missing, and otherwise passes the request to the built-in catalog. The options `parquet-enabled`, `avro-enabled` and `orc-enabled` (all `false` by default) make it create Iceberg tables for those providers too.
+- **Dropping a table:** it tries the Iceberg catalog, then the built-in catalog.
+- **Hive Metastore URI:** with `type=hive`, a `uri` that differs from the Spark session's `hive.metastore.uris` is rejected with an "Inconsistent Hive metastore URIs" error.
+
+Some features behave differently through the session catalog. `CREATE TABLE ... AS SELECT` and `REPLACE TABLE ... AS SELECT` work but are not atomic with `SparkSessionCatalog`, while they are atomic with `SparkCatalog`.<Ref name="ddl" /> Iceberg's SQL functions, such as `system.bucket` and `system.iceberg_version`, cannot be called through `spark_catalog` in Spark versions before 4.2.0, because Spark's session catalog did not support V2 functions until SPARK-54760; the documentation's workaround is a separate `SparkCatalog`.<Ref name="queries" url="https://iceberg.apache.org/docs/1.12.0/spark-queries/" title="Spark Queries (Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="spark54760" url="https://issues.apache.org/jira/browse/SPARK-54760" title="SPARK-54760: DelegatingCatalogExtension supports both V1 and V2 functions" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## SparkCatalog and SparkSessionCatalog compared
+
+|  | `SparkCatalog` | `SparkSessionCatalog` |
+|---|---|---|
+| **Registered as** | Any name, such as `lake` | `spark_catalog` |
+| **Tables served** | Iceberg tables only<Ref name="conf" /> | Iceberg tables, plus all other tables through the built-in catalog<Ref name="conf" /> |
+| **Atomic CTAS and RTAS** | Yes<Ref name="ddl" /> | No; CTAS and RTAS work but are not atomic<Ref name="ddl" /> |
+| **Iceberg SQL functions (`system.*`)** | Yes<Ref name="queries" /> | Not before Spark 4.2.0<Ref name="queries" /> |
+| **Typical use** | A dedicated Iceberg catalog, such as a REST or Glue catalog | Adding Iceberg to an existing Hive Metastore setup where Iceberg and non-Iceberg tables share names |
+
+## Example
+
+A Spark configuration with both classes: Iceberg added to the built-in Hive-backed catalog, and a separate REST catalog named `lake`. The property names follow the Iceberg 1.12.0 documentation.<Ref name="conf" />
+
+```properties
+spark.sql.catalog.spark_catalog       org.apache.iceberg.spark.SparkSessionCatalog
+spark.sql.catalog.spark_catalog.type  hive
+
+spark.sql.catalog.lake                org.apache.iceberg.spark.SparkCatalog
+spark.sql.catalog.lake.type           rest
+spark.sql.catalog.lake.uri            http://localhost:8181
+spark.sql.catalog.lake.table-default.format-version  2
+```
+
+```sql
+SELECT * FROM db.legacy_parquet_table;   -- built-in catalog, through SparkSessionCatalog
+SELECT * FROM lake.sales.orders;         -- Iceberg REST catalog
+USE lake.sales;
+SHOW CURRENT NAMESPACE;
+```
+
+## See also
+
+- [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)
+- [Iceberg Spark runtime](/wiki/Iceberg_Spark_runtime)
+- [Iceberg Spark SQL extensions](/wiki/Iceberg_Spark_SQL_extensions)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Iceberg REST catalog with Spark](/wiki/Iceberg_REST_catalog_with_Spark)
+- [Hive Metastore](/wiki/Hive_Metastore)
+- [Data catalog](/wiki/Data_catalog)
+
+## References
+
+<References />
