@@ -1,0 +1,96 @@
+---
+title: Shuffle-free single-task execution
+description: In Apache Spark 4.3.0 and later, shuffle-free single-task execution is an opt-in optimization that runs a small query over one small file or local relation in a single task, removing the shuffle Spark would otherwise put before a sort, aggregation, window or limit.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: SPARK-57851 in the ASF JIRA; apache/spark commit f521d01 and PR 56928; the v4.3.0 tag of apache/spark (SQLConf.scala, MarkSingleTaskExecution.scala, DataSourceScanExec.scala); the Spark 4.3.0 release notes
+infobox:
+  type: concept
+  also_known_as: "Single-task execution, `MarkSingleTaskExecution`, `spark.sql.optimizer.singleTaskExecution.enabled`"
+  field: Query optimization
+  introduced: Apache Spark 4.3.0 (SPARK-57851)
+  key_parts: "`MarkSingleTaskExecution` optimizer rule, `SinglePartition` output partitioning, `EnsureRequirements`"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Shuffle](/wiki/Shuffle), [Project Feather (Apache Spark)](</wiki/Project_Feather_(Apache_Spark)>), [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark), [Local repartition (Spark)](</wiki/Local_repartition_(Spark)>)"
+navbox: true
+---
+
+<Status state="active" since="Apache Spark 4.3.0">Added in Spark 4.3.0 and off by default (`spark.sql.optimizer.singleTaskExecution.enabled` is `false`). It is not deprecated or marked experimental; the per-operator settings are internal.<Ref name="j57851" url="https://issues.apache.org/jira/browse/SPARK-57851" title="SPARK-57851: Shuffle-free single-task execution for small queries" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /></Status>
+
+In [Apache Spark](/wiki/Apache_Spark) 4.3.0 and later, **shuffle-free single-task execution** is an opt-in optimization that runs a small query over one small file or local relation in a single task. It removes the [shuffle](/wiki/Shuffle) that Spark would otherwise put before a sort, aggregation, window or limit.<Ref name="rule" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/MarkSingleTaskExecution.scala" title="MarkSingleTaskExecution.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> For a small query, the fixed costs of a shuffle (scheduling a second stage, serializing rows and moving them between tasks) can take more time than the work itself. When the input already fits in one partition, the shuffle is not needed for a correct result.<Ref name="pr" url="https://github.com/apache/spark/pull/56928" title="[SPARK-57851][SQL] Shuffle-free single-task execution for small queries" publisher="GitHub (apache/spark)" accessDate="2026-12-10" /> The feature is one part of [Project Feather](</wiki/Project_Feather_(Apache_Spark)>).<Ref name="j57851" />
+
+## Why does a small query shuffle?
+
+An aggregation, a global sort or a window needs its input partitioned in a particular way: all rows with the same key in one task, or all rows in one ordered range. The physical planning rule `EnsureRequirements` compares what each operator needs with what its child provides, and inserts an exchange (a shuffle) where they differ.<Ref name="rule" /> A file scan of a table that is not bucketed reports an unknown partitioning,<Ref name="scan" /> so even a query over one small file gets a shuffle before its aggregation, and the job runs as two [stages](/wiki/Job,_stage_and_task).
+
+Single-task execution changes what the scan reports. A marked scan reports `SinglePartition`, which already satisfies the operators above it, so `EnsureRequirements` adds no exchange.<Ref name="rule" />
+
+## Which plans qualify?
+
+The optimizer rule `MarkSingleTaskExecution` runs in the last optimizer batch, so it sees the final logical plan.<Ref name="pr" /> It marks a plan only when all of the following hold:<Ref name="rule" />
+
+- **One leaf.** The plan reads one file-based relation (`LogicalRelation`) or one in-memory `LocalRelation`. Joins are not supported, so a plan with two leaves does not qualify.
+- **Only supported operators above it.** Projections, filters and object (de)serialization are always allowed. The shuffle-inducing operators are each allowed when their setting is on: aggregation (which includes `DISTINCT`, rewritten to an aggregation earlier), expand (used by `GROUPING SETS`, `ROLLUP` and `CUBE`), limit and offset, sort, and window.
+- **No excluded expressions.** Python UDFs and UDTFs, scalar, `EXISTS`, `IN` and lateral subqueries, table arguments of table-valued functions, and user-defined aggregate functions make the plan ineligible.
+- **No explicit leaf parallelism.** If `spark.sql.leafNodeDefaultParallelism` is set, the rule does nothing, because that setting states how many partitions scans should produce.
+
+The physical scan then checks the size of its input:
+
+| Leaf | Condition (defaults) | Source |
+|---|---|---|
+| File scan | Number of files between `minNumFiles` (1) and `maxNumFiles` (1), and total size between `minNumBytes` (1) and `spark.sql.files.maxPartitionBytes` (128 MB) | <Ref name="scan" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala" title="DataSourceScanExec.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sqlconf" /> |
+| Local relation | Number of rows between `localTableScan.minRows` (1) and `localTableScan.threshold` (1000) | <Ref name="rule" /><Ref name="sqlconf" /> |
+
+With the defaults, a file scan qualifies only when it reads exactly one non-empty file that is no larger than one file partition. If the estimate is wrong and the scan would produce more than one partition at run time, it coalesces its input to one partition, so the result stays correct.<Ref name="pr" />
+
+`UNION` is not handled by this rule; the existing internal setting `spark.sql.unionOutputPartitioning` already lets a union keep the partitioning of its children.<Ref name="j57851" />
+
+## Configuration
+
+All settings are under `spark.sql.optimizer.singleTaskExecution.` and were added in Spark 4.3.0.<Ref name="sqlconf" />
+
+| Setting | Default | Internal? | Meaning |
+|---|---|---|---|
+| `enabled` | `false` | No | Turns the optimization on |
+| `aggregation`, `expand`, `limitOffset`, `sort`, `window` | Same as `enabled` | Yes | Allow each shuffle-inducing operator above the scan |
+| `maxNumFiles` | `1` | Yes | Most files a scan may read |
+| `minNumFiles` | `1` | Yes | Fewest files a scan may read |
+| `minNumBytes` | `1` | Yes | Smallest total input size, in bytes |
+| `localTableScan.minRows` | `1` | Yes | Fewest rows in a local relation |
+| `localTableScan.threshold` | `1000` | Yes | Most rows in a local relation |
+
+The JIRA describes all of the settings as internal. In the released 4.3.0 source, the main `enabled` switch is a public setting and the others are internal.<Ref name="j57851" /><Ref name="sqlconf" /> The Spark 4.3.0 release notes list the feature under "Faster queries on small data" and name `spark.sql.optimizer.singleTaskExecution.enabled` as the switch.<Ref name="rel430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Example
+
+```python
+spark.conf.set("spark.sql.optimizer.singleTaskExecution.enabled", "true")
+
+df = spark.read.parquet("/data/small/orders.parquet")   # one file, under 128 MB
+df.groupBy("status").count().orderBy("status").explain()
+```
+
+With the setting off, the physical plan has an `Exchange hashpartitioning` before the final aggregation and an `Exchange rangepartitioning` before the sort. With it on, and the file within the limits, neither exchange appears, and the query runs as one task.<Ref name="rule" />
+
+## Relation to local mode
+
+The rule does not check whether Spark runs in [local mode](/wiki/Spark_local_mode); it applies wherever a plan and its input qualify.<Ref name="rule" /> It is aimed at small, low-latency queries, which is the case Project Feather targets on a laptop.<Ref name="pr" /> A related piece of Project Feather, [local repartition](</wiki/Local_repartition_(Spark)>), takes the other approach: it keeps the shuffle but replaces shuffle files with in-memory queues, and it is not in a release yet.
+
+## Limitations
+
+- Only one input; joins are left for future work.<Ref name="j57851" />
+- With the default limits, only scans of a single file qualify, so a table stored as many small files does not.<Ref name="scan" /><Ref name="sqlconf" />
+- Running in one task means using one core. The rule is limited to small inputs so that this does not slow queries down. Its source calls the matching "deliberately strict and conservative" to avoid regressions.<Ref name="rule" />
+
+## See also
+
+- [Shuffle](/wiki/Shuffle)
+- [Project Feather (Apache Spark)](</wiki/Project_Feather_(Apache_Spark)>)
+- [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark)
+- [Local repartition (Spark)](</wiki/Local_repartition_(Spark)>)
+- [Adaptive Query Execution](/wiki/Adaptive_Query_Execution)
+
+## References
+
+<References />
