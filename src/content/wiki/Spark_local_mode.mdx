@@ -1,0 +1,95 @@
+---
+title: Spark local mode
+description: In Apache Spark, local mode runs a whole application in one JVM on one machine, with the driver and a single in-process executor that runs tasks on worker threads; it is selected with a master URL such as local or local[*].
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (docs/submitting-applications.md, docs/configuration.md, docs/rdd-programming-guide.md, core SparkContext.scala, LocalSchedulerBackend.scala, TaskSchedulerImpl.scala, Utils.scala)
+infobox:
+  type: concept
+  also_known_as: "`local`, `local[K]`, `local[*]`, `local[K,F]`"
+  field: Distributed data processing
+  key_parts: One JVM, driver, one in-process executor, worker threads, `LocalSchedulerBackend`
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Driver (Apache Spark)](</wiki/Driver_(Apache_Spark)>), [Executor](/wiki/Executor), [Spark on a laptop](/wiki/Spark_on_a_laptop), [Single-node vs cluster Spark configuration](/wiki/Single-node_vs_cluster_Spark_configuration)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark), **local mode** runs a whole application in one Java virtual machine (JVM) on one machine: the [driver](</wiki/Driver_(Apache_Spark)>) and a single in-process [executor](/wiki/Executor) that runs tasks on worker threads. It is selected with a master URL that starts with `local`, such as `local` or `local[*]`.<Ref name="submit" url="https://github.com/apache/spark/blob/v4.3.0/docs/submitting-applications.md" title="Submitting Applications (docs/submitting-applications.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Local mode needs no cluster manager, so it is how Spark usually runs on a laptop, in unit tests and in notebooks. The same program can later be submitted to a cluster by changing the master URL.
+
+## Master URLs
+
+| Master URL | Meaning |
+|---|---|
+| `local` | One worker thread, so no parallelism |
+| `local[K]` | K worker threads |
+| `local[*]` | As many worker threads as the machine has logical cores |
+| `local[K,F]` | K worker threads, and a task may fail F times |
+| `local[*,F]` | One thread per logical core, and F allowed task failures |
+| `local-cluster[N,C,M]` | For unit tests only: emulates a cluster of N workers with C cores and M MiB of memory each |
+
+<small>Source: Submitting Applications, Spark 4.3.0.<Ref name="submit" /></small>
+
+`local[*]` counts cores with the JVM's `Runtime.availableProcessors()`, and `local[K]` uses exactly K threads.<Ref name="sc" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/SparkContext.scala" title="SparkContext.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## How local mode runs tasks
+
+In local mode, `SparkContext` creates the usual `TaskSchedulerImpl`, marked as local, and a `LocalSchedulerBackend` instead of a backend that talks to a cluster manager.<Ref name="sc" /> The backend creates one `Executor` object inside the driver JVM, with the executor ID `driver`, and gives it as many cores as the master URL asks for. Each finished task frees its cores, and the backend then offers them to the scheduler again.<Ref name="lsb" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/local/LocalSchedulerBackend.scala" title="LocalSchedulerBackend.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The rest of the engine is unchanged. The [DAG scheduler](</wiki/Directed_acyclic_graph_(Spark)>) still cuts each job into stages at shuffle boundaries, a stage still runs one task per [partition](/wiki/Partition), and a [shuffle](/wiki/Shuffle) still writes and reads shuffle files, here on local disk in `spark.local.dir` (default `/tmp`).<Ref name="config" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Because the plan is the same, local mode is a faithful test of a job's logic, but its timing does not include network transfer or the start-up of executor processes.
+
+## What differs from a cluster
+
+| Aspect | Local mode | Cluster (standalone, YARN, Kubernetes) |
+|---|---|---|
+| **Processes** | One JVM holds the driver and the executor<Ref name="lsb" /> | One driver process and one or more executor processes<Ref name="cluster" url="https://github.com/apache/spark/blob/v4.3.0/docs/cluster-overview.md" title="Cluster Mode Overview (docs/cluster-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| **Task slots** | The thread count in the master URL | Executor cores divided by `spark.task.cpus`<Ref name="config" /> |
+| **Task retries** | One attempt per task (`local`, `local[K]`); `local[K,F]` sets the limit to F<Ref name="sc" /> | `spark.task.maxFailures`, default 4<Ref name="config" /> |
+| **Default parallelism** (`spark.default.parallelism` for `parallelize`) | Number of cores on the machine | Total executor cores, or 2 if larger<Ref name="config" /> |
+| **Dynamic allocation** | Not used, even if `spark.dynamicAllocation.enabled` is true<Ref name="utils" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/util/Utils.scala" title="Utils.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Available on standalone, YARN and Kubernetes |
+| **Speculative execution** | Not started, even if `spark.speculation` is true<Ref name="tsi" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala" title="TaskSchedulerImpl.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> | Off by default; available<Ref name="config" /> |
+| **Custom resources (GPUs)** | Not supported<Ref name="lsb" /><Ref name="config" /> | Supported through resource scheduling<Ref name="config" /> |
+| **Memory** | The driver JVM heap, set with `spark.driver.memory` before the JVM starts<Ref name="config" /> | Each executor's heap, `spark.executor.memory` |
+
+The memory row has a practical consequence. Spark sizes its unified memory region from the heap of the JVM it runs in.<Ref name="umm" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/memory/UnifiedMemoryManager.scala" title="UnifiedMemoryManager.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> In local mode that JVM is the driver, so the heap is set by `spark.driver.memory` (default `1g`). In client mode, which includes a local `pyspark` shell or script, this setting must be given on the command line or in the properties file, because the driver JVM has already started when application code sets a `SparkConf`.<Ref name="config" /> See [Spark memory management](/wiki/Spark_memory_management).
+
+Closures behave differently too. The RDD programming guide warns that code which mutates a driver variable inside `foreach` may appear to work in local mode, where the task can run in the same JVM as the driver, and then fail to update it on a cluster.<Ref name="rddguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Driver-only execution
+
+Every task in local mode runs in the driver process, so "driver-only execution" describes local mode as a whole. It is different from the case on a cluster where work runs in the driver because the code is not distributed, such as Python code that calls `collect()` and then processes the rows in pandas. In local mode the work is still split into tasks and scheduled, just onto threads of the same JVM.<Ref name="lsb" />
+
+Because the scheduler, the shuffle and the task lifecycle are the same, local mode still pays their fixed costs, which dominate small queries. Reducing those costs on one machine is the goal of [Project Feather](</wiki/Project_Feather_(Apache_Spark)>); see [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark).
+
+## local-cluster mode
+
+`local-cluster[N,C,M]` is a separate mode for Spark's own tests. It starts a standalone master and N workers inside the driver JVM, and the workers launch executors in separate JVMs, so tests can exercise remote shuffle fetches and executor failure on one machine. Spark checks that the executor memory fits in M MiB per worker.<Ref name="sc" /><Ref name="lsc" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/LocalSparkCluster.scala" title="LocalSparkCluster.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The documentation states that it is only for unit tests.<Ref name="submit" />
+
+## Example
+
+```bash
+# Four worker threads, 4 GiB of heap for the single JVM
+spark-submit --master "local[4]" --driver-memory 4g app.py
+```
+
+```python
+from pyspark.sql import SparkSession
+
+spark = (SparkSession.builder
+         .master("local[*]")
+         .appName("local-test")
+         .getOrCreate())
+print(spark.sparkContext.defaultParallelism)  # number of logical cores
+```
+
+## See also
+
+- [Spark on a laptop](/wiki/Spark_on_a_laptop)
+- [Single-node vs cluster Spark configuration](/wiki/Single-node_vs_cluster_Spark_configuration)
+- [Driver (Apache Spark)](</wiki/Driver_(Apache_Spark)>)
+- [Executor](/wiki/Executor)
+- [Project Feather (Apache Spark)](</wiki/Project_Feather_(Apache_Spark)>)
+
+## References
+
+<References />
