@@ -1,0 +1,97 @@
+---
+title: Apache Spark 4.3
+description: Apache Spark 4.3 is the feature release of Apache Spark published on 2026-10-30 as version 4.3.0. It is the first release on the quarterly feature cadence and adds stateful queries in Real-Time Mode and SCD Type 2 in Auto CDC.
+categories: [Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 release notes, the Spark news page, the Versioning Policy page (spark.apache.org and apache/spark-website), the v4.3.0 tag of apache/spark (docs/sql-migration-guide.md, docs/core-migration-guide.md, docs/streaming/ss-migration-guide.md, python/docs/source/migration_guide/pyspark_upgrade.rst, SQLConf.scala, the Python Auto CDC API), and the JIRA status and fix versions of the SPARK keys cited on this page
+infobox:
+  type: software
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation)"
+  initial_release: "4.3.0 (2026-10-30)"
+  latest_release: "4.3.0"
+  latest_release_date: "2026-10-30"
+  type_of: Distributed data processing engine (release line)
+  license: Apache License 2.0
+  website: "[spark.apache.org](https://spark.apache.org)"
+navbox: true
+---
+
+**Apache Spark 4.3** is the feature release of [Apache Spark](/wiki/Apache_Spark) published as version 4.3.0 on 30 October 2026.<Ref name="news" url="https://spark.apache.org/news/index.html" title="News (Apache Spark)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It is the fourth release of the 4.x line and the first feature release on the quarterly cadence set by the [versioning policy](/wiki/Spark_release_cadence_and_support_policy).<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="versioning" url="https://spark.apache.org/versioning-policy.html" title="Versioning Policy (Apache Spark)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The release adds stateful queries to [Real-time mode](</wiki/Real-time_mode_(Structured_Streaming)>), SCD Type 2 to Auto CDC in [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), and several SQL and Spark Connect features.<Ref name="r430" />
+
+## Release status
+
+As of 10 December 2026, 4.3.0 is the newest feature release of the 4.x line. The news page lists maintenance releases 4.2.1, 4.1.4 and 4.0.5 on 27 October 2026, three days before 4.3.0. It lists no 4.3 maintenance release yet.<Ref name="news" /> The policy page gives a proposed timeline for the next feature release, 4.4, with a first release candidate by 7 December 2026. The news page lists no 4.4 release as of 10 December 2026.<Ref name="versioning" /> The release line history and older releases are in [Apache Spark](/wiki/Apache_Spark#History).
+
+## Real-Time Mode and stateful queries
+
+Real-Time Mode runs stateful queries in 4.3. Streaming aggregation (SPARK-58635), `dropDuplicates` (SPARK-58508) and `transformWithState` in Scala and Java (SPARK-57228) now run in this mode, with end-to-end latency that the release notes put on the order of 100 milliseconds.<Ref name="r430" /><Ref name="j58635" url="https://issues.apache.org/jira/browse/SPARK-58635" title="SPARK-58635: Support for streaming aggregation in Real-Time Mode (RTM)" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j58508" url="https://issues.apache.org/jira/browse/SPARK-58508" title="SPARK-58508: Activate pipelined shuffles for Real-Time Mode streaming queries to support Stateful Queries" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j57228" url="https://issues.apache.org/jira/browse/SPARK-57228" title="SPARK-57228: Support transformWithState operator in RTM" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The release also removes the `@Experimental` annotation from the Real-Time Mode trigger APIs (SPARK-57281).<Ref name="j57281" url="https://issues.apache.org/jira/browse/SPARK-57281" title="SPARK-57281: Remove @Experimental annotation from Real-time Mode trigger APIs" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+The stateful modes depend on lower-level scheduling work. Spark adds a pipelined shuffle, in which a consumer stage reads shuffle output while the producer stage is still running (SPARK-58185), and schedules groups of pipelined stages concurrently in the DAG scheduler (SPARK-58263).<Ref name="j58185" url="https://issues.apache.org/jira/browse/SPARK-58185" title="SPARK-58185: [Part2] Route shuffles to a ShuffleManager by dependency type" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j58263" url="https://issues.apache.org/jira/browse/SPARK-58263" title="SPARK-58263: [Part3] Concurrently schedule pipelined-shuffle stage groups in the DAGScheduler" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> A built-in `StreamingShuffleManager` implements the pipelined shuffle.<Ref name="r430" /> A `dropDuplicates` correctness fix for queries that restart with a watermark is also in the release (SPARK-59315).<Ref name="r430" />
+
+## SCD Type 2 in Auto CDC
+
+Auto CDC gains slowly changing dimension (SCD) Type 2 in 4.3. Instead of overwriting the latest value of a key, the target keeps a versioned row for each change, bounded by `__START_AT` and `__END_AT` columns.<Ref name="r430" /> The release notes state that the target table must be in a catalog that supports row-level operations through Data Source V2, such as Apache Iceberg.<Ref name="r430" />
+
+The feature reaches three interfaces, each with its own JIRA key:
+
+| Interface | JIRA | Summary |
+|---|---|---|
+| Python and Spark Connect APIs | SPARK-58247 | Adds `stored_as_scd_type=2` and `track_history_column_list` to the Auto CDC API |
+| SQL syntax | SPARK-58261 | Adds `STORED AS SCD TYPE 2` and `TRACK HISTORY ON` to SQL Auto CDC |
+| End to end | SPARK-58321 | Wires the SCD Type 2 streaming write into the pipeline runtime |
+
+<Ref name="j58247" url="https://issues.apache.org/jira/browse/SPARK-58247" title="SPARK-58247: Support for SCD Type 2 in Python and Spark Connect APIs" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j58261" url="https://issues.apache.org/jira/browse/SPARK-58261" title="SPARK-58261: Support for SCD Type 2 in SQL syntax" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j58321" url="https://issues.apache.org/jira/browse/SPARK-58321" title="SPARK-58321: Wire SCD2 AutoCDC streaming write and enable SCD2 end to end" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> SQL Auto CDC flows also gain a `CREATE FLOW ... AS AUTO CDC INTO` form (SPARK-57402).<Ref name="r430" />
+
+## Faster queries on small data
+
+The 4.3 release adds two opt-in features that cut fixed overhead for small queries. The first is shuffle-free single-task execution, which runs eligible small, single-partition query fragments in one task instead of inserting a shuffle before operators such as sorts and aggregations (SPARK-57851).<Ref name="j57851" url="https://issues.apache.org/jira/browse/SPARK-57851" title="SPARK-57851: Shuffle-free single-task execution for small queries" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> It is controlled by `spark.sql.optimizer.singleTaskExecution.enabled`, which is `false` by default.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The second is Arrow as a native in-memory format for `Dataset` caching, with compression and column statistics (SPARK-57268).<Ref name="j57268" url="https://issues.apache.org/jira/browse/SPARK-57268" title="SPARK-57268: Add Apache Arrow as a native cache format for in-memory Dataset caching" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> The release notes describe both features as aimed at faster iteration on small data.<Ref name="r430" />
+
+## SQL
+
+- **JSON_TABLE** is a table-valued function that turns a JSON document into rows (SPARK-58366).<Ref name="j58366" url="https://issues.apache.org/jira/browse/SPARK-58366" title="SPARK-58366: [SQL] Support JSON_TABLE table-valued function" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> Related [VARIANT](/wiki/Variant_type) functions add `variant_set`, `variant_insert`, `variant_delete` and `variant_array_append`.<Ref name="r430" />
+- **ASOF JOIN** matches each row to the latest row of the other side that is available at its time. The syntax uses `MATCH_CONDITION` (SPARK-58122), and it is off until `spark.sql.join.asofJoin.enabled` is set to `true`.<Ref name="j58122" url="https://issues.apache.org/jira/browse/SPARK-58122" title="SPARK-58122: ASOF JOIN: Parser + error conditions" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="sqlconf" />
+- **Nanosecond timestamps** are a preview. The types `TIMESTAMP_NTZ(p)` and `TIMESTAMP_LTZ(p)` accept precision 7 to 9 (SPARK-56876), and they stay off unless `spark.sql.timestampNanosTypes.enabled` is set.<Ref name="j56876" url="https://issues.apache.org/jira/browse/SPARK-56876" title="SPARK-56876: Add TimestampNTZNanosType and TimestampLTZNanosType" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="sqlconf" />
+- **TIME** gains nanosecond precision up to `TIME(9)` (SPARK-57551).<Ref name="r430" />
+- **ANSI UNNEST** in the `FROM` clause, and an opt-in `spark.sql.binByRelationOperator.enabled` setting for the `BIN BY` operator (SPARK-57440), are also in the release.<Ref name="r430" /><Ref name="j57440" url="https://issues.apache.org/jira/browse/SPARK-57440" title="SPARK-57440: Gate BIN BY behind spark.sql.binByRelationOperator.enabled" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Spark Connect
+
+Spark Connect exposes sessions and operations through a REST API (SPARK-57941).<Ref name="j57941" url="https://issues.apache.org/jira/browse/SPARK-57941" title="SPARK-57941: Expose Spark Connect sessions and operations via REST API" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> Operation IDs allow a request to be traced end to end, and the Connect JDBC driver gains complex type support and fuller `DatabaseMetaData`.<Ref name="r430" /> See [Spark Connect](/wiki/Spark_Connect).
+
+## Defaults that changed
+
+Several defaults changed in 4.3. Each one can change behaviour for an existing job. The release notes list them under stability, security, Kubernetes and Python:
+
+- `spark.rdd.compress` is on by default, as in PySpark (SPARK-57723).<Ref name="j57723" url="https://issues.apache.org/jira/browse/SPARK-57723" title="SPARK-57723: Enable spark.rdd.compress by default like PySpark" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+- The Spark UI sends a Content-Security-Policy header by default (SPARK-58054), and `spark.ui.xXssProtection` defaults to `0` (SPARK-57904).<Ref name="j58054" url="https://issues.apache.org/jira/browse/SPARK-58054" title="SPARK-58054: Enable spark.ui.contentSecurityPolicy.enabled by default" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="j57904" url="https://issues.apache.org/jira/browse/SPARK-57904" title="SPARK-57904: Change default value of spark.ui.xXssProtection to 0" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+- `spark.kubernetes.executor.useDriverPodIP` is on by default (SPARK-57351).<Ref name="j57351" url="https://issues.apache.org/jira/browse/SPARK-57351" title="SPARK-57351: Enable spark.kubernetes.executor.useDriverPodIP by default" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+- Python 3.10 is no longer supported (SPARK-56889).<Ref name="j56889" url="https://issues.apache.org/jira/browse/SPARK-56889" title="SPARK-56889: Drop Python 3.10 Support" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Upgrade notes from 4.2
+
+The 4.3.0 migration guides list the changes for a move from 4.2. The most likely to affect existing code are below. Each entry says how to restore the old behaviour where the guide gives a setting.
+
+- **SQL.** `replaceHashWithSortAgg` and `combineAdjacentAggregation` now default to `true`. The exact `percentile`, `percentile_cont` and `median` functions use a different formula, so results may differ in the last bit. Non-deterministic filters, such as predicates on `rand()`, are no longer pushed down to Data Source V2 sources. `hash()` and `xxhash64()` now include the `days` field of interval values, so their output changes for intervals. The Thrift Server rejects `set:system:` overrides.<Ref name="sqlmig" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-migration-guide.md" title="Migration Guide: SQL, Datasets and DataFrame (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- **SQL, catalogs.** Time-travel options are rejected on catalog-backed Data Source V2 writes. Declarative Pipelines honours `spark.sql.caseSensitive` when it infers and evolves table schemas, so names that differ only in case now map to one column under the default setting.<Ref name="sqlmig" />
+- **Core.** For non-YARN deployments, Spark UI actions that change state need POST requests with a CSRF token. `spark.ui.actionsViaGetEnabled` restores GET handling. The Master REST API rejects requests larger than `spark.master.rest.maxRequestBodySize`, which defaults to `100m`. `spark.task.cpus` accepts fractional values, which changes the per-worker share of `spark.executor.pyspark.memory`.<Ref name="coremig" url="https://github.com/apache/spark/blob/v4.3.0/docs/core-migration-guide.md" title="Migration Guide: Spark Core (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- **Streaming with Spark Connect.** The DataFrame passed to a Python `foreachBatch` function is bound to the query's cloned session. A temporary view or a join with a DataFrame from the root session can fail. A streaming file sink also validates its partition columns at start. Columns of unsupported types, duplicated partition columns and a partition on every column now fail the query.<Ref name="ssmig" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/ss-migration-guide.md" title="Migration Guide: Structured Streaming (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+- **PySpark.** Python 3.10 support is dropped.<Ref name="pymig" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/migration_guide/pyspark_upgrade.rst" title="Upgrading PySpark (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The guides are the only source for the full list. Spark's [upgrade path](/wiki/Upgrade_paths) and the [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration) page cover moves from earlier lines.
+
+## See also
+
+- [Apache Spark](/wiki/Apache_Spark)
+- [Apache Spark 4.2](/wiki/Apache_Spark_4.2)
+- [Spark release cadence and support policy](/wiki/Spark_release_cadence_and_support_policy)
+- [Real-time mode (Structured Streaming)](</wiki/Real-time_mode_(Structured_Streaming)>)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Spark Connect](/wiki/Spark_Connect)
+- [Upgrade paths](/wiki/Upgrade_paths)
+
+## References
+
+<References />
