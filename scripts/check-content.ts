@@ -50,8 +50,6 @@ const COMPONENTS: Record<string, string[]> = {
   Note: [],
   Warning: [],
   Status: ["state", "since"],
-  CardGrid: [],
-  Card: ["tone", "title"],
 };
 const HTML: Record<string, string[]> = {
   br: [], small: [], sup: [], sub: [], kbd: [], abbr: ["title"], span: ["id"], u: [], s: [],
@@ -249,10 +247,6 @@ for (const { file, key, dir } of files) {
           } else {
             for (const t of to) linkTo(`/wiki/${pageKey(t)}`, key);
           }
-        } else if (name === "Card") {
-          if (!["green", "blue", "yellow", "navy"].includes(String(attrs.tone))) fail(`<Card> tone "${String(attrs.tone)}"`);
-          if (!attrs.title) fail("<Card> needs a title");
-          if (key !== "Main_Page") warn("card-outside-home", key);
         }
       }
     });

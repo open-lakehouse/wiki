@@ -115,14 +115,6 @@ Each driver serves a web UI on port 4040.<Ref name="cluster" />
 | `<Warning>…</Warning>` | Data loss risks, known bugs and breaking changes. |
 | `<Status state="deprecated" since="Apache Spark 3.4">Use [X](/wiki/X) instead.<Ref … /></Status>` | Whether a feature, API or project is still the recommended choice. Put it at the top of any article whose subject is not plainly active. |
 
-The home page (`src/content/wiki/Main_Page.mdx`) also uses two layout
-components. The site draws the hero above them.
-
-| Component | For |
-|---|---|
-| `<CardGrid>…</CardGrid>` | A grid of cards. Leave a blank line after the opening tag and before the closing one. |
-| `<Card tone="blue" title="Table formats">…</Card>` | One card. `tone` is `green`, `blue`, `yellow` or `navy`; the body is Markdown, with blank lines inside the element. |
-
 `state` is `active`, `experimental`, `maintenance`, `proposed` (deprecation
 agreed or proposed but not in a release), `deprecated`, `removed` or
 `archived`. Every state but `active` needs a `<Ref>`, and adds the page to the

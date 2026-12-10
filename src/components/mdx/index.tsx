@@ -2,7 +2,7 @@
 // (docs/mdx-content.md), plus overrides for Markdown elements.
 import clsx from "clsx";
 import type { MDXComponents } from "mdx/types";
-import type { ReactNode, TableHTMLAttributes } from "react";
+import type { TableHTMLAttributes } from "react";
 
 import { Ref, RefItem, References } from "./citations";
 import { Main, Note, SeeAlso, Status, Warning } from "./notes";
@@ -17,23 +17,6 @@ function Table({ className, ...props }: TableHTMLAttributes<HTMLTableElement>) {
   );
 }
 
-/** The card's top border: green by default, as .olw-card on the MediaWiki Main Page. */
-const TONES: Record<string, string> = { green: "", blue: "blue", yellow: "yellow", navy: "navy" };
-
-/** The home page's grid of topic cards. */
-export function CardGrid({ children }: { children?: ReactNode }) {
-  return <div className="olw-grid">{children}</div>;
-}
-
-export function Card({ tone = "green", title, children }: { tone?: string; title?: string; children?: ReactNode }) {
-  return (
-    <section className={clsx("olw-card", TONES[tone])}>
-      {title && <h2>{title}</h2>}
-      {children}
-    </section>
-  );
-}
-
 export const mdxComponents: MDXComponents = {
   a: WikiLink,
   table: Table,
@@ -45,6 +28,4 @@ export const mdxComponents: MDXComponents = {
   Note,
   Warning,
   Status,
-  CardGrid,
-  Card,
 };

@@ -1,7 +1,8 @@
 // Search, as in Vector 2022's header: suggestions from page titles,
 // summaries and categories as you type, from /wiki/search-index.json (loaded
 // on first focus). Enter opens the page with that title, as MediaWiki's "Go"
-// did, or else the results page, Special:Search. Cmd+K / Ctrl+K focuses it.
+// did, or else the results page, Special:Search. "/" and Cmd+K / Ctrl+K
+// focus it: the Main Page's hero box when there is one, else the header's.
 // Without JavaScript the form still submits to Special:Search.
 import { useNavigate } from "@tanstack/react-router";
 import clsx from "clsx";
@@ -63,7 +64,31 @@ function Highlight({ text, query }: { text: string; query: string }) {
   );
 }
 
-export function SearchBox({ expanded, onExpandedChange }: { expanded: boolean; onExpandedChange: (open: boolean) => void }) {
+/** The mounted search boxes; the shortcuts go to the one with the highest priority. */
+const boxes = new Set<{ priority: number }>();
+const target = () => [...boxes].sort((a, b) => b.priority - a.priority)[0];
+
+/** Whether a key press is typing into something, where "/" is just a slash. */
+function isTyping(event: KeyboardEvent): boolean {
+  const el = event.target as HTMLElement | null;
+  if (!el) return false;
+  return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
+}
+
+const noop = () => {};
+
+export function SearchBox({
+  expanded = false,
+  onExpandedChange = noop,
+  variant = "header",
+  placeholder = `Search ${SITE_NAME}`,
+}: {
+  expanded?: boolean;
+  onExpandedChange?: (open: boolean) => void;
+  /** "hero": the Main Page's large box, which takes the shortcuts while it is shown. */
+  variant?: "header" | "hero";
+  placeholder?: string;
+}) {
   const navigate = useNavigate();
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
@@ -73,17 +98,24 @@ export function SearchBox({ expanded, onExpandedChange }: { expanded: boolean; o
   const [active, setActive] = useState(-1);
 
   useEffect(() => {
+    const me = { priority: variant === "hero" ? 1 : 0 };
+    boxes.add(me);
     const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        onExpandedChange(true);
-        input.current?.focus();
-        input.current?.select();
-      }
+      if (target() !== me || event.defaultPrevented) return;
+      const commandK = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k";
+      const slash = event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey && !isTyping(event);
+      if (!commandK && !slash) return;
+      event.preventDefault();
+      onExpandedChange(true);
+      input.current?.focus();
+      input.current?.select();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onExpandedChange]);
+    return () => {
+      boxes.delete(me);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [onExpandedChange, variant]);
 
   useEffect(() => {
     if (expanded) input.current?.focus();
@@ -128,16 +160,18 @@ export function SearchBox({ expanded, onExpandedChange }: { expanded: boolean; o
   };
 
   return (
-    <div className={clsx("vector-search", expanded && "is-expanded")}>
+    <div className={clsx("vector-search", expanded && "is-expanded", variant === "hero" && "is-hero")}>
       <form role="search" action="/wiki/Special:Search" method="get" className="vector-search-form" onSubmit={submit}>
-        <button
-          type="button"
-          className="vector-icon-button vector-search-close"
-          aria-label="Close search"
-          onClick={() => onExpandedChange(false)}
-        >
-          <ArrowLeft aria-hidden="true" className="h-5 w-5" />
-        </button>
+        {variant === "header" && (
+          <button
+            type="button"
+            className="vector-icon-button vector-search-close"
+            aria-label="Close search"
+            onClick={() => onExpandedChange(false)}
+          >
+            <ArrowLeft aria-hidden="true" className="h-5 w-5" />
+          </button>
+        )}
         <div className="vector-search-field">
           <Search aria-hidden="true" className="vector-search-icon" />
           <input
@@ -145,8 +179,9 @@ export function SearchBox({ expanded, onExpandedChange }: { expanded: boolean; o
             type="search"
             name="search"
             className="vector-search-input"
-            placeholder={`Search ${SITE_NAME}`}
+            placeholder={placeholder}
             aria-label={`Search ${SITE_NAME}`}
+            aria-keyshortcuts="/ Control+K Meta+K"
             autoComplete="off"
             spellCheck={false}
             role="combobox"
@@ -175,10 +210,18 @@ export function SearchBox({ expanded, onExpandedChange }: { expanded: boolean; o
                 setActive((i) => (i <= 0 ? fullTextIndex : i - 1));
               } else if (event.key === "Escape") {
                 if (open) setMenu(false);
-                else onExpandedChange(false);
+                else {
+                  onExpandedChange(false);
+                  input.current?.blur();
+                }
               }
             }}
           />
+          {variant === "hero" && !query && (
+            <kbd className="olw-search-key" aria-hidden="true">
+              /
+            </kbd>
+          )}
           {open && (
             <ul id={listId} role="listbox" aria-label="Search suggestions" className="vector-typeahead">
               {results.map((result, i) => (
