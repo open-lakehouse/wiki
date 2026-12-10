@@ -1,0 +1,90 @@
+---
+title: Refresh selection (Spark Declarative Pipelines)
+description: In Spark Declarative Pipelines, refresh selection is the set of rules by which the --refresh, --full-refresh and --full-refresh-all options of spark-pipelines run choose which datasets a run updates, and how.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/cli.py, PipelinesHandler.scala in sql/connect/server, and in sql/pipelines PipelineUpdateContext.scala, GraphFilter.scala, TriggeredGraphExecution.scala, DatasetManager.scala and State.scala, and the test TriggeredGraphExecutionSuite.scala; SPARK-52810 and SPARK-62020
+infobox:
+  type: concept
+  also_known_as: Selective refresh, --refresh, --full-refresh
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: Refresh set, full refresh set, flow filter by destination
+  implementations: "[Spark-pipelines CLI](/wiki/Spark-pipelines_CLI)"
+  related: "[Full refresh and incremental refresh (Spark Declarative Pipelines)](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>), [Spark-pipelines CLI](/wiki/Spark-pipelines_CLI)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), **refresh selection** is the set of rules by which the `--refresh`, `--full-refresh` and `--full-refresh-all` options of `spark-pipelines run` choose which datasets a run updates, and how.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A run without options updates every dataset incrementally. With options, the run is limited to the named datasets, each with either an [incremental or a full refresh](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>). The options were added in SPARK-52810 for Spark 4.1.0.<Ref url="https://issues.apache.org/jira/browse/SPARK-52810" title="SPARK-52810: Pipelines CLI Selection Options" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## The options
+
+| Option | Selects | Refresh kind |
+|---|---|---|
+| (none) | Every dataset | Incremental |
+| `--refresh a,b` | Only `a` and `b` | Incremental |
+| `--full-refresh a,b` | Only `a` and `b` | Full: data and checkpoints cleared |
+| `--refresh a --full-refresh b` | Only `a` and `b` | Incremental for `a`, full for `b` |
+| `--full-refresh-all` | Every dataset | Full |
+
+Sources: the guide and `PipelinesHandler.scala` at tag v4.3.0.<Ref name="guide" /><Ref name="handler" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/pipelines/PipelinesHandler.scala" title="PipelinesHandler.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Rules
+
+**1. No options means refresh everything.** If neither list is given and `--full-refresh-all` is not set, the server builds a refresh set of all tables and an empty full refresh set.<Ref name="handler" />
+
+**2. A list limits the run to the datasets it names.** When `--refresh` or `--full-refresh` is given, the datasets that are not named are not refreshed at all: the run queues only the flows whose destination is one of the named datasets.<Ref name="handler" /><Ref name="ctx" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelineUpdateContext.scala" title="PipelineUpdateContext.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="triggered" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecution.scala" title="TriggeredGraphExecution.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> In particular, `--full-refresh orders` rebuilds `orders` and leaves every other dataset as it was; it does not also update the rest of the pipeline. The Spark test suite at the same tag shows the behaviour: flows into datasets that are not selected are reported as `EXCLUDED`, a table that is not selected keeps its old rows, and one that does not exist yet is not created.<Ref name="suite" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/test/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecutionSuite.scala" title="TriggeredGraphExecutionSuite.scala, test 'partial graph updates' (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+**3. Selection does not follow dependencies.** Flows are matched by their destination only, so naming a dataset does not add its upstream or downstream datasets.<Ref name="filter" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphFilter.scala" title="GraphFilter.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A selected dataset reads its inputs as they are; to pick up fresh upstream data, the upstream datasets have to be named too.<Ref name="suite" /> All flows into a selected dataset run, so selecting a streaming table with several [append flows](</wiki/Append_flow_(Spark_Declarative_Pipelines)>) runs all of them.
+
+**4. `--refresh` and `--full-refresh` can be combined, without overlap.** The guide allows using the two together for different datasets.<Ref name="guide" /> The server rejects a dataset named in both, with "Datasets specified for refresh and full refresh cannot overlap".<Ref name="handler" />
+
+**5. `--full-refresh-all` stands alone.** It cannot be combined with `--full-refresh` or `--refresh`.<Ref name="guide" /> The CLI checks this before it starts the run and fails with `CONFLICTING_PIPELINE_REFRESH_OPTIONS`; the server repeats the check.<Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="handler" /> In Spark 4.3.0 the error message names the option as `--full_refresh`, with an underscore; SPARK-62020 corrects it for the unreleased Spark 4.3.1.<Ref url="https://issues.apache.org/jira/browse/SPARK-62020" title="SPARK-62020: spark-pipelines run names a non-existent --full_refresh option in the CONFLICTING_PIPELINE_REFRESH_OPTIONS error" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+**6. Names are qualified with the pipeline's defaults.** Each name is parsed as a table identifier and qualified with the spec's default catalog and database, so `orders` and `my_catalog.my_db.orders` select the same table when those are the defaults.<Ref name="handler" />
+
+**7. Lists are comma-separated and can be repeated.** The CLI splits each value on commas, trims spaces and drops empty entries; repeating an option extends its list, so `--refresh a --refresh b` equals `--refresh a,b`.<Ref name="cli" />
+
+**8. Non-resettable tables.** A table with the property `pipelines.reset.allowed` set to `false` fails the run with `TABLE_NOT_RESETTABLE` when it is named in `--full-refresh`. Under `--full-refresh-all` it is refreshed incrementally instead.<Ref name="state" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/State.scala" title="State.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+**9. Dry runs ignore selection.** `spark-pipelines dry-run` accepts only `--spec`, and validates the whole graph.<Ref name="cli" />
+
+## Sinks
+
+A sink is not a table, but a sink named in `--full-refresh`, or any sink under `--full-refresh-all`, has the checkpoints of its flows reset like a streaming table's. The data already in the external destination is not removed.<Ref name="state" /><Ref name="guide" />
+
+## Examples
+
+Assume a pipeline with a streaming table `orders` and two materialized views, `daily_totals` and `top_customers`, both reading `orders`.
+
+```bash
+# Every dataset, incrementally
+spark-pipelines run
+
+# Only the two views; orders is not updated, so they see its current rows
+spark-pipelines run --refresh daily_totals,top_customers
+
+# Rebuild orders from its sources; the two views are not recomputed
+spark-pipelines run --full-refresh orders
+
+# Rebuild orders and recompute both views in the same run
+spark-pipelines run --full-refresh orders --refresh daily_totals,top_customers
+
+# Rejected: a dataset in both lists
+spark-pipelines run --full-refresh orders --refresh orders
+
+# Rejected: --full-refresh-all with a list
+spark-pipelines run --full-refresh-all --refresh orders
+```
+
+## See also
+
+- [Full refresh and incremental refresh (Spark Declarative Pipelines)](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>)
+- [Spark-pipelines CLI](/wiki/Spark-pipelines_CLI)
+- [Dataflow graph (Spark Declarative Pipelines)](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>)
+- [Backfill](/wiki/Backfill)
+
+## References
+
+<References />

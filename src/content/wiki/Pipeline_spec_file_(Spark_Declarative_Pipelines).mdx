@@ -1,0 +1,107 @@
+---
+title: Pipeline spec file (Spark Declarative Pipelines)
+description: In Spark Declarative Pipelines, the pipeline spec file is the YAML file, conventionally spark-pipeline.yml, that names a pipeline and sets its source files, storage location, default catalog and database, and Spark configuration.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/cli.py, init_cli.py and spark_connect_pipeline.py, PipelinesHandler.scala in sql/connect/server, and PipelineUpdateContextImpl.scala and SystemMetadata.scala in sql/pipelines; SPARK-52663, SPARK-54280, SPARK-61825, SPARK-62202, SPARK-62311 and SPARK-62370
+infobox:
+  type: concept
+  also_known_as: spark-pipeline.yml, spark-pipeline.yaml, pipeline spec
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: name, storage, libraries, catalog, database (schema), configuration
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Pipeline project (Spark Declarative Pipelines)](</wiki/Pipeline_project_(Spark_Declarative_Pipelines)>), [Spark-pipelines CLI](/wiki/Spark-pipelines_CLI)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), the **pipeline spec file** is the YAML file that names a pipeline and sets its source files, storage location, default catalog and database, and Spark configuration.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It is conventionally named `spark-pipeline.yml` or `spark-pipeline.yaml`, and it sits at the root of a [pipeline project](</wiki/Pipeline_project_(Spark_Declarative_Pipelines)>), where the [spark-pipelines CLI](/wiki/Spark-pipelines_CLI) finds it.<Ref name="guide" /> The spec holds no dataset definitions; those live in the project's Python and SQL files.
+
+## Fields
+
+At the v4.3.0 tag, the CLI accepts exactly seven top-level keys. Any other key fails with `PIPELINE_SPEC_UNEXPECTED_FIELD`, and a missing required key with `PIPELINE_SPEC_MISSING_REQUIRED_FIELD`.<Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Field | Required | Type | Default when omitted |
+|---|---|---|---|
+| `name` | Yes | String | (none) |
+| `storage` | Yes | Absolute URI with a scheme | (none) |
+| `libraries` | See below | List of `glob` entries | An empty list |
+| `catalog` | No | String | The Spark session's current catalog |
+| `database` | No | String | The Spark session's current database |
+| `schema` | No | String | Alias of `database` |
+| `configuration` | No | Map of strings to strings | An empty map |
+
+Sources: `cli.py` and `PipelinesHandler.scala` at tag v4.3.0.<Ref name="cli" /><Ref name="handler" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/pipelines/PipelinesHandler.scala" title="PipelinesHandler.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+### name
+
+The name of the pipeline project, required by both the guide and the source.<Ref name="guide" /><Ref name="cli" /> The field was added to the spec in SPARK-52663, before Spark 4.1.0.<Ref url="https://issues.apache.org/jira/browse/SPARK-52663" title="SPARK-52663: Introduce name field to pipeline spec" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> `spark-pipelines init --name` writes it.<Ref name="init" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/init_cli.py" title="python/pyspark/pipelines/init_cli.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+### storage
+
+The directory where the pipeline keeps its metadata, above all the checkpoints of its streaming flows.<Ref name="guide" /><Ref name="cli" /> It must be an absolute path with a URI scheme, such as `file:///data/pipelines/sales` or an object store URI; a relative path or a path without a scheme fails with `PIPELINE_STORAGE_ROOT_INVALID`.<Ref name="ctx" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelineUpdateContextImpl.scala" title="PipelineUpdateContextImpl.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://issues.apache.org/jira/browse/SPARK-54280" title="SPARK-54280: Require pipeline checkpoint storage location to be an absolute path" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> Checkpoints are written under `_checkpoints/<dataset>/<flow>` inside it.<Ref name="sysmeta" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SystemMetadata.scala" title="SystemMetadata.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> `spark-pipelines init` sets it to a `pipeline-storage` directory inside the project.<Ref name="init" />
+
+The storage directory has to outlive the machine or server that runs the pipeline. SPARK-62311, open as of December 2026, reports that when it is lost, the next run still completes without an error, but streaming tables read their sources again from the beginning, skipping or duplicating rows depending on the table format; the issue asks for the guide to say so.<Ref url="https://issues.apache.org/jira/browse/SPARK-62311" title="SPARK-62311: Declarative pipelines guide does not say that the pipeline storage directory must be durable" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+### libraries
+
+The source files of the pipeline, as a list of entries of the form `- glob: include: <pattern>`.<Ref name="guide" /> A pattern is either a single file path or a directory path ending in `/**`; other patterns fail with `PIPELINE_SPEC_INVALID_GLOB_PATTERN`. Patterns are resolved relative to the spec file's directory.<Ref name="cli" /> See [Pipeline project](</wiki/Pipeline_project_(Spark_Declarative_Pipelines)>) for how matching files are loaded.
+
+The programming guide lists `libraries` as required.<Ref name="guide" /> The v4.3.0 source requires only `name` and `storage`, and treats a missing `libraries` as an empty list, which gives a pipeline with no datasets.<Ref name="cli" />
+
+### catalog
+
+The default catalog for the pipeline's outputs.<Ref name="guide" /> Unqualified dataset names in the pipeline are created in it. When the spec omits it, the Spark Connect server uses the session's current catalog.<Ref name="handler" />
+
+### database and schema
+
+The default database (schema) for the pipeline's outputs; `schema` is an alias.<Ref name="guide" /> When both are omitted, the server uses the session's current database.<Ref name="handler" />
+
+Two issues about this field were open as of December 2026. SPARK-62370 reports that a spec setting both `database` and `schema` to different values silently uses `database`.<Ref url="https://issues.apache.org/jira/browse/SPARK-62370" title="SPARK-62370: Pipeline spec that sets both database and schema silently ignores schema" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> SPARK-62202 reports that when the spec sets no database and the current catalog has no current database, which happens with some catalogs set as `spark.sql.defaultCatalog`, the run fails with an unrelated `PARSE_EMPTY_STATEMENT` error.<Ref url="https://issues.apache.org/jira/browse/SPARK-62202" title="SPARK-62202: spark-pipelines fails with PARSE_EMPTY_STATEMENT when the spec has no database and the catalog has no current database" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+### configuration
+
+A map of Spark configuration properties.<Ref name="guide" /> Keys and values must be strings; a non-map value fails with `PIPELINE_SPEC_FIELD_NOT_DICT`, a non-string key with `PIPELINE_SPEC_DICT_KEY_NOT_STRING` and a non-string value with `PIPELINE_SPEC_DICT_VALUE_NOT_STRING`.<Ref name="cli" /> Numbers and booleans therefore need quotes in YAML, as in the guide's `spark.sql.shuffle.partitions: "1000"`.<Ref name="guide" />
+
+At the v4.3.0 tag, the CLI sets each property on the Spark session it builds and also sends the map to the server as the default SQL configuration of the pipeline, which applies it to every flow.<Ref name="cli" /><Ref name="scp" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/spark_connect_pipeline.py" title="python/pyspark/pipelines/spark_connect_pipeline.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A flow's own `spark_conf` overrides these values.<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> SPARK-61825, open as of December 2026, reports that a static SQL setting or a core Spark setting in this map, such as `spark.driver.memory`, fails every flow with `CANNOT_MODIFY_STATIC_CONFIG` or `CANNOT_MODIFY_CONFIG`, because such settings cannot change on a running session. The guide's examples pass such settings on the `spark-pipelines` command line instead, as `--driver-memory 4g` or `--conf key=value`.<Ref url="https://issues.apache.org/jira/browse/SPARK-61825" title="SPARK-61825: Static or core Spark settings in a pipeline's configuration fail every flow with CANNOT_MODIFY_STATIC_CONFIG" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="guide" />
+
+## Example
+
+A spec with every field:
+
+```yaml
+name: sales_pipeline
+storage: s3a://example-bucket/pipelines/sales
+libraries:
+  - glob:
+      include: transformations/**
+  - glob:
+      include: shared/dim_dates.sql
+catalog: lakehouse
+database: sales
+configuration:
+  spark.sql.shuffle.partitions: "200"
+  spark.sql.session.timeZone: "UTC"
+```
+
+The spec that `spark-pipelines init --name my_pipeline` writes has only `name`, `storage` and one library:<Ref name="init" />
+
+```yaml
+name: my_pipeline
+storage: file:///absolute/path/to/my_pipeline/pipeline-storage
+libraries:
+  - glob:
+      include: transformations/**
+```
+
+## See also
+
+- [Pipeline project (Spark Declarative Pipelines)](</wiki/Pipeline_project_(Spark_Declarative_Pipelines)>)
+- [Spark-pipelines CLI](/wiki/Spark-pipelines_CLI)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+
+## References
+
+<References />

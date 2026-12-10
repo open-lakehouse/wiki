@@ -1,0 +1,95 @@
+---
+title: Full refresh and incremental refresh (Spark Declarative Pipelines)
+description: In Spark Declarative Pipelines, an incremental refresh updates a dataset while keeping its existing data and streaming state, and a full refresh clears the dataset's data and checkpoints and recomputes it from scratch. The effect differs by dataset type.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/cli.py, PipelinesHandler.scala in sql/connect/server, and in sql/pipelines DatasetManager.scala, State.scala, PipelineExecution.scala, PipelinesTableProperties.scala, GraphValidations.scala and SystemMetadata.scala; SPARK-52576, SPARK-52966, SPARK-56451, SPARK-62029 and SPARK-62311
+infobox:
+  type: concept
+  also_known_as: Full refresh, incremental update, --full-refresh, --refresh
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: Table data, table schema, streaming checkpoints, the pipelines.reset.allowed property
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Refresh selection (Spark Declarative Pipelines)](</wiki/Refresh_selection_(Spark_Declarative_Pipelines)>), [Streaming table](/wiki/Streaming_table), [Backfill](/wiki/Backfill)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), an **incremental refresh** updates a dataset while keeping its existing data and streaming state, and a **full refresh** clears the dataset's data and checkpoints and recomputes it from scratch.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A plain `spark-pipelines run` performs an incremental refresh of every dataset; `--full-refresh` and `--full-refresh-all` ask for a full refresh.<Ref name="guide" /> What each does depends on the dataset type: for a [streaming table](/wiki/Streaming_table) the two are very different, while a [materialized view](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>) is recomputed either way.<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Comparison by dataset type
+
+The table describes the v4.3.0 source. "Incremental" is a dataset selected by a plain run or by `--refresh`; "full" is a dataset selected by `--full-refresh` or `--full-refresh-all`.<Ref name="dsm" /><Ref name="state" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/State.scala" title="State.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="guide" />
+
+| Dataset | Incremental refresh | Full refresh |
+|---|---|---|
+| **Streaming table** | Existing rows kept; schema merged with this run's schema; each flow continues from its checkpoint and processes only new input | `TRUNCATE TABLE`; schema replaced by this run's schema; each flow gets a new, empty checkpoint and reads its sources from their starting positions |
+| **[AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) target** | As for a streaming table, after checking that the keys, SCD type, tracked history columns and sequencing type have not changed | As for a streaming table; the target and its internal auxiliary table are rebuilt from the change feed |
+| **Materialized view** | `TRUNCATE TABLE`, then the whole query result is written | Same as incremental |
+| **[Sink](</wiki/Sink_(Spark_Declarative_Pipelines)>)** | Each flow continues from its checkpoint | Each flow gets a new checkpoint; data already in the destination is not removed |
+| **[Temporary view](</wiki/Temporary_view_(Spark_Declarative_Pipelines)>)** | Nothing stored; nothing to refresh | Same |
+
+The rule appears as a comment in `DatasetManager.scala`: a streaming table on a run that is not a full refresh is maintained incrementally, its existing data preserved and its schema merged, while every other case, materialized views and any full refresh, is recomputed from scratch, with existing data wiped and the schema taken from the current run.<Ref name="dsm" /> SPARK-56451, open as of December 2026, asks for the programming guide to describe these effects for each dataset type.<Ref url="https://issues.apache.org/jira/browse/SPARK-56451" title="SPARK-56451: Document how SDP datasets are stored and refreshed" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## What happens to state
+
+**Table data.** SDP empties a table with `TRUNCATE TABLE` and then alters its schema, rather than dropping and recreating it. SPARK-52576 chose this because dropping a table interrupts its readers and removes things such as access controls; the issue also notes that not every catalog can drop columns.<Ref url="https://issues.apache.org/jira/browse/SPARK-52576" title="SPARK-52576: In Declarative Pipelines, drop/recreate on full refresh and MV update" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="dsm" />
+
+**Checkpoints.** Each streaming flow keeps its checkpoint in a numbered directory under `_checkpoints/<dataset>/<flow>` in the pipeline's storage. A full refresh creates the next numbered directory, so the flow starts from an empty checkpoint; the earlier directory is not used again.<Ref name="state" /><Ref name="sysmeta" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SystemMetadata.scala" title="SystemMetadata.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> SPARK-52966 added the checkpoint reset before the Spark 4.1.0 release; until then, a full refresh truncated the table but kept its checkpoints.<Ref url="https://issues.apache.org/jira/browse/SPARK-52966" title="SPARK-52966: Reset checkpoint locations on full refresh" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+**Where a restarted flow begins.** With a new checkpoint, a streaming source starts from its configured starting position, such as the `startingOffsets` option of a Kafka source.<Ref name="kafka" url="https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-kafka-integration.html" title="Structured Streaming + Kafka Integration Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> If that source no longer holds old data, for example because of a Kafka retention limit, a full refresh cannot rebuild rows that only existed in the old table. See [Streaming checkpoint](/wiki/Streaming_checkpoint).
+
+**Lost storage is not a full refresh.** SPARK-62311, open as of December 2026, reports that when the storage directory is lost, the next run completes without an error, but its streaming tables read their sources again from the beginning without being emptied; the report shows rows skipped with a Parquet table and rows duplicated with a Delta Lake table. A deliberate full refresh truncates the tables first.<Ref url="https://issues.apache.org/jira/browse/SPARK-62311" title="SPARK-62311: Declarative pipelines guide does not say that the pipeline storage directory must be durable" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Protecting a table from full refresh
+
+The table property `pipelines.reset.allowed` (default `true`) marks whether a table may be fully refreshed. At the v4.3.0 tag, a table with the property set to `false` behaves as follows:<Ref name="props" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelinesTableProperties.scala" title="PipelinesTableProperties.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="state" /><Ref name="dsm" />
+
+- Named in `--full-refresh`, it fails the run with `TABLE_NOT_RESETTABLE`.
+- Under `--full-refresh-all`, it is skipped and refreshed incrementally instead, with a log message.
+
+Graph validation also rejects a non-resettable streaming table that depends on a resettable table in the same pipeline (`INVALID_RESETTABLE_DEPENDENCY`).<Ref name="validations" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphValidations.scala" title="GraphValidations.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The property can be set with `table_properties` in Python or `TBLPROPERTIES` in SQL.
+
+```sql
+CREATE STREAMING TABLE raw_events
+TBLPROPERTIES ('pipelines.reset.allowed' = 'false')
+AS SELECT * FROM STREAM source_events;
+```
+
+## When a full refresh is needed
+
+- **AUTO CDC key or type changes.** Changing an AUTO CDC flow's keys fails the next incremental run with `AUTOCDC_INVALID_STATE.KEY_SCHEMA_DRIFT`, and changing the type of its sequencing expression fails with `AUTOCDC_INVALID_STATE.SEQUENCING_TYPE_DRIFT`; both need a full refresh of the target.<Ref name="guide" />
+- **Recomputing history.** A changed streaming query applies only to data processed after the change. Reprocessing earlier input with the new logic needs a full refresh, within the limits of what the sources still hold.
+- **Recovering from bad data.** A full refresh rebuilds a streaming table from its sources.
+
+## Known issue: Iceberg tables
+
+SPARK-62029, open as of December 2026 and reported against Spark 4.3.0, describes a full refresh of [Apache Iceberg](/wiki/Apache_Iceberg) tables with `--full-refresh-all`: the `TRUNCATE` adds a delete snapshot to the table's history, and downstream streaming flows that read the table then fail with "Cannot process delete snapshot". The issue proposes replacing the table atomically when the catalog supports it, instead of truncating it.<Ref url="https://issues.apache.org/jira/browse/SPARK-62029" title="SPARK-62029: Full refresh of Iceberg tables fails with 'Cannot process delete snapshot' and column type changes are rejected" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Example
+
+```bash
+# Incremental refresh of every dataset
+spark-pipelines run
+
+# Rebuild one streaming table and its checkpoints; refresh nothing else
+spark-pipelines run --full-refresh customers
+
+# Rebuild everything that allows it
+spark-pipelines run --full-refresh-all
+```
+
+A `--full-refresh` run refreshes only the datasets it names; to rebuild one dataset and update the rest in the same run, the others must be listed in `--refresh`. See [Refresh selection](</wiki/Refresh_selection_(Spark_Declarative_Pipelines)>).<Ref name="handler" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/pipelines/PipelinesHandler.scala" title="PipelinesHandler.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## See also
+
+- [Refresh selection (Spark Declarative Pipelines)](</wiki/Refresh_selection_(Spark_Declarative_Pipelines)>)
+- [Streaming table](/wiki/Streaming_table)
+- [Materialized view (Spark Declarative Pipelines)](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [Backfill](/wiki/Backfill)
+
+## References
+
+<References />

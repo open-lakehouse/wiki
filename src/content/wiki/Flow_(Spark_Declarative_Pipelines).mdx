@@ -1,0 +1,104 @@
+---
+title: Flow (Spark Declarative Pipelines)
+description: In Spark Declarative Pipelines, a flow is the unit of data movement in a pipeline, a query that reads from sources and writes its result into one target dataset or sink. Every dataset is filled by at least one flow.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/api.py, sql/pipelines (Flow.scala, CoreDataflowNodeProcessor.scala, GraphValidations.scala, FlowPlanner.scala, SystemMetadata.scala, TriggeredGraphExecution.scala, SqlGraphRegistrationContext.scala), PipelinesHandler.scala in sql/connect/server and SQLConf.scala; SPARK-52851
+infobox:
+  type: concept
+  also_known_as: Pipeline flow, default flow, append flow
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: Source query, target dataset or sink, flow name, checkpoint (streaming flows), per-flow Spark configuration
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Append flow (Spark Declarative Pipelines)](</wiki/Append_flow_(Spark_Declarative_Pipelines)>), [Dataflow graph (Spark Declarative Pipelines)](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>), [Streaming table](/wiki/Streaming_table)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), a **flow** is the unit of data movement in a pipeline: a query that reads from one or more sources, applies processing logic and writes its result into one target dataset or sink.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Datasets are what a pipeline produces; flows are how data gets into them. Most flows are created implicitly by the statement that declares a dataset, and further flows can be declared explicitly to add writers to a [streaming table](/wiki/Streaming_table). Flows are the edges along which SDP orders and runs the work of a pipeline, in its [dataflow graph](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>).
+
+## How flows map to queries
+
+Every dataset declaration that has a query also registers a flow. In Python, `@dp.table`, `@dp.materialized_view` and `@dp.temporary_view` each register a dataset and a flow with the same name, whose query is the decorated function.<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> In SQL, `CREATE STREAMING TABLE ... AS`, `CREATE MATERIALIZED VIEW ... AS` and `CREATE TEMPORARY VIEW ... AS` do the same with the statement's query.<Ref name="sqlreg" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SqlGraphRegistrationContext.scala" title="SqlGraphRegistrationContext.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The guide's example is `CREATE STREAMING TABLE target_table AS SELECT * FROM STREAM source_table`, which creates the table and a flow that reads new data from `source_table` into it.<Ref name="guide" />
+
+A flow can also be declared on its own, separately from its target:<Ref name="guide" /><Ref name="api" />
+
+| Declaration | Python | SQL |
+|---|---|---|
+| Append flow | `@dp.append_flow(target="t")` on a function | `CREATE FLOW f AS INSERT INTO t BY NAME SELECT ...` |
+| AUTO CDC flow | `dp.create_auto_cdc_flow(target="t", ...)` | `CREATE FLOW f AS AUTO CDC INTO t ...` |
+
+A dataset declared without a query, with `dp.create_streaming_table("t")` or `CREATE STREAMING TABLE t;`, has no flow of its own and must be fed by such separate flows. At the v4.3.0 tag, graph validation fails with `PIPELINE_DATASET_WITHOUT_FLOW` if any table or view has no flow writing to it.<Ref name="graph" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DataflowGraph.scala" title="DataflowGraph.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Flow types
+
+SDP decides what kind of flow it has when it resolves the flow's query. In the v4.3.0 source, a flow whose query returns a streaming DataFrame becomes a **streaming flow**, one whose query returns a batch DataFrame becomes a **complete flow**, and a flow declared through the AUTO CDC API becomes an **AUTO CDC flow**.<Ref name="processor" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/CoreDataflowNodeProcessor.scala" title="CoreDataflowNodeProcessor.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Each type is executed differently:<Ref name="planner" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowPlanner.scala" title="FlowPlanner.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="flowexec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowExecution.scala" title="FlowExecution.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Flow type | Query | Writes to | How it runs | State between runs |
+|---|---|---|---|---|
+| Streaming flow | Streaming (`spark.readStream`, `STREAM`) | Streaming table or sink | A [Structured Streaming](/wiki/Structured_Streaming) query in append output mode | A checkpoint |
+| Complete flow | Batch (`spark.read`, `spark.table`, plain `FROM`) | Materialized view | A batch write of the whole result | None |
+| AUTO CDC flow | Streaming change events | Streaming table | A streaming query that applies each micro-batch with `MERGE` | A checkpoint and an auxiliary table |
+
+The engine also has an internal **append once** flow type, which reads its sources in full and appends to the target a single time per full refresh.<Ref name="flowscala" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/Flow.scala" title="Flow.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It is not available to users: SPARK-52851 removed the `once` argument from the public API before Spark 4.1.0 because the server did not implement it, and at the v4.3.0 tag the Spark Connect server rejects a flow definition that sets `once` with `DEFINE_FLOW_ONCE_OPTION_NOT_SUPPORTED`.<Ref url="https://issues.apache.org/jira/browse/SPARK-52851" title="SPARK-52851: Remove public APIs for append once flows" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="handler" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/pipelines/PipelinesHandler.scala" title="PipelinesHandler.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Which flows a target accepts
+
+Graph validation at the v4.3.0 tag ties flow types to target types:<Ref name="validations" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphValidations.scala" title="GraphValidations.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+- A **streaming table** accepts only streaming flows. A batch query fails with `INVALID_FLOW_QUERY_TYPE.BATCH_RELATION_FOR_STREAMING_TABLE`. It can have several flows, unless one of them is an AUTO CDC flow, which must be the only one (`AUTOCDC_MULTIPLE_FLOWS_TO_TARGET`).
+- A **materialized view** accepts exactly one batch flow. A streaming query fails with `INVALID_FLOW_QUERY_TYPE.STREAMING_RELATION_FOR_MATERIALIZED_VIEW`, and a second flow fails with `MATERIALIZED_VIEW_WITH_MULTIPLE_QUERIES`. A materialized view may still read a streaming table with a batch read.
+- A **temporary view**'s flow may be streaming or batch, but it cannot be an AUTO CDC flow.
+- A **persisted view** (SQL `CREATE VIEW`) accepts only a batch query.
+
+A [sink](</wiki/Sink_(Spark_Declarative_Pipelines)>) accepts only streaming flows, written with `@dp.append_flow`.<Ref name="guide" />
+
+## Names and checkpoints
+
+A flow's name defaults to the dataset's name for an implicit flow, to the decorated function's name for `@dp.append_flow`, and to the target's name for `create_auto_cdc_flow`.<Ref name="api" /> In SQL, a `CREATE FLOW` name must be a single identifier; a qualified name fails with `MULTIPART_FLOW_NAME_NOT_SUPPORTED`.<Ref name="sqlreg" />
+
+Each streaming flow keeps its checkpoint under the pipeline's `storage` directory, at `_checkpoints/<destination>/<flow name>`, in numbered subdirectories; a full refresh starts a new numbered directory.<Ref name="sysmeta" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SystemMetadata.scala" title="SystemMetadata.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="state" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/State.scala" title="State.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Because the path contains the flow's name, renaming a streaming flow points it at a new, empty checkpoint location.
+
+## Per-flow configuration
+
+`@dp.append_flow`, the dataset decorators and `create_auto_cdc_flow` take a `spark_conf` dictionary, which is set while the flow runs and overrides values set for the pipeline or the cluster.<Ref name="api" /> In a SQL file, a `SET key = value` statement applies to every flow registered after it in that file, until it is overwritten.<Ref name="sqlreg" /> When a flow reads a temporary view, the view's query is fused into the flow's query, and the view's configuration is merged into the flow's.<Ref name="analysis" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowAnalysis.scala" title="FlowAnalysis.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## How flows run
+
+A `spark-pipelines run` starts each flow once its upstream flows have completed, and runs independent flows in parallel.<Ref name="triggered" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecution.scala" title="TriggeredGraphExecution.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Streaming flows use the available-now [trigger](</wiki/Trigger_(Structured_Streaming)>), so they process the data available when they start and then stop.<Ref name="triggered" /> At the v4.3.0 tag, the internal setting `spark.sql.pipelines.execution.maxConcurrentFlows` (default 16) limits how many flows run at once, and `spark.sql.pipelines.maxFlowRetryAttempts` (default 2) sets how many times a failed flow is retried, with exponential back-off.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="triggered" /> A flow that fails and cannot be retried causes the flows downstream of it to be skipped.<Ref name="triggered" />
+
+## Example
+
+Two regional feeds appended to one streaming table, which a materialized view then summarizes. The pipeline has three flows: two append flows into `orders`, which is declared without a query and so has no flow of its own, and the implicit flow of `orders_by_region`.
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+
+dp.create_streaming_table("orders")
+
+@dp.append_flow(target="orders")
+def orders_eu() -> DataFrame:
+    return spark.readStream.table("raw.orders_eu")
+
+@dp.append_flow(target="orders")
+def orders_us() -> DataFrame:
+    return spark.readStream.table("raw.orders_us")
+
+@dp.materialized_view
+def orders_by_region() -> DataFrame:
+    return spark.table("orders").groupBy("region").count()
+```
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Append flow (Spark Declarative Pipelines)](</wiki/Append_flow_(Spark_Declarative_Pipelines)>)
+- [Dataflow graph (Spark Declarative Pipelines)](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>)
+- [Streaming table](/wiki/Streaming_table)
+- [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)
+
+## References
+
+<References />

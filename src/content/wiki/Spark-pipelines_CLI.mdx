@@ -1,0 +1,116 @@
+---
+title: Spark-pipelines CLI
+description: spark-pipelines is the command line tool of Spark Declarative Pipelines, built on spark-submit, with three commands, init, run and dry-run, that create a pipeline project, run it, and validate it without reading or writing data.
+categories: [Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, bin/spark-pipelines, core SparkPipelines.scala, PythonRunner.scala and SparkSubmit.scala, python/pyspark/pipelines/cli.py, init_cli.py and spark_connect_pipeline.py, PipelinesHandler.scala in sql/connect/server and PipelineExecution.scala in sql/pipelines; SPARK-52431, SPARK-52511, SPARK-52810, SPARK-54435, SPARK-62020, SPARK-62584 and the apache/spark tag list
+infobox:
+  type: software
+  name: spark-pipelines
+  developer: "[Apache Software Foundation](/wiki/Apache_Software_Foundation) ([Apache Spark](/wiki/Apache_Spark) project)"
+  initial_release: Spark 4.1.0
+  latest_release: Spark 4.3.0
+  latest_release_date: "2026-10-30"
+  written_in: Python, Scala
+  type_of: Command line interface
+  license: Apache License 2.0
+  repo: "[python/pyspark/pipelines/cli.py](https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py)"
+  related: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Spark Connect](/wiki/Spark_Connect)"
+navbox: true
+---
+
+**`spark-pipelines`** is the command line tool of [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP). It is built on `spark-submit` and has three commands: `init` creates a [pipeline project](</wiki/Pipeline_project_(Spark_Declarative_Pipelines)>), `run` runs a pipeline and monitors it until it completes, and `dry-run` validates a pipeline without reading or writing data.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The programming guide calls it the primary way to manage a pipeline.<Ref name="guide" /> It ships with Apache Spark from version 4.1.0, and the guide gives `pip install pyspark[pipelines]` as a quick way to install SDP.<Ref name="guide" /><Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## How it is launched
+
+`bin/spark-pipelines` runs the Scala class `org.apache.spark.deploy.SparkPipelines`, which passes `cli.py` from the installed PySpark to `spark-submit` as the application.<Ref name="bin" url="https://github.com/apache/spark/blob/v4.3.0/bin/spark-pipelines" title="bin/spark-pipelines (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Using `spark-submit` underneath was decided in SPARK-52431, before Spark 4.1.0, so the tool supports every cluster manager and every `spark-submit` option except `--class`.<Ref url="https://issues.apache.org/jira/browse/SPARK-52431" title="SPARK-52431: Use spark-submit underneath the spark-pipelines CLI" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref name="guide" />
+
+At the v4.3.0 tag, `SparkPipelines` sorts the arguments into `spark-submit` options and pipeline options:<Ref name="sp" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/SparkPipelines.scala" title="SparkPipelines.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+- `--class` is rejected and the command exits with a failure.
+- The pipeline always runs in [Spark Connect](/wiki/Spark_Connect) mode. The launcher adds `--conf spark.api.mode=connect`, and fails if the user sets `spark.api.mode` to anything else.
+- `--remote` defaults to `local`, which starts a local Spark Connect server for the run; `--remote sc://host:15002` uses a running server instead.<Ref name="guide" />
+- `--name`, `-h` and `--help` go to the pipeline commands, not to `spark-submit`, so `--name` is the project name of `init`.
+- Other `spark-submit` options, such as `--master`, `--conf` and `--driver-memory`, keep their usual meaning.
+
+## spark-pipelines init
+
+```bash
+spark-pipelines init --name my_pipeline
+```
+
+`init` takes one required option, `--name`, and creates a directory of that name under the current directory, with a spec file, an empty `pipeline-storage` directory and two example definitions in `transformations/`.<Ref name="init" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/init_cli.py" title="python/pyspark/pipelines/init_cli.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> If the directory already exists, it fails without changing it, a behaviour added in SPARK-54435 for Spark 4.1.0.<Ref name="init" /><Ref url="https://issues.apache.org/jira/browse/SPARK-54435" title="SPARK-54435: spark-pipelines init should avoid overwriting existing directory" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> On success it prints the commands to change into the directory and run the pipeline.<Ref name="init" />
+
+## spark-pipelines run
+
+`run` launches a run of a pipeline and monitors it until it completes.<Ref name="guide" /> Its options are:<Ref name="guide" /><Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+| Option | Value | Effect |
+|---|---|---|
+| `--spec PATH` | Path to a spec file | Use this spec; without it, search the current directory and its parents for `spark-pipeline.yml` or `spark-pipeline.yaml` |
+| `--refresh DATASETS` | Comma-separated names | Update only these datasets, keeping their data |
+| `--full-refresh DATASETS` | Comma-separated names | Clear the data and checkpoints of these datasets and recompute them |
+| `--full-refresh-all` | (none) | Full refresh of every dataset in the pipeline |
+
+With none of the refresh options, the run is an incremental update of every dataset.<Ref name="guide" /> `--refresh` and `--full-refresh` may be repeated, and spaces around names are ignored.<Ref name="cli" /> The rules for combining them are in [Refresh selection](</wiki/Refresh_selection_(Spark_Declarative_Pipelines)>), and what each kind of refresh does is compared in [Full refresh and incremental refresh](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>). The selection options were added in SPARK-52810 for Spark 4.1.0.<Ref url="https://issues.apache.org/jira/browse/SPARK-52810" title="SPARK-52810: Pipelines CLI Selection Options" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+A run goes through these steps in the v4.3.0 source: load the spec; create a Spark session with the spec's `configuration`; create a dataflow graph on the server with the default catalog and database; load the project's Python and SQL files; start the run; print each pipeline event with its timestamp as the server sends it; and stop the session, also on failure.<Ref name="cli" /><Ref name="scp" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/spark_connect_pipeline.py" title="python/pyspark/pipelines/spark_connect_pipeline.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## spark-pipelines dry-run
+
+`dry-run` launches a run that reads and writes no data but catches syntax errors, analysis errors such as a missing table or column, and graph validation errors such as cyclic dependencies.<Ref name="guide" /> It takes only `--spec`.<Ref name="cli" /> At the v4.3.0 tag, a dry run resolves and validates the pipeline's [dataflow graph](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>) and then reports completion, without creating tables or starting flows.<Ref name="exec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelineExecution.scala" title="PipelineExecution.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The `dry-run` command was added in SPARK-52511 for Spark 4.1.0.<Ref url="https://issues.apache.org/jira/browse/SPARK-52511" title="SPARK-52511: Support dry-run in the spark-pipelines CLI" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> How it compares with dry runs in other tools is covered in [Dry run (pipelines)](</wiki/Dry_run_(pipelines)>).
+
+## Exit behaviour
+
+In the v4.3.0 source, the Spark Connect server rethrows the error behind a failed run, so it reaches the CLI as a Python exception.<Ref name="handler" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/pipelines/PipelinesHandler.scala" title="PipelinesHandler.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Python process then exits with a non-zero status, and `spark-submit` exits with that same status.<Ref name="pyrunner" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/PythonRunner.scala" title="PythonRunner.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="submit" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/deploy/SparkSubmit.scala" title="SparkSubmit.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A successful run exits with status 0. A scheduler such as [Apache Airflow](/wiki/Apache_Airflow) can therefore treat the exit status as the result of the run.
+
+| Outcome | Result |
+|---|---|
+| Every flow completes | Exit status 0 |
+| A flow fails after its retries | The run fails; non-zero exit<Ref name="handler" /><Ref name="jira62584" url="https://issues.apache.org/jira/browse/SPARK-62584" title="SPARK-62584: Persisted view flow failures should also fail the run" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> |
+| A dry run finds an error | The error is raised; non-zero exit<Ref name="exec" /> |
+| The run is canceled | The server raises "Pipeline run was canceled."<Ref name="handler" /> |
+| `--full-refresh-all` with `--full-refresh` or `--refresh` | Fails before the run with `CONFLICTING_PIPELINE_REFRESH_OPTIONS`<Ref name="cli" /> |
+| A name in both `--refresh` and `--full-refresh` | The server rejects the run<Ref name="handler" /> |
+| No spec file found | `PIPELINE_SPEC_FILE_NOT_FOUND`<Ref name="cli" /> |
+
+Two related issues are recorded in the Spark JIRA. SPARK-62584, open as of December 2026, reports that when a persisted view fails to be created, its flow is reported as failed but the run still completes and the CLI exits with status 0.<Ref name="jira62584" /> SPARK-62020 reports that the `CONFLICTING_PIPELINE_REFRESH_OPTIONS` error names a non-existent `--full_refresh` option; it is fixed for Spark 4.3.1, which had no release tag as of December 2026, so Spark 4.3.0 still prints the underscore form.<Ref url="https://issues.apache.org/jira/browse/SPARK-62020" title="SPARK-62020: spark-pipelines run names a non-existent --full_refresh option in the CONFLICTING_PIPELINE_REFRESH_OPTIONS error" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /><Ref url="https://github.com/apache/spark/tags" title="apache/spark tags" publisher="GitHub" accessDate="2026-12-10" />
+
+## Examples
+
+From the Spark 4.3.0 guide:<Ref name="guide" />
+
+```bash
+# Incremental update of every dataset
+spark-pipelines run
+
+# A spec file in another directory
+spark-pipelines run --spec /path/to/my-pipeline.yaml
+
+# Full refresh of two datasets
+spark-pipelines run --full-refresh orders,customers
+
+# Full refresh of the whole pipeline
+spark-pipelines run --full-refresh-all
+
+# spark-submit options pass through
+spark-pipelines run --conf spark.sql.shuffle.partitions=200 --driver-memory 4g
+
+# A remote Spark Connect server
+spark-pipelines run --remote sc://my-cluster:15002
+```
+
+A check in continuous integration can run `spark-pipelines dry-run` and fail the build on a non-zero exit status.
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Pipeline spec file (Spark Declarative Pipelines)](</wiki/Pipeline_spec_file_(Spark_Declarative_Pipelines)>)
+- [Refresh selection (Spark Declarative Pipelines)](</wiki/Refresh_selection_(Spark_Declarative_Pipelines)>)
+- [Dry run (pipelines)](</wiki/Dry_run_(pipelines)>)
+- [Spark Connect](/wiki/Spark_Connect)
+
+## References
+
+<References />

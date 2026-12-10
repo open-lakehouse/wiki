@@ -1,0 +1,108 @@
+---
+title: Sink (Spark Declarative Pipelines)
+description: In Spark Declarative Pipelines, a sink is a named destination outside the pipeline's own tables, such as an Apache Kafka topic, that streaming append flows write to through any Structured Streaming output format.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide and Structured Streaming Kafka integration guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/api.py, and in sql/pipelines FlowPlanner.scala, FlowExecution.scala, GraphIdentifierManager.scala, SystemMetadata.scala and State.scala; SPARK-52937 and SPARK-54549
+infobox:
+  type: concept
+  also_known_as: create_sink, pipeline sink
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: Name, format, options, one or more streaming append flows
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Append flow (Spark Declarative Pipelines)](</wiki/Append_flow_(Spark_Declarative_Pipelines)>), [Exactly-once sink](/wiki/Exactly-once_sink), [Reverse ETL](/wiki/Reverse_ETL)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), a **sink** is a named destination outside the pipeline's own tables, such as an [Apache Kafka](/wiki/Apache_Kafka) topic, that streaming [append flows](</wiki/Append_flow_(Spark_Declarative_Pipelines)>) write to.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A sink can be any destination that a [Structured Streaming](/wiki/Structured_Streaming) query can write to; the guide names Kafka and Azure Event Hubs, and lists low-latency operational uses, [reverse ETL](/wiki/Reverse_ETL) and writes to external systems as typical uses.<Ref name="guide" /> Sinks were added in Spark 4.1.0.<Ref name="jira52937" url="https://issues.apache.org/jira/browse/SPARK-52937" title="SPARK-52937: Add support for pipeline sinks" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Defining a sink
+
+A sink is defined in Python with `dp.create_sink`. At the v4.3.0 tag its signature is:<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```python
+create_sink(name: str, format: str, options: dict[str, str] | None = None) -> None
+```
+
+| Parameter | Meaning |
+|---|---|
+| `name` | Name of the sink, used as the `target` of its flows |
+| `format` | The Structured Streaming output format, such as `"kafka"` |
+| `options` | Options passed to the writer, such as `kafka.bootstrap.servers` and `topic` for Kafka |
+
+Defining the sink does not move any data. Data reaches it through one or more flows declared with `@dp.append_flow(target="<sink name>")`.<Ref name="guide" />
+
+A sink is not a dataset: it is not registered in a catalog, other flows cannot read from it, and its name must be a single identifier (a qualified name fails with `MULTIPART_SINK_NAME_NOT_SUPPORTED`).<Ref name="ids" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphIdentifierManager.scala" title="GraphIdentifierManager.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## How a sink is written
+
+At the v4.3.0 tag, each flow into a sink runs as its own streaming query. It is started with `writeStream`, the sink's `format` and `options`, append output mode, the pipeline's trigger, and a checkpoint at `_checkpoints/<sink name>/<flow name>` under the pipeline's `storage` directory.<Ref name="flowexec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/FlowExecution.scala" title="FlowExecution.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sysmeta" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SystemMetadata.scala" title="SystemMetadata.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A sink write is thus the same as a hand-written Structured Streaming query to that format, with SDP choosing the checkpoint location and starting it in dependency order with the rest of the pipeline.
+
+The delivery guarantee is that of the format. For Kafka, the Spark 4.3.0 Kafka integration guide states that writes to Kafka are at least once, so some records can be duplicated, for example when Kafka retries a message that a broker wrote but did not acknowledge. See [Exactly-once sink](/wiki/Exactly-once_sink) for how the guarantee depends on the sink.<Ref name="kafka" url="https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-kafka-integration.html" title="Structured Streaming + Kafka Integration Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Limitations
+
+The Spark 4.3.0 guide lists three:<Ref name="guide" />
+
+- **Streaming only.** Sinks take only streaming queries, through `append_flow`. A batch query cannot write to a sink.
+- **Python only.** There is no SQL statement for creating a sink.
+- **Append only.** A full refresh resets the sink flows' checkpoints but does not remove data already written to the destination.
+
+The last point follows from the source. A full refresh that names the sink, or `--full-refresh-all`, moves each of its flows to a new, empty checkpoint directory.<Ref name="state" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/State.scala" title="State.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The flows then read their sources again from each source's starting position, while SDP has no way to delete what an external system already holds, so a full refresh can deliver records to the destination a second time.
+
+In Spark 4.1.0, `--full-refresh-all` on a pipeline with a sink but no flows to it failed with a `NoSuchElementException`; this was fixed in Spark 4.2.0.<Ref url="https://issues.apache.org/jira/browse/SPARK-54549" title="SPARK-54549: @dp.create_sink with no flows fails with NoSuchElementException" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Sink compared with a streaming table
+
+| | Sink | Streaming table |
+|---|---|---|
+| **Where data goes** | An external system, through a Structured Streaming format<Ref name="guide" /> | A table in the pipeline's catalog<Ref name="guide" /> |
+| **Readable by other flows** | No | Yes |
+| **Declared in** | Python only<Ref name="guide" /> | Python or SQL<Ref name="guide" /> |
+| **Flows** | Streaming append flows<Ref name="guide" /> | Streaming flows, or one AUTO CDC flow<Ref name="guide" /> |
+| **Full refresh** | New checkpoints; data in the destination is kept<Ref name="guide" /> | New checkpoints; the table is truncated<Ref name="state" /> |
+
+## Example
+
+A pipeline that publishes orders to a Kafka topic, adapted from the guide's example with the imports it needs:<Ref name="guide" />
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+from pyspark.sql.functions import col, struct, to_json
+
+dp.create_sink(
+    name="kafka_sink",
+    format="kafka",
+    options={
+        "kafka.bootstrap.servers": "localhost:9092",
+        "topic": "processed_orders",
+    },
+)
+
+@dp.append_flow(target="kafka_sink")
+def kafka_orders_flow() -> DataFrame:
+    return (
+        spark.readStream.table("customer_orders")
+        .select(
+            col("order_id").cast("string").alias("key"),
+            to_json(struct("*")).alias("value"),
+        )
+    )
+```
+
+The Kafka sink expects a `value` column and optionally a `key` column, which is why the flow builds both.<Ref name="kafka" />
+
+## See also
+
+- [Append flow (Spark Declarative Pipelines)](</wiki/Append_flow_(Spark_Declarative_Pipelines)>)
+- [Exactly-once sink](/wiki/Exactly-once_sink)
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Streaming table](/wiki/Streaming_table)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+
+## References
+
+<References />

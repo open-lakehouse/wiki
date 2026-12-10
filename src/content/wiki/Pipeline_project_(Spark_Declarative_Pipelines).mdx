@@ -1,0 +1,118 @@
+---
+title: Pipeline project (Spark Declarative Pipelines)
+description: In Spark Declarative Pipelines, a pipeline project is a directory with a YAML pipeline spec file and the Python and SQL source files that define the pipeline's datasets and flows, which the spark-pipelines CLI finds and loads.
+categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/cli.py, init_cli.py and block_session_mutations.py, PipelinesHandler.scala in sql/connect/server, and SqlGraphRegistrationContext.scala in sql/pipelines; SPARK-53591, SPARK-54440, SPARK-54508 and SPARK-61826
+infobox:
+  type: concept
+  also_known_as: SDP project
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  introduced: Spark 4.1.0
+  key_parts: "Spec file (spark-pipeline.yml), source files (.py, .sql), storage directory"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Pipeline spec file (Spark Declarative Pipelines)](</wiki/Pipeline_spec_file_(Spark_Declarative_Pipelines)>), [Spark-pipelines CLI](/wiki/Spark-pipelines_CLI)"
+navbox: true
+---
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), a **pipeline project** is a directory with a YAML [pipeline spec file](</wiki/Pipeline_spec_file_(Spark_Declarative_Pipelines)>) and the Python and SQL source files that define the pipeline's datasets and flows.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The [spark-pipelines CLI](/wiki/Spark-pipelines_CLI) finds the spec file, loads every source file that the spec's `libraries` patterns match, and runs the result as one pipeline. A project is the unit that `spark-pipelines run` and `dry-run` operate on.
+
+## Layout
+
+`spark-pipelines init --name my_pipeline` creates this layout in a new directory, and fails if the directory already exists:<Ref name="init" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/init_cli.py" title="python/pyspark/pipelines/init_cli.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```text
+my_pipeline/
+├── spark-pipeline.yml
+├── pipeline-storage/
+└── transformations/
+    ├── example_python_materialized_view.py
+    └── example_sql_materialized_view.sql
+```
+
+The generated spec sets `name`, sets `storage` to the absolute `file://` URI of `pipeline-storage/`, and includes `transformations/**` as its one library.<Ref name="init" /> The two example files define a [materialized view](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>) of the numbers 0 to 9 in Python and a SQL materialized view that keeps the even ones.<Ref name="init" /> Since Spark 4.1.0 the generated spec file is named `spark-pipeline.yml`.<Ref url="https://issues.apache.org/jira/browse/SPARK-54440" title="SPARK-54440: Give default pipeline spec file more idiomatic name, spark-pipeline.yml" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+Nothing else in the layout is required. A project can keep its source files anywhere under the spec's directory, as long as the `libraries` patterns match them.
+
+## Finding the spec file
+
+With `--spec PATH`, the CLI uses that file and fails with `PIPELINE_SPEC_FILE_DOES_NOT_EXIST` if it is missing.<Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Without it, the CLI looks for `spark-pipeline.yaml` or `spark-pipeline.yml` in the current directory and then in each parent directory in turn.<Ref name="guide" /><Ref name="cli" /> At the v4.3.0 tag, a directory that holds both names fails with `MULTIPLE_PIPELINE_SPEC_FILES_FOUND`, and reaching the file system root without a match fails with `PIPELINE_SPEC_FILE_NOT_FOUND`.<Ref name="cli" />
+
+## Discovery of source files
+
+The CLI resolves `libraries` patterns relative to the directory that contains the spec file, not the current directory.<Ref name="cli" /> SPARK-54508, fixed before the Spark 4.1.0 release, made runs work when the spec file is in a different directory from the one the CLI is started in.<Ref url="https://issues.apache.org/jira/browse/SPARK-54508" title="SPARK-54508: spark-pipelines fails when spec file is in different directory than CWD" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+Only two kinds of pattern are allowed:<Ref name="cli" />
+
+- A path without wildcards, which names one file.
+- A directory path ending in `/**`, which matches every file below that directory, at any depth.
+
+Any other pattern, such as `transformations/**/*.py`, fails with `PIPELINE_SPEC_INVALID_GLOB_PATTERN`. SPARK-53591 adopted this rule in Spark 4.1.0 so that one `transformations/**` entry covers both Python and SQL files.<Ref url="https://issues.apache.org/jira/browse/SPARK-53591" title="SPARK-53591: Simplify Glob Pattern Matching" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+For each matching file, the CLI acts on the extension:<Ref name="cli" />
+
+| File | What happens |
+|---|---|
+| `.py` | Imported as a Python module named after the file, with the `spark` session injected into its namespace and session mutations blocked |
+| `.sql` | Sent to the server, which registers each statement in the file |
+| Inside a `__pycache__` directory | Ignored |
+| Any other extension | The run fails with `PIPELINE_UNSUPPORTED_DEFINITIONS_FILE_EXTENSION` |
+
+Because every file under a `/**` directory is loaded, a non-source file there, such as a `README.md`, makes the run fail. Such files belong outside the directories that `libraries` includes.
+
+## Python files
+
+A Python file defines datasets and flows with the `pyspark.pipelines` decorators and functions; see [Python API (Spark Declarative Pipelines)](</wiki/Python_API_(Spark_Declarative_Pipelines)>). Since Spark 4.2, the `spark` session is injected, so the file does not need `spark = SparkSession.active()`.<Ref name="guide" /> While the file is imported, methods that would change the session raise `SESSION_MUTATION_IN_DECLARATIVE_PIPELINE`: setting a runtime configuration, changing the current catalog or database, creating or dropping temporary views, and registering user-defined functions.<Ref name="block" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/block_session_mutations.py" title="python/pyspark/pipelines/block_session_mutations.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+SDP evaluates the code that defines a pipeline several times while planning and running it, so the guide advises that dataset functions contain only the code needed to define the dataset, and never call actions such as `collect()`, `count()`, `toPandas()`, `save()` or `saveAsTable()`.<Ref name="guide" />
+
+## SQL files
+
+Each SQL file is registered on its own. At the v4.3.0 tag the server creates a new registration context for every file, so `SET`, `USE CATALOG` and `USE SCHEMA` statements apply to the statements that follow them in the same file, and do not carry over to other files.<Ref name="handler" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/pipelines/PipelinesHandler.scala" title="PipelinesHandler.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="sqlreg" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SqlGraphRegistrationContext.scala" title="SqlGraphRegistrationContext.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The statements a file may contain are listed in [SQL syntax (Spark Declarative Pipelines)](</wiki/SQL_syntax_(Spark_Declarative_Pipelines)>).
+
+## Order of definitions
+
+Datasets and flows can be defined in any file and in any order, and Python and SQL files can read each other's datasets. SDP registers every definition first and resolves the [dataflow graph](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>) afterwards.<Ref name="guide" /> In the project that `init` generates, the SQL view reads the Python view by name.<Ref name="init" />
+
+## Known issue: the generated project and the catalog
+
+SPARK-61826, open as of December 2026 and reported against Spark 4.3.0, describes a generated project whose tables are lost after `spark-pipelines run` when no `--remote` server is given. The run uses a temporary Spark Connect server whose catalog keeps table metadata in memory, so the metadata is gone when it stops while the table folders remain under `spark-warehouse/`, and a second run fails with `LOCATION_ALREADY_EXISTS`. The report states that a pipeline needs a Spark Connect server with a persistent catalog.<Ref url="https://issues.apache.org/jira/browse/SPARK-61826" title="SPARK-61826: Projects generated by spark-pipelines init lose their tables after the run and fail the second run with LOCATION_ALREADY_EXISTS" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" />
+
+## Example
+
+A project that keeps ingestion and reporting in separate directories, with a spec that includes both:
+
+```text
+sales_pipeline/
+├── spark-pipeline.yml
+├── README.md
+├── ingest/
+│   └── orders.py
+└── reports/
+    └── daily_totals.sql
+```
+
+```yaml
+name: sales_pipeline
+storage: file:///data/pipelines/sales/storage
+libraries:
+  - glob:
+      include: ingest/**
+  - glob:
+      include: reports/**
+```
+
+The `README.md` is safe at the top level because no library pattern includes it.
+
+## See also
+
+- [Pipeline spec file (Spark Declarative Pipelines)](</wiki/Pipeline_spec_file_(Spark_Declarative_Pipelines)>)
+- [Spark-pipelines CLI](/wiki/Spark-pipelines_CLI)
+- [Python API (Spark Declarative Pipelines)](</wiki/Python_API_(Spark_Declarative_Pipelines)>)
+- [SQL syntax (Spark Declarative Pipelines)](</wiki/SQL_syntax_(Spark_Declarative_Pipelines)>)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+
+## References
+
+<References />
