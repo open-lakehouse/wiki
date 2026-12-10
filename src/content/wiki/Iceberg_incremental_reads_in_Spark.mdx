@@ -1,0 +1,90 @@
+---
+title: Iceberg incremental reads in Spark
+description: An Iceberg incremental read in Apache Spark is a batch read that returns only the rows appended to a table between two snapshots, selected with the start-snapshot-id and end-snapshot-id read options.
+categories: [Concepts, Glossary terms, Apache Spark, Table formats]
+verified:
+  date: "2026-12-10"
+  against: docs/docs/spark-queries.md (Incremental read) at apache-iceberg-1.12.0; SparkReadOptions.java, SparkReadConf.java, Spark3Util.java and SparkScanBuilder.java for Spark 4.1 and SparkScanBuilder.java for Spark 3.5 at apache-iceberg-1.12.0; core BaseIncrementalScan.java and BaseIncrementalAppendScan.java at apache-iceberg-1.12.0; core IncrementalDataTableScan.java at apache-iceberg-1.1.0; apache/iceberg PRs 829 and 6309, with the first release tag containing each
+infobox:
+  type: concept
+  also_known_as: Iceberg incremental append scan
+  field: Incremental processing
+  introduced: Iceberg 0.8.0-incubating
+  key_parts: start-snapshot-id (exclusive), end-snapshot-id (inclusive), append snapshots
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) Spark runtime; Iceberg Java API (IncrementalAppendScan)"
+  related: "[Iceberg changelog view](/wiki/Iceberg_changelog_view), [Iceberg Structured Streaming source and sink](/wiki/Iceberg_Structured_Streaming_source_and_sink), [Incremental processing](/wiki/Incremental_processing)"
+navbox: true
+---
+
+An **Iceberg incremental read** in [Apache Spark](/wiki/Apache_Spark) is a batch read that returns only the rows appended to an [Apache Iceberg](/wiki/Apache_Iceberg) table between two [snapshots](/wiki/Iceberg_snapshot), selected with the `start-snapshot-id` and `end-snapshot-id` read options.<Ref name="queries" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It lets a scheduled batch job pick up new data since its last run without rescanning the table, which is a common pattern of [incremental processing](/wiki/Incremental_processing). It reads appends only; updates and deletes need the [changelog view](/wiki/Iceberg_changelog_view).
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `start-snapshot-id` | Start of the range, **exclusive**: rows added by this snapshot are not returned |
+| `end-snapshot-id` | End of the range, **inclusive**; optional, defaults to the table's current snapshot |
+
+<Ref name="queries" /><Ref name="opts" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkReadOptions.java" title="SparkReadOptions.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Setting either option turns the read into an incremental scan. `end-snapshot-id` cannot be set alone, and an incremental scan cannot be combined with time travel.<Ref name="builder" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkScanBuilder.java" title="SparkScanBuilder.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="readconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkReadConf.java" title="SparkReadConf.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The start snapshot must be the parent of a snapshot in the end snapshot's ancestry; otherwise the scan fails with "Starting snapshot (exclusive) ... is not a parent ancestor of end snapshot".<Ref name="incscan" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/BaseIncrementalScan.java" title="BaseIncrementalScan.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+Iceberg also has `start-timestamp` and `end-timestamp` read options, but in the Spark 4.1 integration they apply only to changelog scans. An incremental read that sets them fails with "Only changelog scans support `start-timestamp` and `end-timestamp`".<Ref name="readconf" /> To read appends by time, look up the snapshot IDs first, for example in the `snapshots` [metadata table](/wiki/Iceberg_metadata_tables).
+
+The Iceberg documentation states that incremental reads work with format versions 1 and 2, and that they are not supported by Spark's SQL syntax, so they need the DataFrame API.<Ref name="queries" />
+
+## Example
+
+```python
+# Iceberg 1.12.0, Spark 4.1: rows appended after snapshot 10963874102873
+# up to and including snapshot 63874143573109
+new_rows = (
+    spark.read
+    .format("iceberg")
+    .option("start-snapshot-id", "10963874102873")
+    .option("end-snapshot-id", "63874143573109")
+    .load("lake.db.events")
+)
+```
+
+A job that runs on a schedule typically stores the current snapshot ID it read up to, then uses it as the next run's `start-snapshot-id`. Snapshot IDs and their operations are listed in the `snapshots` metadata table.<Ref name="queries" />
+
+## What counts as appended data
+
+In Iceberg 1.12.0 the scan walks the ancestors of the end snapshot back to the start snapshot and keeps only snapshots whose operation is `append`. From those, it returns the data files that each snapshot added.<Ref name="appendscan" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/BaseIncrementalAppendScan.java" title="BaseIncrementalAppendScan.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> This has three consequences:
+
+- Snapshots of type `overwrite`, `delete` and `replace` in the range are skipped without an error. Rows added by an `UPDATE`, a `MERGE` or an `INSERT OVERWRITE`, which commit `overwrite` snapshots, are not returned.<Ref name="appendscan" />
+- Rows removed after they were appended are still returned if they were added in the range, because the scan plans only data manifests and applies no delete files.<Ref name="appendscan" />
+- Compaction does not produce duplicates, because a `replace` snapshot is not an append.<Ref name="appendscan" />
+
+The documentation summarizes this as reading only the data from `append` operations, with no support for `replace`, `overwrite` or `delete`.<Ref name="queries" /> Older releases were stricter: up to Iceberg 1.1.0, the core scan threw an `UnsupportedOperationException` when it met an `overwrite` snapshot in the range.<Ref name="old" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.1.0/core/src/main/java/org/apache/iceberg/IncrementalDataTableScan.java" title="IncrementalDataTableScan.java (apache-iceberg-1.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg 1.2.0 moved the Spark integration to the `IncrementalAppendScan` API (PR 6309).<Ref name="pr6309" url="https://github.com/apache/iceberg/pull/6309" title="Spark 3.3: Support arbitrary scans in SparkBatchQueryScan (#6309)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" />
+
+## Compared with the changelog view and streaming reads
+
+| | Incremental read | [Changelog view](/wiki/Iceberg_changelog_view) | [Streaming read](/wiki/Iceberg_Structured_Streaming_source_and_sink) |
+|---|---|---|---|
+| Kind of job | Batch, range chosen by the caller | Batch, range chosen by the caller | Streaming, position kept in a [checkpoint](/wiki/Streaming_checkpoint) |
+| Range options | `start-snapshot-id`, `end-snapshot-id` | Snapshot IDs or `start-timestamp`, `end-timestamp` | `stream-from-timestamp` for the first run |
+| Rows returned | Rows added by `append` snapshots | Inserts and deletes, optionally update images | Rows added by `append` snapshots |
+| `overwrite` and `delete` snapshots | Skipped | Read as deletes and inserts | Fail the query unless the matching skip option is set |
+| Merge-on-read delete files | Not applied | The scan fails | Snapshots that add them fail the query unless skipped |
+
+<Ref name="appendscan" /><Ref name="changelog" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/BaseIncrementalChangelogScan.java" title="BaseIncrementalChangelogScan.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="planner" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/BaseSparkMicroBatchPlanner.java" title="BaseSparkMicroBatchPlanner.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+An incremental read suits append-only tables, such as event logs, that a batch job processes in increments. For tables that also receive updates and deletes, the changelog view returns the full set of changes, within its limits.
+
+## History
+
+Incremental reads were added to the Spark integration in Iceberg 0.8.0-incubating (PR 829).<Ref name="pr829" url="https://github.com/apache/iceberg/pull/829" title="Spark: Add incremental scan support (#829)" publisher="Apache Iceberg (GitHub)" accessDate="2026-12-10" /> The options have kept their names since then. In the Spark 4.1 integration of Iceberg 1.11.0 and later, they are the only snapshot-ID read options left: the older `snapshot-id`, `as-of-timestamp` and `tag` time travel options are rejected in favor of Spark's `versionAsOf` and `timestampAsOf`.<Ref name="opts" /><Ref name="util" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/Spark3Util.java" title="Spark3Util.java (apache-iceberg-1.12.0, Spark 4.1)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## See also
+
+- [Iceberg changelog view](/wiki/Iceberg_changelog_view)
+- [Iceberg Structured Streaming source and sink](/wiki/Iceberg_Structured_Streaming_source_and_sink)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Iceberg snapshot](/wiki/Iceberg_snapshot)
+- [Incremental processing](/wiki/Incremental_processing)
+
+## References
+
+<References />
