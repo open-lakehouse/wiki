@@ -1,0 +1,159 @@
+---
+title: MERGE INTO (Spark SQL)
+description: In Apache Spark SQL, MERGE INTO is the statement that updates, deletes and inserts rows of a target table in one atomic operation, based on how its rows match a source table or query.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (SqlBaseParser.g4, docs/sql-ref-syntax-dml-merge-into.md, docs/sql-v2-data-sources.md, error-conditions.json, RewriteMergeIntoTable.scala, ResolveSchemaEvolution.scala, TableCapability.java, SupportsSchemaEvolution.java, SparkStrategies.scala, Dataset.scala, MergeIntoWriter.scala, python/pyspark/sql/dataframe.py and merge.py, DDLParserSuite.scala), the v3.3.0 and v3.4.0 SqlBaseParser.g4, the ASF JIRA (SPARK-28893, SPARK-40921, SPARK-47627, SPARK-54274, SPARK-46207, SPARK-48714, SPARK-48794, SPARK-58007, SPARK-44138), the Spark 4.0.0, 4.1.0 and 4.3.0 release notes, the Apache Iceberg 1.12.0 Spark writes docs, Delta Lake v4.4.1 DeltaAnalysis.scala and the Trino 484 MERGE docs
+infobox:
+  type: concept
+  also_known_as: MERGE, upsert statement
+  field: SQL data manipulation
+  introduced: Apache Spark 3.0.0 (parser and logical plan)
+  key_parts: Target table, source, merge condition, WHEN MATCHED, WHEN NOT MATCHED [BY TARGET], WHEN NOT MATCHED BY SOURCE
+  implementations: "[Apache Spark](/wiki/Apache_Spark) with Data Source V2 connectors such as [Apache Iceberg](/wiki/Apache_Iceberg); [Delta Lake](/wiki/Delta_Lake) through its own command; [Trino](/wiki/Trino)"
+  related: "[Row-level operations API (Spark)](</wiki/Row-level_operations_API_(Spark)>), [Upsert](/wiki/Upsert), [Delta Lake MERGE](/wiki/Delta_Lake_MERGE), [Schema evolution](/wiki/Schema_evolution)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark) SQL, **`MERGE INTO`** is the statement that updates, deletes and inserts rows of a target table in one atomic operation, based on how its rows match a source table or query.<Ref name="ref" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-dml-merge-into.html" title="MERGE INTO (Spark 4.3.0 SQL reference)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> It is the usual way to write an [upsert](/wiki/Upsert) or apply [change data capture](/wiki/Change_data_capture) to a table in an [open table format](/wiki/Open_table_format). Spark owns the syntax and, for [Data Source V2](/wiki/Data_Source_V2) tables, the planning; the table format decides how the changed rows are written.
+
+## Syntax
+
+The Spark 4.3 SQL reference gives this form:<Ref name="ref" />
+
+```sql
+MERGE [ WITH SCHEMA EVOLUTION ] INTO target_table [ [ AS ] target_alias ]
+    USING { source_table | ( source_query ) } [ [ AS ] source_alias ]
+    ON merge_condition
+    [ WHEN MATCHED [ AND matched_condition ] THEN matched_action ] [ ... ]
+    [ WHEN NOT MATCHED [ BY TARGET ] [ AND not_matched_condition ] THEN not_matched_action ] [ ... ]
+    [ WHEN NOT MATCHED BY SOURCE [ AND not_matched_by_source_condition ] THEN not_matched_by_source_action ] [ ... ]
+
+matched_action
+    { DELETE | UPDATE SET * | UPDATE SET { column = value } [ , ... ] }
+
+not_matched_action
+    { INSERT * | INSERT ( column [ , ... ] ) VALUES ( value [ , ... ] ) }
+
+not_matched_by_source_action
+    { DELETE | UPDATE SET { column = value } [ , ... ] }
+```
+
+The grammar at the v4.3.0 tag also accepts a per-statement options clause, `WITH (key = value, ...)`, after the target alias and after the source table name, which Spark passes to the connector (SPARK-58007, new in 4.3.0).<Ref name="grammar" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The option keys are defined by the connector.<Ref name="jira58007" url="https://issues.apache.org/jira/browse/SPARK-58007" title="SPARK-58007: Support dynamic table options for MERGE" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## The three kinds of WHEN clause
+
+| Clause | Applies to | Allowed actions | Columns it can reference |
+|---|---|---|---|
+| `WHEN MATCHED` | Rows found in both target and source | `DELETE`, `UPDATE SET *`, `UPDATE SET col = value` | Target and source |
+| `WHEN NOT MATCHED [BY TARGET]` | Source rows with no matching target row | `INSERT *`, `INSERT (cols) VALUES (values)` | Source only |
+| `WHEN NOT MATCHED BY SOURCE` | Target rows with no matching source row | `DELETE`, `UPDATE SET col = value` | Target only |
+
+All three rows are from the Spark 4.3 SQL reference.<Ref name="ref" /> `BY TARGET` is optional and is the meaning of a plain `WHEN NOT MATCHED`. `UPDATE SET *` and `INSERT *` assign every target column from the source column of the same name.<Ref name="ref" /> `WHEN NOT MATCHED BY SOURCE` has no `UPDATE SET *` form, because there is no source row to copy from.<Ref name="grammar" />
+
+A statement needs at least one `WHEN` clause, and may repeat a clause type. For each row, Spark tries the clauses of the relevant type in the order written and applies the first whose condition holds; only the last clause of a type may omit its `AND` condition.<Ref name="ref" />
+
+## When a target row matches several source rows
+
+If one target row matches more than one source row, the statement fails with `MERGE_CARDINALITY_VIOLATION` (SQLSTATE `23K01`), because the row would otherwise be updated or deleted more than once.<Ref name="ref" /><Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Spark skips the check when there are no `WHEN MATCHED` clauses, or when the only one is an unconditional `DELETE`, since then the result does not depend on how many source rows match.<Ref name="ref" /> Deduplicating the source on the join key before the merge avoids the error.
+
+For tables that Spark rewrites through the row-level operations API, the merge condition and the clause conditions must be deterministic and may not contain subqueries or aggregate functions; Spark rejects them at analysis (SPARK-44138, Spark 3.5.0).<Ref name="rewrite" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/RewriteMergeIntoTable.scala" title="RewriteMergeIntoTable.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://issues.apache.org/jira/browse/SPARK-44138" title="SPARK-44138: Prohibit non-deterministic expressions, subqueries and aggregates in MERGE conditions" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Schema evolution
+
+`MERGE WITH SCHEMA EVOLUTION` lets the statement add columns to the target and widen column types to fit the source, subject to what the connector supports.<Ref name="ref" /> Spark 4.0.0 added the `WITH SCHEMA EVOLUTION` keywords (SPARK-47627), and Spark 4.1.0 lists support for `MERGE INTO` schema evolution (SPARK-54274).<Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+The Spark 4.3 rules are narrow:<Ref name="ref" />
+
+- Only columns that a clause assigns directly are added or widened. A source column used only inside an expression, such as `credits = s.credits + s.bonus`, does not add `bonus` to the target.
+- `UPDATE SET *` and `INSERT *` count as direct assignments of every column. Assigning a whole struct counts as assigning each of its nested fields, so new nested fields are added.
+- With schema evolution, `*` also accepts a source that lacks some target columns: an update keeps their values, and an insert sets them to their default or `NULL`. Without schema evolution, such a statement fails.
+
+A connector opts in by reporting the `AUTOMATIC_SCHEMA_EVOLUTION` table capability, or by implementing `SupportsSchemaEvolution` (since 4.2.0), which lets it accept or reject each column change.<Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/ResolveSchemaEvolution.scala" title="ResolveSchemaEvolution.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/java/org/apache/spark/sql/connector/catalog/SupportsSchemaEvolution.java" title="SupportsSchemaEvolution.java (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> See [Schema evolution](/wiki/Schema_evolution).
+
+## DataFrame API
+
+Spark 4.0.0 added `Dataset.mergeInto(table, condition)` (SPARK-46207), the PySpark `DataFrame.mergeInto` (SPARK-48714) and Spark Connect support (SPARK-48794).<Ref name="r400" /> It returns a `MergeIntoWriter` with `whenMatched`, `whenNotMatched` and `whenNotMatchedBySource` (each with an optional condition), the actions `update`, `updateAll`, `insert`, `insertAll` and `delete`, `withSchemaEvolution()`, and `merge()` to run it.<Ref name="writer" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/MergeIntoWriter.scala" title="MergeIntoWriter.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pymerge" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/merge.py" title="merge.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Which tables support it?
+
+`MERGE INTO` works on tables backed by Data Source V2 connectors that support row-level operations.<Ref name="ref" /> The connector implements the [row-level operations API](</wiki/Row-level_operations_API_(Spark)>); Spark then rewrites the statement into a join of source and target and hands the result to the connector as a group rewrite (copy-on-write) or as a delta of row changes (merge-on-read).<Ref name="rewrite" /><Ref url="https://spark.apache.org/docs/4.3.0/sql-v2-data-sources.html" title="Data Source V2 (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> A statement whose target no rule can rewrite, such as a built-in Parquet table in the session catalog, fails with `UNSUPPORTED_FEATURE.TABLE_OPERATION`.<Ref url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala" title="SparkStrategies.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+## Engine-agnostic semantics and format-specific behaviour
+
+For tables that go through Spark's row-level planning, the statement's meaning comes from Spark: which rows match, which clause applies, the cardinality check and the schema evolution rules are the same for every such table, because Spark's `RewriteMergeIntoTable` rule computes them before the connector sees any rows.<Ref name="ref" /><Ref name="rewrite" /> What differs between formats is everything after the rows are computed:
+
+| Aspect | Decided by Spark | Decided by the table format |
+|---|---|---|
+| Syntax, clause order and matching | Yes<Ref name="ref" /> | No |
+| Error on multiple matches | Yes (`MERGE_CARDINALITY_VIOLATION`)<Ref name="ref" /> | No |
+| Rewrite whole files or write delete records | No | Yes; for example Iceberg's `write.merge.mode` property<Ref name="icewrites" url="https://iceberg.apache.org/docs/latest/spark-writes/" title="Spark Writes (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| Commit, isolation and conflict handling | No | Yes; see [Optimistic concurrency control](/wiki/Optimistic_concurrency_control) |
+| Whether schema changes are accepted | Computes the candidate changes<Ref name="ref" /> | Accepts or rejects them |
+
+Two connectors are not interchangeable in every detail. Iceberg's documentation lists its Spark SQL extensions as required for `MERGE INTO`.<Ref name="icewrites" /> Delta Lake 4.4.1 does not go through Spark's row-level planning: its analyzer rule converts Spark's `MergeIntoTable` plan into its own `DeltaMergeInto` command, so the Delta-specific behaviour on [Delta Lake MERGE](/wiki/Delta_Lake_MERGE) applies.<Ref url="https://github.com/delta-io/delta/blob/v4.4.1/spark/src/main/scala/org/apache/spark/sql/delta/DeltaAnalysis.scala" title="DeltaAnalysis.scala (Delta Lake v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-10" />
+
+## History
+
+| Spark release | Change | Issue |
+|---|---|---|
+| 3.0.0 | Parser support and the `MergeIntoTable` logical plan | SPARK-28893<Ref url="https://issues.apache.org/jira/browse/SPARK-28893" title="SPARK-28893: support MERGE INTO in the parser and add the corresponding logical plan" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 3.4.0 | `WHEN NOT MATCHED BY SOURCE` clause | SPARK-40921<Ref url="https://issues.apache.org/jira/browse/SPARK-40921" title="SPARK-40921: Add WHEN NOT MATCHED BY SOURCE clause to MERGE INTO command" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 3.5.0 | Spark plans `MERGE` itself for connectors that implement the row-level operations API | SPARK-43963, SPARK-43885<Ref url="https://issues.apache.org/jira/browse/SPARK-35801" title="SPARK-35801: SPIP: Row-level operations in Data Source V2" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| 4.0.0 | `WITH SCHEMA EVOLUTION`; `mergeInto` DataFrame API in Scala, Python and Spark Connect | SPARK-47627, SPARK-46207, SPARK-48714, SPARK-48794<Ref name="r400" /> |
+| 4.1.0 | `MERGE INTO` schema evolution | SPARK-54274<Ref name="r410" /> |
+| 4.3.0 | Per-statement `WITH (...)` options for target and source | SPARK-58007<Ref name="r430" /> |
+
+The `WHEN NOT MATCHED BY SOURCE` rule is in the grammar at v3.4.0 and not at v3.3.0.<Ref url="https://github.com/apache/spark/blob/v3.4.0/sql/catalyst/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v3.4.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Iceberg's documentation describes the clause as added in Spark 3.5, the first release in which Spark planned `MERGE` for its connectors.<Ref name="icewrites" />
+
+## Comparison with Trino
+
+|  | Spark SQL 4.3 | [Trino](/wiki/Trino) 484 |
+|---|---|---|
+| `WHEN MATCHED` actions | `DELETE`, `UPDATE SET *`, `UPDATE SET ...`<Ref name="ref" /> | `DELETE`, `UPDATE SET ...`<Ref name="trino" url="https://trino.io/docs/current/sql/merge.html" title="MERGE (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-10" /> |
+| `WHEN NOT MATCHED` actions | `INSERT *`, `INSERT (...) VALUES (...)`<Ref name="ref" /> | `INSERT [columns] VALUES (...)`<Ref name="trino" /> |
+| `WHEN NOT MATCHED BY SOURCE` | Yes<Ref name="ref" /> | Not in the synopsis<Ref name="trino" /> |
+| Target row matching several source rows | Error<Ref name="ref" /> | Error<Ref name="trino" /> |
+| Schema evolution in the statement | `WITH SCHEMA EVOLUTION`<Ref name="ref" /> | Not in the synopsis<Ref name="trino" /> |
+| Which targets work | Data Source V2 tables with row-level support<Ref name="ref" /> | Connectors that support `MERGE`; any connector can be the source<Ref name="trino" /> |
+| Branch as target | Not in the synopsis | `target_table @ branch_name`<Ref name="trino" /> |
+
+## Example
+
+Using the tables from the Spark SQL reference: update matched rows, insert new ones, and delete target rows that are no longer in the source.<Ref name="ref" />
+
+```sql
+MERGE INTO target t
+USING source s
+ON t.pk = s.pk
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *
+WHEN NOT MATCHED BY SOURCE THEN DELETE;
+```
+
+The same operation with the PySpark DataFrame API in Spark 4.3:<Ref name="pymerge" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py" title="dataframe.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+
+```python
+from pyspark.sql.functions import col
+
+(spark.table("source").alias("source")
+    .mergeInto("target", col("source.pk") == col("target.pk"))
+    .whenMatched().updateAll()
+    .whenNotMatched().insertAll()
+    .whenNotMatchedBySource().delete()
+    .merge())
+```
+
+## See also
+
+- [Row-level operations API (Spark)](</wiki/Row-level_operations_API_(Spark)>)
+- [Delta Lake MERGE](/wiki/Delta_Lake_MERGE)
+- [Upsert](/wiki/Upsert)
+- [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
+- [Schema evolution](/wiki/Schema_evolution)
+- [Slowly changing dimension](/wiki/Slowly_changing_dimension)
+
+## References
+
+<References />
