@@ -1,0 +1,101 @@
+---
+title: Spark Connect artifacts
+description: "In Spark Connect, artifacts are files that a client uploads to its server-side session with the AddArtifacts RPC, such as JARs, class files, Python files, archives and cached local data, so that user code and dependencies are available to the session without restarting the server."
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-10"
+  against: the v4.3.0 tag of apache/spark (base.proto, relations.proto, SparkConnectAddArtifactsHandler.scala, SparkConnectArtifactStatusesHandler.scala, sql/core ArtifactManager.scala, SQLConf.scala, StaticSQLConf.scala, SqlApiConfHelper.scala, the PySpark client artifact.py, session.py and pyspark/sql/session.py, the Scala client ArtifactManager.scala, ClassFinder.scala, SparkConnectClient.scala and SparkSession.scala), and base.proto and relations.proto at tags v3.4.0, v3.5.0, v4.0.0, v4.1.0 and v4.2.0
+infobox:
+  type: concept
+  also_known_as: Session artifacts, AddArtifacts
+  field: Distributed data processing, client-server protocols
+  introduced: Apache Spark 3.4.0 (AddArtifacts RPC)
+  key_parts: "`AddArtifacts` client-streaming RPC, `ArtifactStatus` RPC, path prefixes (`jars/`, `classes/`, `pyfiles/`, `archives/`, `files/`, `cache/`, `forward_to_fs/`), CRC32 checks, per-session `ArtifactManager` and class loader"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Spark Connect sessions](/wiki/Spark_Connect_sessions), [UDFs in Spark Connect](/wiki/UDFs_in_Spark_Connect), [Spark Connect Scala client](/wiki/Spark_Connect_Scala_client), [Spark Connect protocol](/wiki/Spark_Connect_protocol)"
+navbox: true
+---
+
+In [Spark Connect](/wiki/Spark_Connect), **artifacts** are files that a client uploads to its server-side session with the `AddArtifacts` RPC, such as JARs, class files, Python files, archives and cached local data, so that user code and dependencies are available to the session without restarting the server.<Ref name="base" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> In classic Spark, dependencies are passed to `spark-submit` or added to the `SparkContext` by the driver program; a [Spark Connect client](/wiki/Spark_Connect_client) runs outside the driver, so it sends the bytes over gRPC instead. The server stores each session's artifacts apart from other sessions and removes them when the session ends.<Ref name="am" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/artifact/ArtifactManager.scala" title="ArtifactManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## What kinds of artifact are there?
+
+An artifact has a name in the form of a relative path, such as `jars/test.jar` or `classes/xyz.class`, and the server keeps the directory hierarchy given by the name.<Ref name="base" /> The first path element decides what the server does with the file:<Ref name="am" /><Ref name="handler" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectAddArtifactsHandler.scala" title="SparkConnectAddArtifactsHandler.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+| Prefix | Content | What the server does |
+|---|---|---|
+| `jars/` | JAR files | Adds the JAR to the `SparkContext` and to the session's class loader |
+| `classes/` | Compiled `.class` files, for example from a Scala REPL | Stores them in the session's class directory, which is on the session class loader; files may be overwritten |
+| `pyfiles/` | `.py`, `.zip`, `.egg` or `.jar` files for Python | Adds them as Spark files; `.zip`, `.egg` and `.jar` files are put on the Python path of Python workers |
+| `archives/` | `.zip`, `.jar`, `.tar.gz`, `.tgz` or `.tar` archives | Adds them as Spark archives, which executors unpack; a `#name` suffix sets the directory name |
+| `files/` | Any file | Adds it as a Spark file, downloaded to every node |
+| `cache/` | Serialized data, named by its SHA-256 hash | Stores the bytes as a block in the block manager, not as a file |
+| `forward_to_fs/` | A file and an absolute destination path | Copies the file to that path on the Hadoop-compatible file system, then discards it |
+
+Other than class files, an artifact cannot be replaced by different content under the same name: an upload with identical bytes is accepted as a no-op, and different bytes fail with `ARTIFACT_ALREADY_EXISTS`.<Ref name="am" /> The `forward_to_fs/` path refuses a destination on the driver's local file system unless the internal static setting `spark.sql.artifact.copyFromLocalToFs.allowDestLocal` (default false, added in 4.3.0) is on, because a local destination would let a client overwrite arbitrary files on the driver.<Ref name="am" /><Ref name="staticconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/StaticSQLConf.scala" title="StaticSQLConf.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## How does the AddArtifacts RPC work?
+
+`AddArtifacts` is a client-streaming RPC: the client sends a stream of `AddArtifactsRequest` messages and the server answers once, after the stream ends. Each request carries one of three payloads:<Ref name="base" />
+
+- `batch`: several small artifacts, each sent whole in a single chunk;
+- `begin_chunk`: the start of one large artifact, with its name, total size, number of chunks and the first chunk;
+- `chunk`: a further chunk of the large artifact that the last `begin_chunk` started.
+
+Every chunk carries its data and a CRC (cyclic redundancy check) of that data. The server writes the stream to a staging directory and checks a CRC32 for each chunk; a chunked artifact passes only if all its chunks pass. When the stream completes, the server adds the artifacts that passed and returns an `ArtifactSummary` for each one with `is_crc_successful`. Artifacts that fail the check are discarded, and it is up to the client to send them again.<Ref name="base" /><Ref name="handler" /> The PySpark and Scala clients both use a chunk size of 32 KiB: they group artifacts smaller than that into batches and split larger ones into chunks.<Ref name="pyart" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/client/artifact.py" title="pyspark/sql/connect/client/artifact.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="scalaart" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/ArtifactManager.scala" title="ArtifactManager.scala (Spark Connect Scala client, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+`AddArtifacts` is in the protocol from Spark 3.4.0. The companion `ArtifactStatus` RPC, first present at the v3.5.0 tag, takes a list of names and returns whether each exists.<Ref name="base340" url="https://github.com/apache/spark/blob/v3.4.0/connector/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v3.4.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="base350" url="https://github.com/apache/spark/blob/v3.5.0/connector/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v3.5.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> In the 4.3.0 server it only looks up `cache/` artifacts in the block manager and reports every other name as not existing.<Ref name="status" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectArtifactStatusesHandler.scala" title="SparkConnectArtifactStatusesHandler.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+## Client APIs
+
+| Client | API | Notes |
+|---|---|---|
+| PySpark | `spark.addArtifacts(*path, pyfile=False, archive=False, file=False)` (alias `addArtifact`) | Added in 3.5.0, and in Spark 4.0.0 also for classic Spark. Local files only. A `.jar` with no flag becomes a `jars/` artifact.<Ref name="pyapi" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/session.py" title="pyspark/sql/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="pyart" /> |
+| PySpark | `spark.copyFromLocalToFs(local_path, dest_path)` | Developer API added in 3.5.0, Spark Connect only; sends a `forward_to_fs/` artifact.<Ref name="pyapi" /><Ref name="pyart" /> |
+| Scala | `spark.addArtifact(path)`, `addArtifact(uri)`, `addArtifact(bytes, target)`, `addArtifact(source, target)`, `addArtifacts(uri*)` | Local `.jar` and `.class` files, and Apache Ivy URIs that resolve to JARs.<Ref name="scalaart" /><Ref name="scalasession" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/SparkSession.scala" title="SparkSession.scala (Spark Connect Scala client, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| Scala | `spark.registerClassFinder(finder)` | Registers a `ClassFinder`, such as `REPLClassDirMonitor`, that lists class files generated at run time.<Ref name="scalasession" /><Ref name="classfinder" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/ClassFinder.scala" title="ClassFinder.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+
+The Scala client uploads all class files from its registered class finders before every `AnalyzePlan` and `ExecutePlan` call. This is how classes compiled in a REPL, such as the closures of a Scala UDF, reach the server before it deserializes them.<Ref name="scalaclient" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/scala/org/apache/spark/sql/connect/client/SparkConnectClient.scala" title="SparkConnectClient.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> The server allows class files to be overwritten for this reason, because the client resends all class files on each transfer.<Ref name="am" /> See [UDFs in Spark Connect](/wiki/UDFs_in_Spark_Connect) and [Spark Connect Scala client](/wiki/Spark_Connect_Scala_client).
+
+## Cache artifacts and large local data
+
+Clients also use artifacts for data. When PySpark's `createDataFrame` builds a local relation whose Arrow data is at least `spark.sql.session.localRelationCacheThreshold` bytes (default 1 MiB, added in 3.5.0), it uploads the data as `cache/<sha256>` artifacts and sends a plan that refers to the hashes, instead of putting the data inside the plan message.<Ref name="pysession" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py" title="pyspark/sql/connect/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Before uploading, the client checks with `ArtifactStatus` which hashes the server already has.<Ref name="pyart" /> The relation types are `CachedLocalRelation` (one hash, present at the v3.5.0 tag) and `ChunkedCachedLocalRelation` (one hash per Arrow batch plus an optional schema hash, first present at the v4.1.0 tag).<Ref name="rel" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/relations.proto" title="relations.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="rel410" url="https://github.com/apache/spark/blob/v4.1.0/sql/connect/common/src/main/protobuf/spark/connect/relations.proto" title="relations.proto (tag v4.1.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> On the server, cache artifacts are stored in the block manager with the storage level `spark.sql.artifact.cacheStorageLevel` (default `MEMORY_AND_DISK_SER`, internal, added in 4.2.0).<Ref name="am" /><Ref name="sqlconf" /> Large plans are a separate concern; see [Spark Connect protocol](/wiki/Spark_Connect_protocol).
+
+## How are artifacts isolated between sessions?
+
+Each Spark session has its own `ArtifactManager`, which stores files under a directory named after the session's UUID and builds a class loader from the session's JARs and class directory. The class loader's parent is the server's shared JAR class loader, and with `spark.executor.userClassPathFirst` set, the session's classes are searched first.<Ref name="am" /> The server applies this class loader, and the session's job artifact state, while it handles that session's requests, so a UDF class uploaded by one session is not visible to another.<Ref name="am" /><Ref name="analyze" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectAnalyzeHandler.scala" title="SparkConnectAnalyzeHandler.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+
+The isolation is controlled by `spark.sql.artifact.isolation.enabled` (default true, internal, added in 4.0.0), which must be set when a session is created.<Ref name="sqlconf" /> The standalone [Spark Connect server](/wiki/Spark_Connect_server) sets it, and `spark.sql.artifact.isolation.alwaysApplyClassloader`, to true on its base session.<Ref name="server" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/service/SparkConnectServer.scala" title="SparkConnectServer.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> When a session is released or expires, its artifacts are deleted; a cloned session gets a copy of them. See [Spark Connect sessions](/wiki/Spark_Connect_sessions).<Ref name="am" />
+
+## Example
+
+A PySpark client uploads a helper module and a JAR, then uses the module in a UDF:
+
+```python
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import udf
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+
+spark.addArtifacts("helpers.py", pyfile=True)   # sent as pyfiles/helpers.py
+spark.addArtifacts("my-udfs.jar")               # sent as jars/my-udfs.jar
+
+@udf("string")
+def shout(s):
+    import helpers                              # imported on the executors
+    return helpers.shout(s)
+
+spark.range(3).selectExpr("CAST(id AS STRING) AS s").select(shout("s")).show()
+```
+
+## See also
+
+- [Spark Connect sessions](/wiki/Spark_Connect_sessions)
+- [UDFs in Spark Connect](/wiki/UDFs_in_Spark_Connect)
+- [Spark Connect Scala client](/wiki/Spark_Connect_Scala_client)
+- [Spark Connect protocol](/wiki/Spark_Connect_protocol)
+- [Spark Connect server](/wiki/Spark_Connect_server)
+
+## References
+
+<References />
