@@ -4,7 +4,7 @@
 //
 // The MDX components become Markdown: citations are GFM footnotes numbered
 // as on the page (plugins/remark-refs.ts), hatnotes are lines in italics,
-// notes, warnings and the status line are quotes, and cards are sections.
+// and notes, warnings and the status line are quotes.
 // Every link is absolute. The infobox and the date the page was verified go
 // in a short header; the categories go at the end.
 import type { Root } from "mdast";
@@ -48,7 +48,7 @@ const PHRASING = new Set(["text", "emphasis", "strong", "delete", "inlineCode", 
 /** Infobox rows that are pictures, not text. */
 const MEDIA = new Set(["logo", "image", "caption"]);
 /** Elements whose content is all they carry. Any other unknown component gets a build warning. */
-const WRAPPERS = new Set(["CardGrid", "span", "small", "sup", "sub", "b", "i", "em", "strong", "u", "abbr", "div"]);
+const WRAPPERS = new Set(["span", "small", "sup", "sub", "b", "i", "em", "strong", "u", "abbr", "div"]);
 const warned = new Set<string>();
 
 const text = (value: string): Node => ({ type: "text", value });
@@ -215,8 +215,6 @@ function element(node: Jsx, self: string): Node[] {
       const label = `Status: ${STATUS_LABELS[state.toLowerCase()] ?? state}${a.since ? ` since ${String(a.since)}` : ""}.`;
       return [{ type: "blockquote", children: lead(blocks(children()), label) }];
     }
-    case "Card":
-      return [...(a.title ? [{ type: "heading", depth: 2, children: [text(String(a.title))] }] : []), ...children()];
     case "table":
       return [table(node, self)];
     case "code":
@@ -224,7 +222,7 @@ function element(node: Jsx, self: string): Node[] {
     case "br":
       return [{ type: "break" }];
     default:
-      // CardGrid, span, small, sup and the like: what's inside them.
+      // span, small, sup and the like: what's inside them.
       if (!WRAPPERS.has(node.name ?? "") && !warned.has(node.name ?? "")) {
         warned.add(node.name ?? "");
         console.warn(`markdown: <${node.name ?? "fragment"}> has no Markdown form, so only its content is kept (src/lib/markdown.ts)`);

@@ -9,6 +9,7 @@ import { defineConfig } from "vite";
 import { parse as parseYaml } from "yaml";
 
 import { contentCollections } from "./plugins/content-collections.ts";
+import { checkHome } from "./src/lib/home.ts";
 import { mdxOptions } from "./plugins/mdx.ts";
 import { PREFIX_OF, SPECIAL_PAGES, parseTitle, wikiHref } from "./src/lib/titles.ts";
 
@@ -66,6 +67,20 @@ const SPECIAL = [
   "Special:Search",
 ].map((key) => wikiHref(key));
 
+// The Main Page's curated titles (src/lib/home.ts) must be pages, not
+// redirects: a broken path step or featured title fails the build.
+const homeProblems = checkHome((key) =>
+  redirects.has(key) ? "redirect" : known.has(key) || categories.has(key) ? "page" : "missing",
+);
+const checkHomePlugin = {
+  name: "olw-check-home",
+  buildStart() {
+    if (homeProblems.length) {
+      throw new Error(`src/lib/home.ts names pages that don't exist:\n  ${homeProblems.join("\n  ")}`);
+    }
+  },
+};
+
 /** The files at the site's root, outside /wiki/. */
 const ROOT_FILES = ["/robots.txt", "/sitemap.xml", "/llms.txt", "/llms-full.txt"];
 
@@ -74,6 +89,7 @@ export default defineConfig({
   // here, except ROOT_FILES.
   build: { assetsDir: "wiki/assets" },
   plugins: [
+    checkHomePlugin,
     contentCollections(),
     { enforce: "pre", ...mdx(mdxOptions) },
     tailwindcss(),

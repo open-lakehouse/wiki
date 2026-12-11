@@ -4,12 +4,14 @@
 import { useMemo, type ReactNode } from "react";
 
 import { formatDate } from "../../lib/dates";
+import type { PathStepData } from "../../lib/home-data";
 import type { Infobox as InfoboxData } from "../../lib/infobox";
 import type { Heading } from "../../lib/page-modules";
 import { displayTitle, type Namespace } from "../../lib/titles";
 import { MissingPages } from "../mdx/WikiLink";
 import { Infobox } from "./Infobox";
 import { Navbox } from "./Navbox";
+import { PathBar } from "./PathBar";
 import { PageLayout } from "./PageLayout";
 
 export interface ArticleData {
@@ -28,6 +30,8 @@ export interface ArticleData {
   headings: Heading[];
   /** Pages this one links to that don't exist. */
   missing: string[];
+  /** The Main Page's learning paths this article is a step in. */
+  paths: PathStepData[];
 }
 
 export function ArticleLayout({ page, children }: { page: ArticleData; children: ReactNode }) {
@@ -47,6 +51,9 @@ export function ArticleLayout({ page, children }: { page: ArticleData; children:
       }}
     >
       <div className="mw-parser-output">
+        {page.paths.map((path) => (
+          <PathBar key={path.name} path={path} />
+        ))}
         {page.infobox && <Infobox infobox={page.infobox} />}
         {page.verified && (
           <div className="olw-verified">

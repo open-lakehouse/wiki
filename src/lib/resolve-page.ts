@@ -2,6 +2,7 @@
 // page index (./pages) stays out of the client bundle; the browser gets only
 // the plain data each page returns.
 import type { ArticleData } from "../components/wiki/ArticleLayout";
+import { homeData, pathsThrough, type HomeData } from "./home-data";
 import { loadPageModule, type Heading } from "./page-modules";
 import {
   backlinks,
@@ -31,6 +32,7 @@ export type PageData =
       file: string;
       updated?: string | undefined;
       history?: string | undefined;
+      home: HomeData;
     }
   | { kind: "article"; article: ArticleData }
   | {
@@ -83,6 +85,7 @@ async function article(page: Page): Promise<ArticleData> {
     history: page.history,
     headings,
     missing,
+    paths: page.ns === "main" ? pathsThrough(page.key) : [],
   };
 }
 
@@ -149,6 +152,7 @@ export async function resolvePage(key: string): Promise<PageData> {
       file: page.file,
       updated: page.updated,
       history: page.history,
+      home: homeData(),
     };
   }
 

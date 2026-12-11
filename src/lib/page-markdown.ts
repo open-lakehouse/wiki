@@ -5,6 +5,9 @@
 // them, so none of it reaches the browser.
 import { allMarkdownPages } from "content-collections";
 
+import { formatDate } from "./dates";
+import { homeData } from "./home-data";
+import { PATHS } from "./home";
 import { allPages, categoryMembers, getPage, type Page } from "./pages";
 import { LICENSE, SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "./site";
 import { HOME_KEY, displayTitle, parseTitle, shortTitle, wikiHref } from "./titles";
@@ -28,8 +31,63 @@ function categoryKeys(): string[] {
   return [...keys].filter((key) => markdownFor(key) !== undefined).sort();
 }
 
+/** HTML from inline Markdown (a "Did you know" fact) back to Markdown, with absolute links. */
+const htmlToMarkdown = (html: string) =>
+  html
+    .replace(/<\/?code>/g, "`")
+    .replace(/<\/?(em|i)>/g, "*")
+    .replace(/<\/?(strong|b)>/g, "**")
+    // Every other tag but the links, then the links (whose destinations may be <…>).
+    .replace(/<(?!\/?a[\s>])[^>]+>/g, "")
+    .replace(/&#x26;|&amp;/g, "&")
+    .replace(/&#x3C;|&lt;/g, "<")
+    .replace(/&quot;/g, '"')
+    .replace(/<a href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g, (_, href: string, label: string) =>
+      `[${linkText(label)}](${destination(href.startsWith("/") ? `${SITE_URL}${href}` : href)})`,
+    );
+
+/** The Main Page, as Markdown: the same sections as the page, from the same data. */
+function homeMarkdown(): string {
+  const home = homeData();
+  const link = (key: string, label: string) => `[${linkText(label)}](${destination(pageUrl(key))})`;
+  const { stats } = home;
+  const sections = [
+    `# ${SITE_NAME}\n\nSource: <${pageUrl(HOME_KEY)}>`,
+    `The cited, vendor-neutral reference for the ${link("Open_lakehouse", "open lakehouse")} and the ${link("Agentic_lakehouse", "agentic lakehouse")}.`,
+    `${stats.articles} articles, ${stats.verified} with a verified date, ${stats.lifecycle} with a lifecycle status.`,
+    `## Explore the stack\n\nThe open lakehouse, top to bottom. Each layer links to its category. ASF = Apache Software Foundation, LF = Linux Foundation, SPEC = open API or format specification, where the article states and cites who governs the project.\n\n${home.stack
+      .map(
+        (layer) =>
+          `- ${link(layer.hub, layer.name)} (${layer.count} articles): ${layer.featured
+            .map((item) => `${link(item.key, item.label)}${item.badge ? ` (${item.badge.code})` : ""}`)
+            .join(", ")}`,
+      )
+      .join("\n")}`,
+    `## Start a path\n\n${PATHS.map((path) => {
+      const steps = path.steps.map((step, i) => `   ${i + 1}. ${link(parseTitle(step).key, getPage(parseTitle(step).key)?.title ?? step)}`);
+      return `- **${path.name}**: ${path.description}\n${steps.join("\n")}`;
+    }).join("\n")}`,
+    ...(home.dyk.length
+      ? [`## Did you know …\n\n${home.dyk.map((fact) => `- … that ${htmlToMarkdown(fact.html)}?`).join("\n")}`]
+      : []),
+    `## Latest releases\n\n${home.releases
+      .map((release) => `- ${link(release.key, release.title)} ${release.full}, ${formatDate(release.date)}`)
+      .join("\n")}`,
+    `## Lifecycle\n\nEvery article states where its subject is, with the version and a source. Articles with each status other than active:\n\n${home.lifecycle
+      .map((item) => `- ${link(item.category, item.label)}: ${item.count}`)
+      .join("\n")}`,
+    `## Popular comparisons\n\n${home.comparisons.items.map((item) => `- ${link(item.key, item.label)}`).join("\n")}\n- ${link(home.comparisons.category, "All comparisons")}`,
+  ];
+  const body = bodies.get(HOME_KEY)?.trim();
+  // The heading and source line of the MDX body's Markdown are already above.
+  const handWritten = body?.split("\n").filter((line) => !/^# |^Source: /.test(line)).join("\n").trim();
+  if (handWritten) sections.push(handWritten);
+  return `${sections.join("\n\n")}\n`;
+}
+
 /** A page as Markdown; a category with its pages and subcategories. Undefined if there is no such page. */
 export function markdownFor(key: string): string | undefined {
+  if (key === HOME_KEY) return homeMarkdown();
   const page = getPage(key);
   if (page?.redirect) return undefined;
   const body = bodies.get(key)?.trimEnd();
