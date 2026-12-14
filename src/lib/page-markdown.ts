@@ -132,6 +132,7 @@ export function llmsTxt(): string {
     `## Articles\n\n${articles().map((page) => item(page.title, md(page.key), page.description)).join("\n")}`,
     `## Categories\n\n${categories.join("\n")}`,
     `## About the wiki\n\n${wikiPages().map((page) => item(displayTitle(page.key), md(page.key), page.description)).join("\n")}`,
+    `## Related datasets\n\n${item("Spark Matrix", "https://openlakehouse.io/spark-matrix/table", "Apache Spark features across managed Spark platforms (Amazon EMR, AWS Glue, Databricks, Google Cloud, Microsoft Fabric, Snowflake and others), each cell traced to the Apache Spark source or a vendor statement")}`,
     `## Optional\n\n${item("Every page in one file", `${SITE_URL}/llms-full.txt`, "all of the above as Markdown")}`,
   ].join("\n\n")}\n`;
 }
