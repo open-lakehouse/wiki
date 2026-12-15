@@ -1,0 +1,84 @@
+---
+title: Serverless vs classic Spark compute
+description: Classic Spark compute is a cluster of machines that the user sizes, configures and pays for while it runs; serverless Spark compute is allocated by the service for each job or session and billed for the resources used. This page compares the two models across managed Spark services.
+categories: [Concepts, Glossary terms, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Databricks compute, serverless compute, serverless limitations and architecture pages, the Amazon EMR pricing page and EMR Serverless guide, the AWS Glue pricing page, the Google Cloud Managed Service for Apache Spark deployment comparison, serverless overview and pricing pages, and the Microsoft Fabric Spark compute and billing pages
+infobox:
+  type: concept
+  also_known_as: Serverless vs provisioned Spark, serverless vs cluster deployment, jobs-as-a-service vs clusters-as-a-service
+  field: Distributed data processing, cloud services
+  key_parts: Provisioning, billing, start-up time, configuration, runtime version, observability, limits
+  implementations: "Amazon EMR on EC2 and EMR Serverless, AWS Glue, Databricks classic and serverless compute, Google Cloud Managed Service for Apache Spark clusters and serverless, Microsoft Fabric pools"
+  related: "[Managed vs self-managed Spark](/wiki/Managed_vs_self-managed_Spark), [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services), [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark), [Spark Matrix](/wiki/Spark_Matrix)"
+navbox: true
+---
+
+**Classic Spark compute** is a cluster of virtual machines that the user sizes, configures and pays for while it runs, and **serverless Spark compute** is capacity that a managed service allocates for each job or session and bills only for the resources used. Google Cloud describes the two models as "Spark-clusters-as-a-service", where the user pays for cluster uptime, and "Spark-jobs-as-a-service", where the user pays for job runtime.<Ref name="gcompare" url="https://docs.cloud.google.com/managed-spark/docs/concepts/overview" title="Compare Managed Service for Apache Spark serverless and cluster deployments" publisher="Google Cloud" accessDate="2026-12-15" /> Classic compute gives more control over machines, Spark configuration and versions; serverless compute removes cluster management and idle cost but restricts configuration, and on some services also the APIs and features a job can use. "Classic compute" is the term [Databricks](/wiki/Databricks) uses; other vendors say clusters, pools or provisioned compute for the same idea.<Ref name="dbcompute" url="https://docs.databricks.com/aws/en/compute/" title="Compute" publisher="Databricks" accessDate="2026-12-15" />
+
+## Not to be confused with Spark Classic
+
+In [Apache Spark](/wiki/Apache_Spark), "Spark Classic" is the name of the mode in which DataFrame and SQL API calls run inside the Spark driver, as opposed to [Spark Connect](/wiki/Spark_Connect), where a thin client sends plans to a server; see [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark). That is a client architecture, not a billing or provisioning model. The two topics meet on Databricks serverless compute, which supports only Spark Connect APIs.<Ref name="dblim" url="https://docs.databricks.com/aws/en/compute/serverless/limitations" title="Serverless compute limitations" publisher="Databricks" accessDate="2026-12-15" />
+
+## Differences
+
+| | Classic (cluster) compute | Serverless compute |
+|---|---|---|
+| **Who provisions** | The user creates clusters with chosen machine types and sizes<Ref name="gcompare" /> | The service allocates and releases resources for each job<Ref name="emrsl" url="https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/emr-serverless.html" title="What is Amazon EMR Serverless?" publisher="Amazon Web Services" accessDate="2026-12-15" /> |
+| **Billing** | Cluster uptime, often plus the virtual machines<Ref name="gprice" url="https://cloud.google.com/products/managed-service-for-apache-spark/pricing" title="Managed Service for Apache Spark (formerly Dataproc) pricing" publisher="Google Cloud" accessDate="2026-12-15" /><Ref name="emrprice" url="https://aws.amazon.com/emr/pricing/" title="Amazon EMR pricing" publisher="Amazon Web Services" accessDate="2026-12-15" /> | Resources consumed while work runs, with no idle cost<Ref name="gcompare" /><Ref name="emrprice" /> |
+| **Start-up time** | Google Cloud states 120 s for clusters<Ref name="gcompare" /> | Google Cloud states 50 s for serverless<Ref name="gcompare" /> |
+| **Machine access** | SSH to VMs on Google Cloud clusters<Ref name="gcompare" /> | No VM access on Google Cloud serverless<Ref name="gcompare" /> |
+| **Spark configuration** | Full | Restricted; Databricks serverless accepts only a listed subset of Spark properties<Ref name="dblim" /> |
+| **Runtime version** | Chosen by the user from the vendor's runtimes | On Databricks, versionless: the service upgrades the runtime automatically<Ref name="dbsl" url="https://docs.databricks.com/aws/en/compute/serverless/" title="Connect to serverless compute" publisher="Databricks" accessDate="2026-12-15" /> |
+| **Where compute runs** | On Databricks, in the customer's cloud account<Ref name="dbarch" url="https://docs.databricks.com/aws/en/getting-started/high-level-architecture" title="High-level architecture" publisher="Databricks" accessDate="2026-12-15" /> | On Databricks, in a serverless compute plane in the customer's Databricks account<Ref name="dbarch" /> |
+| **Sharing** | Efficiency comes from sharing clusters across jobs and teams<Ref name="gcompare" /> | Each job gets its own resources; shared interactive sessions are also possible on Google Cloud<Ref name="gcompare" /> |
+
+## What do serverless Spark services restrict?
+
+Serverless compute trades control for less management, and the vendor documents the limits. Databricks lists the following for serverless notebooks and jobs, among others:<Ref name="dblim" />
+
+- R is not supported, and Spark RDD APIs are not supported; only Spark Connect APIs are.
+- [ANSI mode](/wiki/Spark_SQL_ANSI_mode) is on by default, and the default session time zone is UTC.
+- The [Spark UI](/wiki/Spark_UI) and Spark logs are not available; a query profile replaces them.
+- Compute policies, compute-scoped init scripts and libraries, instance pools and most Spark configurations are not supported.
+- Only the `AvailableNow` and `Once` [triggers](</wiki/Trigger_(Structured_Streaming)>) are supported for Structured Streaming; processing-time and continuous triggers are not.
+- PySpark UDFs run in sandboxes with a 1 GiB memory limit, and a run is terminated after 7 days.
+
+Other services restrict less, because they run open source Spark on resources the user still sizes. EMR Serverless jobs specify the minimum and maximum number of concurrent workers and the vCPU, memory and storage of each worker, from 1 to 16 vCPU and 2 to 120 GB of memory per worker.<Ref name="emrprice" /> Google Cloud's serverless model runs PySpark, Spark SQL, Spark R and Java or Scala batches, plus interactive sessions.<Ref name="gslov" url="https://docs.cloud.google.com/managed-spark/docs/overview" title="Managed Service for Apache Spark serverless overview" publisher="Google Cloud" accessDate="2026-12-15" /> Which Spark features each serverless runtime has can be checked in [Spark Matrix](https://openlakehouse.io/spark-matrix), an open dataset that compares Apache Spark features across managed Spark platforms, with each cell traced to the Apache Spark source or a vendor statement.
+
+## How do the vendors offer each model?
+
+| Vendor | Classic or cluster model | Serverless model | Serverless billing |
+|---|---|---|---|
+| AWS | Amazon EMR on EC2 and on EKS<Ref name="emrprice" /> | EMR Serverless; AWS Glue<Ref name="emrsl" /><Ref name="glueprice" url="https://aws.amazon.com/glue/pricing/" title="AWS Glue pricing" publisher="Amazon Web Services" accessDate="2026-12-15" /> | EMR Serverless: vCPU, memory and storage from worker start to stop, per second with a one-minute minimum; Glue: DPU-hours per second, no charge for start-up or shutdown<Ref name="emrprice" /><Ref name="glueprice" /> |
+| Databricks | Classic compute (standard and dedicated compute, instance pools)<Ref name="dbcompute" /> | Serverless compute for notebooks, jobs and pipelines<Ref name="dbcompute" /> | DBUs; usage appears in the billing system table, with up to 24 hours delay<Ref name="dbsl" /> |
+| Google Cloud | Managed Service for Apache Spark clusters<Ref name="gcompare" /> | Managed Service for Apache Spark serverless<Ref name="gcompare" /> | DCUs, shuffle storage and accelerators, per second with a one-minute minimum<Ref name="gprice" /> |
+| Microsoft Fabric | Custom Spark pools, with node size and scaling set by the user<Ref name="fabcompute" url="https://learn.microsoft.com/en-us/fabric/data-engineering/spark-compute" title="Apache Spark compute for Data Engineering and Data Science" publisher="Microsoft Learn" accessDate="2026-12-15" /> | Starter pools (preconfigured, sessions typically start in 5 to 10 seconds); optional autoscale billing runs Spark jobs on dedicated serverless resources<Ref name="fabcompute" /><Ref name="fabbill" url="https://learn.microsoft.com/en-us/fabric/data-engineering/billing-capacity-management-for-spark" title="Apache Spark compute utilization and billing in Fabric" publisher="Microsoft Learn" accessDate="2026-12-15" /> | Capacity units; idle starter pool time is not billed<Ref name="fabbill" /> |
+
+Start-up latency has its own workaround in some serverless services. EMR Serverless can pre-initialize the resources an application needs when the application is created, for uses that need a response within seconds, such as interactive analysis.<Ref name="emrsl" /> If an application is set to start workers at application start-up, those workers are billed until the application stops or goes idle.<Ref name="emrprice" />
+
+## Choosing between them
+
+The choice depends on the workload. Google Cloud's own guidance lists, for its serverless model, dedicated job environments, scheduled batch workloads and work where code management matters more than infrastructure; and for its cluster model, long-running shared environments, workloads that need granular infrastructure control and migrations of existing Hadoop and Spark environments.<Ref name="gcompare" /> Questions that usually decide it:
+
+- **Does the job depend on something serverless does not allow?** RDD code, R, custom JARs on a cluster, init scripts, a specific Spark configuration, the Spark UI, or long-running streaming triggers.<Ref name="dblim" />
+- **How busy is the compute?** Serverless billing avoids paying for idle clusters; a cluster that is busy most of the time and shared by many jobs avoids paying per-job start-up.<Ref name="gcompare" />
+- **Does the job need a fixed Spark version?** Versionless serverless compute upgrades without the user's action, while classic runtimes are pinned.<Ref name="dbsl" />
+- **Where must compute run?** Classic compute on Databricks stays in the customer's cloud account; serverless runs in the vendor's compute plane.<Ref name="dbarch" />
+
+Measured cost per job is the reliable comparison. Databricks recommends running a representative workload and analyzing the billing system table, and Google Cloud reports DCU usage for each completed serverless batch.<Ref name="dbsl" /><Ref name="gprice" /> See [Total cost of ownership of Spark platforms](/wiki/Total_cost_of_ownership_of_Spark_platforms) and [Evaluating a Spark platform](/wiki/Evaluating_a_Spark_platform).
+
+## See also
+
+- [Spark Matrix](/wiki/Spark_Matrix)
+- [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services)
+- [Managed vs self-managed Spark](/wiki/Managed_vs_self-managed_Spark)
+- [AWS Glue vs Amazon EMR](/wiki/AWS_Glue_vs_Amazon_EMR)
+- [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark)
+- [Dynamic allocation](/wiki/Dynamic_allocation)
+- [Total cost of ownership of Spark platforms](/wiki/Total_cost_of_ownership_of_Spark_platforms)
+
+## References
+
+<References />
