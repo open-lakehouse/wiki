@@ -1,0 +1,136 @@
+---
+title: Apache Spark vs Apache Flink
+description: Apache Spark and Apache Flink are open source engines for batch and stream processing. For streaming, Spark's Structured Streaming runs queries as micro-batches by default, while Flink runs a dataflow of long-lived operators that handle each record as it arrives.
+categories: [Concepts, Comparisons, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Spark news page and downloads page, the Spark 4.3.0 release notes and Structured Streaming guides (Overview, APIs on DataFrames and Datasets, Real-time Mode, Performance Tips, Kafka integration), the Spark 4.3.0 Cluster Mode Overview and Declarative Pipelines guide, the Flink downloads page and 2.3.1 release announcement, and the Flink 2.3 documentation (Flink Architecture, Stateful Stream Processing, Timely Stream Processing, Execution Mode, State Backends, Checkpointing, Checkpoints vs. Savepoints, Windows, Table API overview, CREATE statements, Window Aggregation, Kafka SQL connector, Deployment overview)
+infobox:
+  type: concept
+  also_known_as: Spark vs Flink; Structured Streaming vs Flink
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Execution model, state backend, checkpoints, watermarks, APIs, deployment
+  implementations: "[Apache Spark](/wiki/Apache_Spark) ([Structured Streaming](/wiki/Structured_Streaming)), [Apache Flink](/wiki/Apache_Flink)"
+  related: "[Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines), [Micro-batch vs continuous processing vs real-time mode](/wiki/Micro-batch_vs_continuous_processing_vs_real-time_mode), [Stateful stream processing](/wiki/Stateful_stream_processing)"
+navbox: true
+---
+
+**Apache Spark** and **Apache Flink** are open source, distributed engines from the [Apache Software Foundation](/wiki/Apache_Software_Foundation) that both process batch and streaming data. For streaming, the main difference is the execution model: [Structured Streaming](/wiki/Structured_Streaming) in Spark runs a query as a series of small batch jobs by default,<Ref name="ssidx" url="https://spark.apache.org/docs/4.3.0/streaming/index.html" title="Structured Streaming Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> while [Flink](/wiki/Apache_Flink) runs a job as a dataflow of parallel tasks on worker processes that buffer and exchange the data streams between them.<Ref name="farch" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/flink-architecture/" title="Flink Architecture (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Both keep fault-tolerant state, track event time with watermarks and offer SQL and programmatic APIs, so the choice between them usually turns on latency targets, API and language needs, state size, and the engine a team already runs.
+
+## At a glance
+
+| | Apache Spark (Structured Streaming) | Apache Flink |
+|---|---|---|
+| **License** | Apache License 2.0<Ref name="slic" url="https://github.com/apache/spark/blob/master/LICENSE" title="apache/spark: LICENSE" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Apache License 2.0<Ref name="flic" url="https://github.com/apache/flink/blob/master/LICENSE" title="apache/flink: LICENSE" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Latest release (15 December 2026)** | 4.3.0, released 30 October 2026<Ref name="snews" url="https://spark.apache.org/news/index.html" title="News" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | 2.3.1, released 5 December 2026<Ref name="f231" url="https://flink.apache.org/2026/12/05/apache-flink-2.3.1-release-announcement/" title="Apache Flink 2.3.1 Release Announcement" publisher="Apache Software Foundation" date="2026-12-05" accessDate="2026-12-15" /><Ref name="fdl" url="https://flink.apache.org/downloads/" title="Downloads" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Default streaming execution** | Micro-batch: a series of small batch jobs<Ref name="ssidx" /> | A dataflow of parallel tasks in TaskManager task slots, in `STREAMING` execution mode<Ref name="farch" /><Ref name="fexec" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/execution_mode/" title="Execution Mode (Batch/Streaming) (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Other streaming modes** | Real-time mode (since 4.1.0); continuous processing (experimental, since 2.3)<Ref name="rtm" url="https://spark.apache.org/docs/4.3.0/streaming/real-time-mode.html" title="Real-time Mode (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | `BATCH` and `AUTOMATIC` execution modes for bounded input<Ref name="fexec" /> |
+| **Relational APIs** | DataFrame and Dataset API, SQL<Ref name="ssidx" /> | Table API and SQL over dynamic tables<Ref name="ftbl" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/table/overview/" title="Table API & SQL (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Low-level API** | `transformWithState` (since 4.0); `mapGroupsWithState` and `flatMapGroupsWithState` (legacy)<Ref name="ssapis" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html" title="Structured Streaming: APIs on DataFrames and Datasets (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | DataStream API with `ProcessFunction`<Ref name="fconcepts" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/overview/" title="Concepts (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Streaming API languages** | Scala, Java, Python, R<Ref name="ssidx" /> | Table API in Java, Scala and Python<Ref name="ftbl" /> |
+| **Built-in state stores** | HDFS-backed provider (default), RocksDB provider (since 3.2)<Ref name="ssapis" /> | `HashMapStateBackend` (default), `EmbeddedRocksDBStateBackend`, `ForStStateBackend` (experimental)<Ref name="fsb" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/state_backends/" title="State Backends (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Recovery** | Checkpoint location with offsets and state<Ref name="ssapis" /> | Checkpoints (disabled by default) and user-triggered savepoints<Ref name="fck" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/fault-tolerance/checkpointing/" title="Checkpointing (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="fcvs" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpoints_vs_savepoints/" title="Checkpoints vs. Savepoints (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Cluster managers and resource providers** | Standalone, YARN, Kubernetes<Ref name="scluster" url="https://spark.apache.org/docs/4.3.0/cluster-overview.html" title="Cluster Mode Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Standalone, Kubernetes, YARN<Ref name="fdeploy" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/overview/" title="Deployment overview (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+## How each engine runs a stream
+
+Structured Streaming lets a query be written the same way as a batch computation on static data, and the Spark SQL engine runs it incrementally as new data arrives. By default the query is processed by a micro-batch engine, which the Spark 4.3.0 guide says reaches end-to-end latencies as low as 100 milliseconds with exactly-once fault-tolerance guarantees.<Ref name="ssidx" /> For each micro-batch the driver plans the batch and launches a fresh set of short-lived tasks, and that fixed per-batch overhead sets a floor on latency.<Ref name="rtm" />
+
+Spark has two other modes. **Real-time mode**, introduced in Spark 4.1.0, launches one long-running task per input partition, so records flow through without waiting for a batch boundary; the documentation puts stateless latency at roughly the time to process and ship one record, often a few milliseconds.<Ref name="rtm" /> Spark 4.3.0 added stateful real-time queries (streaming aggregation, `dropDuplicates` and `transformWithState`), which its release notes describe as running with end-to-end latency on the order of 100 milliseconds.<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> **Continuous processing**, introduced in Spark 2.3, remains experimental, and the documentation advises real-time mode for new low-latency workloads.<Ref name="rtm" /> See [Micro-batch vs continuous processing vs real-time mode](/wiki/Micro-batch_vs_continuous_processing_vs_real-time_mode).
+
+The Flink runtime has a JobManager, which coordinates execution, and one or more TaskManagers, which run the tasks of a dataflow and buffer and exchange data streams between them.<Ref name="farch" /> The DataStream API runs in `STREAMING` execution mode by default; `BATCH` mode applies batch-style scheduling to bounded jobs, and `AUTOMATIC` lets Flink choose from the boundedness of the sources.<Ref name="fexec" /> Flink describes itself as an engine for stateful computations over unbounded and bounded data streams.<Ref name="fwhat" url="https://flink.apache.org/what-is-flink/flink-architecture/" title="What is Apache Flink? Architecture" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## State and fault tolerance
+
+Both engines keep per-key state for aggregations, joins and custom logic. Spark stores it in a versioned key-value **state store**. The default HDFS-backed provider holds data in an in-memory map backed by files in an HDFS-compatible file system; the RocksDB provider, added in Spark 3.2, is documented for queries with millions of keys, where the default provider can cause long JVM garbage collection pauses.<Ref name="ssapis" /> See [State store](/wiki/State_store) and [RocksDB state store](/wiki/RocksDB_state_store).
+
+Flink calls the equivalent a **state backend**. `HashMapStateBackend`, the default, keeps state as objects on the Java heap; `EmbeddedRocksDBStateBackend` keeps it in a RocksDB database on the TaskManager's local disk and is the only backend that offers incremental checkpoints; `ForStStateBackend` stores state on a remote file system and is documented as experimental and not fully available for production.<Ref name="fsb" /> Keyed state is divided into key groups, the unit by which Flink redistributes state when a job's parallelism changes.<Ref name="fssp" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/" title="Stateful Stream Processing (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+Recovery works differently. A Structured Streaming query records its progress and state in a checkpoint location and resumes from it after a failure; the guide lists which query changes are allowed between restarts from the same checkpoint.<Ref name="ssapis" /> See [Streaming checkpoint](/wiki/Streaming_checkpoint). In Flink, checkpointing is disabled by default and is turned on by setting an interval; its default consistency mode is exactly-once, and at-least-once can be chosen instead.<Ref name="fck" /> Flink checkpoints are created, owned and released by Flink for failure recovery, while savepoints are triggered and owned by the user for upgrades and migrations.<Ref name="fcvs" /> See [Flink checkpoint and savepoint](/wiki/Flink_checkpoint_and_savepoint).
+
+## Event time and late data
+
+Both engines use [watermarks](/wiki/Watermark) to decide when event-time results are complete. In Spark, `withWatermark` names the event-time column and a lateness threshold, and the engine keeps a window's state until the maximum event time seen minus the threshold passes the window's end.<Ref name="ssapis" /> In Flink, a watermark is an element in the stream: `Watermark(t)` declares that event time has reached *t*.<Ref name="ftime" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/time/" title="Timely Stream Processing (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Flink window operators drop records behind the watermark by default (allowed lateness 0) and can send them to a side output with `sideOutputLateData`.<Ref name="fwin" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/operators/windows/" title="Windows (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The [Watermark](/wiki/Watermark) page compares the two in detail.
+
+## The same query in each engine
+
+Both examples count events from a Kafka topic in 1-minute tumbling event-time windows and accept records up to 30 seconds late. Each needs its Kafka connector on the classpath: `spark-sql-kafka-0-10` for Spark,<Ref name="sskafka" url="https://spark.apache.org/docs/4.3.0/streaming/structured-streaming-kafka-integration.html" title="Structured Streaming + Kafka Integration Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> and the Kafka SQL connector, which is not part of the Flink binary distribution, plus the JSON format for Flink.<Ref name="fkafka" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/table/kafka/" title="Apache Kafka SQL Connector (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+PySpark (Spark 4.3.0), using the DataFrame API. The Kafka source exposes each record's `value` as binary, so it is cast and parsed first:<Ref name="sskafka" /><Ref name="ssapis" />
+
+```python
+from pyspark.sql.functions import col, from_json, window
+
+clicks = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "broker:9092")
+    .option("subscribe", "clicks")
+    .load()
+    .select(from_json(col("value").cast("string"), "user_id STRING, ts TIMESTAMP").alias("e"))
+    .select("e.*")
+)
+
+counts = (
+    clicks.withWatermark("ts", "30 seconds")
+    .groupBy(window("ts", "1 minute"))
+    .count()
+)
+
+(counts.writeStream.outputMode("append")
+    .format("console")
+    .option("checkpointLocation", "/tmp/checkpoints/clicks")
+    .start())
+```
+
+Flink SQL (Flink 2.3), using a window table-valued function. The watermark is declared on a `TIMESTAMP(3)` column in the table definition:<Ref name="fcreate" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/sql/reference/ddl/create/" title="CREATE Statements (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="ftvf" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/sql/reference/queries/window-agg/" title="Window Aggregation (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="fkafka" />
+
+```sql
+CREATE TABLE clicks (
+  user_id STRING,
+  ts TIMESTAMP(3),
+  WATERMARK FOR ts AS ts - INTERVAL '30' SECOND
+) WITH (
+  'connector' = 'kafka',
+  'topic' = 'clicks',
+  'properties.bootstrap.servers' = 'broker:9092',
+  'properties.group.id' = 'clicks-agg',
+  'scan.startup.mode' = 'earliest-offset',
+  'format' = 'json'
+);
+
+SELECT window_start, window_end, COUNT(*) AS clicks
+FROM TUMBLE(TABLE clicks, DESCRIPTOR(ts), INTERVAL '1' MINUTES)
+GROUP BY window_start, window_end;
+```
+
+## Batch processing and pipelines
+
+Both projects present batch and streaming as one engine. In Spark, a streaming query uses the same DataFrame operations as a batch query and runs on the same Spark SQL engine.<Ref name="ssidx" /> [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) adds streaming tables, defined in Python or SQL (`CREATE STREAMING TABLE`), and orchestrates the flows that write to them.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> In Flink, the Table API and SQL give the same result whether the input is continuous or bounded,<Ref name="ftbl" /> and the DataStream API can run a bounded job in `BATCH` mode, which the documentation describes as more efficient for bounded programs.<Ref name="fexec" />
+
+## Choosing between them
+
+The documented differences that bear on the choice are these:
+
+- **Latency target.** Spark's micro-batch engine documents latencies as low as 100 milliseconds, and real-time mode lower, but real-time mode supports a narrower set of sources, sinks and operators; the Spark 4.3.0 documentation lists the Kafka source as the source that supports it, and not the built-in `rate` source.<Ref name="ssidx" /><Ref name="rtm" /> Flink's checkpointing guide notes that its at-least-once mode may be relevant for applications that need consistently few-millisecond latency, while exactly-once suits most applications.<Ref name="fck" /> See [Real-time mode](</wiki/Real-time_mode_(Structured_Streaming)>).
+- **APIs and languages.** Structured Streaming exposes the same DataFrame API in Scala, Java, Python and R.<Ref name="ssidx" /> Flink's lowest-level `ProcessFunction` gives direct control over state and timers,<Ref name="fconcepts" /> and its Table API is available in Java, Scala and Python.<Ref name="ftbl" />
+- **State size and rescaling.** Both offer RocksDB for large state.<Ref name="ssapis" /><Ref name="fsb" /> Flink's key groups let state be redistributed when parallelism changes.<Ref name="fssp" />
+- **Upgrades.** Flink restarts after code changes from savepoints;<Ref name="fcvs" /> Spark restarts from the same checkpoint, within the changes its guide lists as allowed.<Ref name="ssapis" />
+- **Existing platform.** A Spark cluster used for batch ETL and SQL can run Structured Streaming with the same DataFrame APIs; a Flink deployment runs batch jobs with the same Table API and SQL.<Ref name="ssidx" /><Ref name="ftbl" />
+
+## Other options
+
+Other engines and libraries answer the same questions with different designs. Kafka Streams is a client library embedded in Java applications, with no separate processing cluster;<Ref name="ksintro" url="https://kafka.apache.org/44/streams/introduction/" title="Kafka Streams: Introduction (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> see [Structured Streaming vs Kafka Streams](/wiki/Structured_Streaming_vs_Kafka_Streams). Apache Beam defines pipelines that run on Flink, Spark, Google Cloud Dataflow and other runners;<Ref name="beam" url="https://beam.apache.org/get-started/beam-overview/" title="Apache Beam Overview" publisher="Apache Software Foundation" accessDate="2026-12-15" /> see [Structured Streaming vs Apache Beam](/wiki/Structured_Streaming_vs_Apache_Beam). RisingWave describes itself as an event streaming platform that combines ingestion, stream processing and serving in one PostgreSQL-compatible system;<Ref name="rw" url="https://docs.risingwave.com/get-started/intro" title="What is RisingWave?" publisher="RisingWave Labs" accessDate="2026-12-15" /> see [Structured Streaming vs RisingWave](/wiki/Structured_Streaming_vs_RisingWave). The [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines) covers them side by side.
+
+## See also
+
+- [Apache Flink](/wiki/Apache_Flink)
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines)
+- [Micro-batch vs continuous processing vs real-time mode](/wiki/Micro-batch_vs_continuous_processing_vs_real-time_mode)
+- [Stateful stream processing](/wiki/Stateful_stream_processing)
+- [Watermark](/wiki/Watermark)
+- [Lakehouse streaming vs event streaming platforms](/wiki/Lakehouse_streaming_vs_event_streaming_platforms)
+
+## References
+
+<References />
