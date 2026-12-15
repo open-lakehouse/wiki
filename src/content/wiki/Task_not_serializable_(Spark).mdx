@@ -1,0 +1,94 @@
+---
+title: Task not serializable (Spark)
+description: "\"Task not serializable\" is the error Apache Spark raises when a function passed to a distributed operation captures an object that cannot be serialized, so Spark cannot send the function to the executors."
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (SparkClosureCleaner.scala, DAGScheduler.scala, docs/rdd-programming-guide.md, docs/streaming-programming-guide.md, docs/tuning.md, docs/configuration.md, python/pyspark/serializers.py, python/pyspark/core/context.py, python/pyspark/errors/error-conditions.json, python/pyspark/sql/dataframe.py)
+infobox:
+  type: concept
+  also_known_as: "`org.apache.spark.SparkException: Task not serializable`, `java.io.NotSerializableException`, `PicklingError: Could not serialize object`"
+  field: Distributed data processing
+  key_parts: Closures, Java serialization, the closure cleaner, cloudpickle (PySpark)
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Driver (Apache Spark)](</wiki/Driver_(Apache_Spark)>), [Executor](/wiki/Executor), [Broadcast variable](/wiki/Broadcast_variable), [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>)"
+navbox: true
+---
+
+**"Task not serializable"** is the error [Apache Spark](/wiki/Apache_Spark) raises when a function passed to a distributed operation, such as `map`, `filter` or `foreach`, captures an object that cannot be serialized, so Spark cannot send the function to the [executors](/wiki/Executor). Before it runs a job, Spark cleans each function's closure and test-serializes it; if that fails, it throws `org.apache.spark.SparkException: Task not serializable`, with the underlying exception, usually a `java.io.NotSerializableException` naming the offending class, as the cause.<Ref name="cleaner" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/util/SparkClosureCleaner.scala" title="SparkClosureCleaner.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> The common causes are a lambda that refers to a field or method of an enclosing class, which pulls in the whole object, and a lambda that uses a driver-side resource such as a database connection; the usual fixes are to copy the needed value into a local variable, or to create the resource on the executor.<Ref name="rddguide" url="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html" title="RDD Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Why Spark serializes functions
+
+Spark programs pass functions written on the [driver](</wiki/Driver_(Apache_Spark)>) to operations that run on the cluster. To run them, Spark splits the work into tasks and, before execution, computes each task's closure: the variables and methods that must be visible to the executor to perform its computation. The closure is serialized and sent to each executor, which then works on its own copy.<Ref name="rddguide" /> Anything the function refers to, directly or through the object it belongs to, becomes part of the closure.
+
+In Scala and Java, Spark serializes closures with its `JavaSerializer`, whatever `spark.serializer` is set to,<Ref name="env" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/SparkEnv.scala" title="SparkEnv.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> and Java serialization works with any class that implements `java.io.Serializable`.<Ref name="tuning" url="https://spark.apache.org/docs/4.3.0/tuning.html" title="Tuning Spark (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Spark first runs a closure cleaner, which removes references the function does not use, so the closure is serializable "as long as it does not explicitly reference unserializable objects".<Ref name="cleaner" /> Transformations such as `RDD.map` clean their function when they are called, and the cleaner checks serializability right away, so the error usually appears at the line that defines the transformation rather than when the job runs.<Ref name="rdd" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/rdd/RDD.scala" title="RDD.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /><Ref name="sc" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/SparkContext.scala" title="SparkContext.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> When the task itself fails to serialize at job submission with a `NotSerializableException`, the scheduler aborts the stage with the message "Task not serializable: " followed by the exception.<Ref name="dag" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala" title="DAGScheduler.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+
+## Common causes
+
+| Cause | Example | Why it fails |
+|---|---|---|
+| Referring to a field of the enclosing class | `rdd.map(x => field + x)` inside a class | Equivalent to `this.field + x`, so the whole `this` object is sent<Ref name="rddguide" /> |
+| Passing a method of a class instance | `rdd.map(func1)` where `func1` is a method of a class | The instance that holds the method must be sent with it<Ref name="rddguide" /> |
+| Using a driver-side connection or client | A database connection created on the driver and used in `foreach` | Connection objects are "rarely transferable across machines"<Ref name="streaming" url="https://spark.apache.org/docs/4.3.0/streaming-programming-guide.html" title="Spark Streaming Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Using the `SparkContext` inside a task | Calling `sc.parallelize(...)` inside `rdd.map` | They exist only on the driver; in PySpark this raises `CONTEXT_ONLY_VALID_ON_DRIVER`<Ref name="pyctx" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/core/context.py" title="python/pyspark/core/context.py (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> |
+
+## How to fix "Task not serializable"
+
+- **Copy fields into local variables.** The Spark programming guide's own fix for a field reference is to copy the field into a local variable inside the method, so that only the value is captured.<Ref name="rddguide" />
+- **Put functions in a singleton object.** In Scala, the guide recommends static methods in a global singleton `object`, such as `MyFunctions.func1`, instead of methods of a class instance.<Ref name="rddguide" />
+- **Create resources on the executor.** For connections and clients, the Spark Streaming guide's pattern is to create the object inside the function that runs on the worker, once per partition with `foreachPartition` rather than once per record.<Ref name="streaming" />
+- **Make the class serializable.** A class whose instances must travel with the closure can implement `java.io.Serializable`; serialization still fails with a `NotSerializableException` if it meets a referenced object that does not.<Ref name="javaser" url="https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/io/Serializable.html" title="Interface Serializable (Java SE 17)" publisher="Oracle" accessDate="2026-12-15" />
+- **Use a broadcast variable for large read-only data.** A [broadcast variable](/wiki/Broadcast_variable) keeps a read-only value cached on each machine instead of shipping a copy with every task.<Ref name="rddguide" />
+
+The `NotSerializableException` names the class of the object that could not be serialized.<Ref name="javaser" /> Spark adds the serialization path, the chain of fields from the closure to that object, to the exception message, unless `spark.serializer.extraDebugInfo` (default true) is turned off.<Ref name="serdebug" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/serializer/SerializationDebugger.scala" title="SerializationDebugger.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /><Ref name="cfgpkg" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/package.scala" title="internal/config/package.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+
+## In PySpark
+
+PySpark serializes Python functions with cloudpickle (`CloudPickleSerializer`), not Java serialization.<Ref name="pyser" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/serializers.py" title="python/pyspark/serializers.py (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> When an object cannot be pickled, PySpark raises `pickle.PicklingError` with the message "Could not serialize object: " followed by the original error, or "Object too large to serialize" when the pickled data exceeds the format's size limit.<Ref name="pyser" /> The causes and fixes are the same as in Scala: the PySpark section of the programming guide gives the same advice to copy `self.field` into a local variable rather than refer to it from a lambda, because otherwise the whole object is sent to the cluster.<Ref name="rddguide" />
+
+Referencing the `SparkContext` from a broadcast variable, action or transformation raises `CONTEXT_ONLY_VALID_ON_DRIVER`: "SparkContext can only be used on the driver, not in code that runs on workers."<Ref name="pyerr" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/errors/error-conditions.json" title="python/pyspark/errors/error-conditions.json (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+
+## Examples
+
+Scala, following the pattern in the Spark 4.3.0 programming guide:<Ref name="rddguide" />
+
+```scala
+import org.apache.spark.rdd.RDD
+
+class Tagger(val prefix: String) {           // not Serializable
+  def tag(rdd: RDD[String]): RDD[String] =
+    rdd.map(x => prefix + x)                 // captures `this`: Task not serializable
+}
+
+class SafeTagger(val prefix: String) {
+  def tag(rdd: RDD[String]): RDD[String] = {
+    val p = prefix                           // copy the field to a local value
+    rdd.map(x => p + x)                      // captures only a String
+  }
+}
+```
+
+Python, creating a connection on the executor once per partition; `create_connection` stands for any client library's connect call:<Ref name="streaming" /><Ref name="pydf" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py" title="python/pyspark/sql/dataframe.py (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+
+```python
+def send_partition(rows):
+    conn = create_connection()   # runs on the executor
+    for row in rows:
+        conn.send(row)
+    conn.close()
+
+df.foreachPartition(send_partition)
+```
+
+## See also
+
+- [Driver (Apache Spark)](</wiki/Driver_(Apache_Spark)>)
+- [Executor](/wiki/Executor)
+- [Broadcast variable](/wiki/Broadcast_variable)
+- [Accumulator](/wiki/Accumulator)
+- [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>)
+- [Driver out of memory from collect](/wiki/Driver_out_of_memory_from_collect)
+
+## References
+
+<References />

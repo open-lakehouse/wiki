@@ -1,0 +1,115 @@
+---
+title: Executor sizing (Spark)
+description: Executor sizing, in Apache Spark, is the choice of how many CPU cores and how much memory each executor gets and how many executors an application runs; cores set how many tasks run at once, and memory is shared by those tasks.
+categories: [Concepts, Glossary terms, Apache Spark]
+dyk: "in [Apache Spark](/wiki/Apache_Spark), each of N running tasks on an executor can take between 1/2N and 1/N of its execution memory before it has to [spill](</wiki/Spill_(memory)>), so [more cores per executor](</wiki/Executor_sizing_(Spark)>) means less memory per task"
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/configuration.md, docs/tuning.md, docs/hardware-provisioning.md, docs/running-on-yarn.md, docs/running-on-kubernetes.md, docs/spark-standalone.md, docs/job-scheduling.md, core/src/main/scala/org/apache/spark/memory/ExecutionMemoryPool.scala) and Hadoop yarn-default.xml (stable docs)
+infobox:
+  type: concept
+  also_known_as: Executor cores and memory, executor configuration, cluster sizing
+  field: Distributed data processing
+  key_parts: "`spark.executor.cores`, `spark.executor.memory`, `spark.executor.memoryOverhead`, `spark.executor.instances`, dynamic allocation"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) on YARN, Kubernetes and the standalone cluster manager"
+  related: "[Executor](/wiki/Executor), [Executor memory overhead](/wiki/Executor_memory_overhead), [Spark memory management](/wiki/Spark_memory_management), [Dynamic allocation](/wiki/Dynamic_allocation), [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>)"
+navbox: true
+---
+
+**Executor sizing**, in [Apache Spark](/wiki/Apache_Spark), is the choice of how many CPU cores and how much memory each [executor](/wiki/Executor) gets and how many executors an application runs. The cores per executor (`spark.executor.cores`) set how many tasks run at once in that executor, and the memory per executor (`spark.executor.memory` plus overhead) is shared by those tasks, so the memory each task can use is roughly the executor's execution memory divided by its cores.<Ref name="config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="pool" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/memory/ExecutionMemoryPool.scala" title="ExecutionMemoryPool.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> Spark's own hardware guide suggests giving Spark at most 75% of a machine's memory and notes that the Java virtual machine (JVM) does not always behave well with more than 200 GiB of RAM, in which case several executors can run on one node.<Ref name="hw" url="https://spark.apache.org/docs/4.3.0/hardware-provisioning.html" title="Hardware Provisioning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> There is no single correct size; the right one depends on the workload, the cluster manager and the node shape.
+
+## Which settings size an executor?
+
+| Setting | Default (Spark 4.3.0) | What it controls |
+|---|---|---|
+| `spark.executor.cores` | 1 on YARN; all available cores of the worker in standalone mode | Cores per executor<Ref name="config" /> |
+| `spark.task.cpus` | 1 | Cores per task; concurrent tasks per executor are `floor(executor cores / spark.task.cpus)`<Ref name="config" /> |
+| `spark.executor.memory` | `1g` (minimum `450m`) | JVM heap per executor<Ref name="config" /> |
+| `spark.executor.memoryOverhead` | executor memory × `spark.executor.memoryOverheadFactor` (0.10), at least `spark.executor.minMemoryOverhead` (384 MiB) | Non-heap memory per executor, on YARN and Kubernetes<Ref name="config" /> |
+| `spark.executor.pyspark.memory` | Not set | A separate limit for Python workers, added to the container request on YARN and Kubernetes<Ref name="config" /> |
+| `spark.memory.offHeap.size` | 0 | Off-heap memory for Spark's own use; it does not shrink the heap<Ref name="config" /> |
+| `spark.executor.instances` | 2 (on YARN) | Number of executors with static allocation<Ref name="yarn" url="https://spark.apache.org/docs/4.3.0/running-on-yarn.html" title="Running Spark on YARN (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| `spark.dynamicAllocation.enabled` | false | Whether Spark adds and removes executors with the workload<Ref name="config" /> |
+
+The container that YARN or Kubernetes allocates for one executor is the sum of `spark.executor.memory`, `spark.executor.memoryOverhead`, `spark.memory.offHeap.size` and `spark.executor.pyspark.memory`.<Ref name="config" /> See [Executor memory overhead](/wiki/Executor_memory_overhead).
+
+## How do cores per executor affect tasks?
+
+Each core is a task slot. An executor with `spark.executor.cores=4` and the default `spark.task.cpus=1` runs four tasks at a time, each in its own thread.<Ref name="config" /> `spark.task.cpus` can also be fractional, below 1 to let several tasks share a core or above 1 to give each task more.<Ref name="config" />
+
+The total number of task slots in the application is the number of executors times the slots per executor. The Spark tuning guide recommends two to three tasks per CPU core in the cluster, and notes that Spark supports tasks as short as 200 ms, so the number of partitions can be well above the number of cores.<Ref name="tuning" url="https://spark.apache.org/docs/4.3.0/tuning.html" title="Tuning Spark (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The same hardware guide suggests at least 8 to 16 cores per machine.<Ref name="hw" />
+
+## How is executor memory shared between tasks?
+
+Inside the heap, Spark reserves 300 MiB and gives `spark.memory.fraction` (default 0.6) of the rest to a unified region for execution (shuffles, joins, sorts, aggregations) and storage (cached data). The remaining 40% holds user data structures and Spark's internal metadata.<Ref name="tuning" /> See [Spark memory management](/wiki/Spark_memory_management).
+
+All tasks running on an executor draw execution memory from the same pool. With N running tasks, Spark lets each task take at least 1/2N and at most 1/N of the pool before it must [spill](</wiki/Spill_(memory)>) to disk.<Ref name="pool" /> Doubling the cores of an executor without changing its memory therefore roughly halves the memory each task can use, which is why one of the documented fixes for an executor [out-of-memory error](</wiki/Out-of-memory_errors_(Spark)>) is to lower `spark.executor.cores` or raise `spark.task.cpus`.<Ref name="config" />
+
+### Worked example
+
+An executor with `spark.executor.memory=8g` and four cores, with the other settings at their defaults:
+
+| Quantity | Calculation | Result |
+|---|---|---|
+| Heap | `spark.executor.memory` | 8,192 MiB |
+| Unified region (M) | (8,192 − 300) × 0.6 | about 4,735 MiB |
+| Execution memory per task, no cached data | between M / 8 and M / 4 | about 592 to 1,184 MiB |
+| Overhead | max(8,192 × 0.10, 384) | about 819 MiB |
+| Container request | 8,192 + 819 | about 9,011 MiB |
+
+The arithmetic follows the formulas in the Spark configuration and tuning guides and in `ExecutionMemoryPool`.<Ref name="config" /><Ref name="tuning" /><Ref name="pool" /> Cached data in the unified region reduces the execution memory available, down to the protected storage share set by `spark.memory.storageFraction` (default 0.5).<Ref name="tuning" />
+
+## Fewer large executors or more small executors?
+
+The same cluster can be divided into a few large executors or many small ones. The two shapes differ in these ways.
+
+|  | Fewer, larger executors | More, smaller executors |
+|---|---|---|
+| **Tasks sharing one heap** | More; concurrent tasks share one execution pool<Ref name="pool" /> | Fewer |
+| **Fixed cost per executor** | Paid fewer times: 300 MiB reserved heap, at least 384 MiB overhead<Ref name="tuning" /><Ref name="config" /> | Paid more times |
+| **Copies of broadcast data** | One copy per executor, so fewer copies in the cluster<Ref name="tuning" /> | More copies |
+| **Very large heaps** | The hardware guide notes that the JVM does not always behave well above 200 GiB, and that G1 region size may need raising for large heaps<Ref name="hw" /><Ref name="tuning" /> | Not a concern |
+| **Losing one executor** | Loses more shuffle files and cached blocks at once, since each executor serves the shuffle files it wrote<Ref name="jobsched" url="https://spark.apache.org/docs/4.3.0/job-scheduling.html" title="Job Scheduling (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Loses less per failure |
+| **Fitting the cluster manager's limits** | Container must fit the largest allowed allocation (on YARN, `yarn.scheduler.maximum-allocation-mb`) | Easier to place |
+
+## Sizing on each cluster manager
+
+**YARN.** Each executor runs in a YARN container of heap plus overhead. A request above `yarn.scheduler.maximum-allocation-mb` (default 8192 MB in `yarn-default.xml`) is rejected with an `InvalidResourceRequestException`, and a request below `yarn.scheduler.minimum-allocation-mb` (default 1024 MB) is rounded up to it.<Ref name="yarndefault" url="https://hadoop.apache.org/docs/stable/hadoop-yarn/hadoop-yarn-common/yarn-default.xml" title="yarn-default.xml" publisher="Apache Software Foundation" accessDate="2026-12-15" /> On YARN, `spark.executor.cores` defaults to 1 and `spark.executor.instances` to 2.<Ref name="config" /><Ref name="yarn" /> See [Spark on YARN](/wiki/Spark_on_YARN).
+
+**Kubernetes.** Each executor runs in its own pod. `spark.kubernetes.executor.request.cores` sets the pod's CPU request separately from `spark.executor.cores` and does not change how many tasks the executor runs at once.<Ref name="k8s" url="https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html" title="Running Spark on Kubernetes (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> For non-JVM jobs (PySpark and SparkR) on Kubernetes, the default overhead factor is 0.40 instead of 0.10.<Ref name="config" /> See [Spark on Kubernetes](/wiki/Spark_on_Kubernetes).
+
+**Standalone.** If `spark.executor.cores` is not set, each executor takes all cores of a worker and only one executor of the application starts per worker in one scheduling round; if it is set, several executors of the same application can share a worker that has enough cores and memory.<Ref name="standalone" url="https://spark.apache.org/docs/4.3.0/spark-standalone.html" title="Spark Standalone Mode (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Spark standalone cluster manager](/wiki/Spark_standalone_cluster_manager).
+
+## How many executors?
+
+With static allocation, `spark.executor.instances` (or `--num-executors`) fixes the count. With [dynamic allocation](/wiki/Dynamic_allocation), Spark adds executors when tasks are waiting and removes idle ones after `spark.dynamicAllocation.executorIdleTimeout` (default 60s), between `spark.dynamicAllocation.minExecutors` and `spark.dynamicAllocation.maxExecutors` (default infinity).<Ref name="config" /><Ref name="jobsched" /> Dynamic allocation needs a way to keep shuffle files when executors leave, such as shuffle tracking (`spark.dynamicAllocation.shuffleTracking.enabled`, default true) or an external shuffle service.<Ref name="config" />
+
+## Example configuration
+
+An illustration, not a recommendation, of executors with four task slots, an 8 GiB heap, an explicit Python memory limit and dynamic allocation:
+
+```text
+spark.executor.cores                             4
+spark.executor.memory                            8g
+spark.executor.memoryOverhead                    1g
+spark.executor.pyspark.memory                    2g
+spark.dynamicAllocation.enabled                  true
+spark.dynamicAllocation.shuffleTracking.enabled  true
+spark.dynamicAllocation.maxExecutors             50
+```
+
+Each executor container is then 11 GiB (8 heap, 1 overhead, 2 Python).<Ref name="config" /> To see how much memory a dataset actually takes, the tuning guide suggests caching it and reading its size on the Storage tab of the [Spark UI](/wiki/Spark_UI).<Ref name="tuning" />
+
+## See also
+
+- [Executor](/wiki/Executor)
+- [Executor memory overhead](/wiki/Executor_memory_overhead)
+- [Spark memory management](/wiki/Spark_memory_management)
+- [Dynamic allocation](/wiki/Dynamic_allocation)
+- [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>)
+- [YARN container killed for exceeding memory limits](/wiki/YARN_container_killed_for_exceeding_memory_limits)
+- [Spark cost optimization](/wiki/Spark_cost_optimization)
+
+## References
+
+<References />
