@@ -3,8 +3,8 @@ title: Schema evolution
 description: "Schema evolution is changing the schema of an existing table, such as adding, dropping, renaming, reordering or widening columns, so that data written under the old schema stays readable under the new one, usually without rewriting data files."
 categories: [Concepts, Glossary terms, Table formats]
 verified:
-  date: "2026-12-08"
-  against: the Apache Iceberg table spec and the evolution, Spark DDL and Spark writes docs at tag apache-iceberg-1.12.0, Delta Lake PROTOCOL.md at tag v4.4.1 (column mapping, type widening), the Delta Lake docs (table batch reads and writes, column mapping, type widening), the Apache Hudi 1.2.1 schema evolution docs, the Apache Avro 1.12.0 specification (schema resolution), and the Spark 4.3.0 Parquet data source guide
+  date: "2026-12-15"
+  against: "Re-checked on 2026-12-15: the Apache Iceberg table spec at tag apache-iceberg-1.12.0 (Goals, Schema Evolution). Checked on 2026-12-08: the Apache Iceberg table spec and the evolution, Spark DDL and Spark writes docs at tag apache-iceberg-1.12.0, Delta Lake PROTOCOL.md at tag v4.4.1 (column mapping, type widening), the Delta Lake docs (table batch reads and writes, column mapping, type widening), the Apache Hudi 1.2.1 schema evolution docs, the Apache Avro 1.12.0 specification (schema resolution), and the Spark 4.3.0 Parquet data source guide"
 infobox:
   type: concept
   also_known_as: Schema change, table evolution
@@ -15,7 +15,7 @@ infobox:
 navbox: true
 ---
 
-**Schema evolution** is changing the schema of an existing table, such as adding, dropping, renaming, reordering or widening columns, so that data written under the old schema stays readable under the new one, usually without rewriting data files. In an [open lakehouse](/wiki/Open_lakehouse) the table's schema lives in the metadata of an [open table format](/wiki/Open_table_format) while the data sits in immutable files, so each format has to define how a reader maps an old file's columns onto the current schema. The answer to that question, by field ID, by name or by position, decides which changes are safe.
+**Schema evolution** is changing the schema of an existing table, such as adding, dropping, renaming, reordering or widening columns, so that data written under the old schema stays readable under the new one, usually without rewriting data files. In an [open lakehouse](/wiki/Open_lakehouse) the table's schema lives in the metadata of an [open table format](/wiki/Open_table_format) while the data sits in immutable files, so each format has to define how a reader maps an old file's columns onto the current schema. The answer to that question, by field ID, by name or by position, decides which changes are safe. [Apache Iceberg](/wiki/Apache_Iceberg) tracks columns by ID and supports add, drop, rename and reorder as metadata changes, including in nested structures; [Delta Lake](/wiki/Delta_Lake) needs [column mapping](/wiki/Delta_column_mapping) for renames and drops without a rewrite; and [Apache Hudi](/wiki/Apache_Hudi) needs its opt-in schema on read for them.<Ref name="ice-spec-1215" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="delta-batch" url="https://docs.delta.io/delta-batch/" title="Table batch reads and writes (Delta Lake docs)" publisher="Delta Lake project" accessDate="2026-12-08" /><Ref name="hudi" url="https://hudi.apache.org/docs/schema_evolution/" title="Schema Evolution (Apache Hudi 1.2.1 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
 
 ## How do formats match old files to a new schema?
 
@@ -23,16 +23,28 @@ A data file records the columns it was written with. After a schema change, a re
 
 - **By ID.** Every column gets a permanent numeric ID, and files store that ID. [Apache Iceberg](/wiki/Apache_Iceberg) selects columns in data files by field ID, so table column names and order may change after a file is written.<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See [Field ID](/wiki/Field_ID).
 - **By name.** The file column with the same name is used. Apache Avro's schema resolution matches record fields by name, so field order may differ between writer and reader.<Ref name="avro" url="https://avro.apache.org/docs/1.12.0/specification/" title="Apache Avro Specification 1.12.0: Schema Resolution" publisher="Apache Software Foundation" accessDate="2026-12-08" /> A [Delta Lake](/wiki/Delta_Lake) table without column mapping is read by display names.<Ref name="delta-proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md, v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
-- **By position.** The nth file column feeds the nth table column. The Hive Metastore compares column types position by position when a table is altered, which is why both the Iceberg and Hudi docs warn that reordering or inserting columns fails on a Hive catalog unless `hive.metastore.disallow.incompatible.col.type.changes` is turned off.<Ref name="ice-ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="hudi" url="https://hudi.apache.org/docs/schema_evolution/" title="Schema Evolution (Apache Hudi 1.2.1 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **By position.** The nth file column feeds the nth table column. The Hive Metastore compares column types position by position when a table is altered, which is why both the Iceberg and Hudi docs warn that reordering or inserting columns fails on a Hive catalog unless `hive.metastore.disallow.incompatible.col.type.changes` is turned off.<Ref name="ice-ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="hudi" />
 
 The Iceberg docs state the trade-off: a format that tracks columns by name can bring a deleted column's old values back if the name is reused, and a format that tracks columns by position cannot delete a column without shifting the meaning of the ones after it.<Ref name="ice-evo" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/evolution.md" title="Evolution (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
 
-## Comparison across formats
+## Which schema changes are safe?
+
+A change is safe when every existing data file still reads correctly under the new schema without being rewritten. The Iceberg spec states the goal for its own format as safe column add, drop, reorder and rename, including in nested structures.<Ref name="ice-spec-1215" /> The Iceberg documentation defines safety as four guarantees: an added column never reads existing values from another column, and dropping, updating or reordering a column does not change the values of any other column.<Ref name="ice-evo-1215" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/evolution.md" title="Evolution (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> How a format identifies columns decides which of these it can keep:
+
+| Column matching | Risk named in the Iceberg documentation |
+|---|---|
+| By ID | None of the four guarantees is broken; each added column gets a new ID |
+| By name | Reusing the name of a dropped column can bring its old values back |
+| By position | A column cannot be dropped without changing which values the later columns read |
+
+<Ref name="ice-evo-1215" />
+
+## Schema evolution in Iceberg, Delta Lake, Hudi and Avro
 
 | Change | Apache Iceberg | Delta Lake | Apache Hudi | Avro (reader vs writer schema) |
 |---|---|---|---|---|
 | **Column identity** | Field ID in every data file<Ref name="ice-spec" /> | Display name; physical name or ID with [column mapping](/wiki/Delta_column_mapping)<Ref name="delta-proto" /> | Avro-based schema; schema on read is opt-in<Ref name="hudi" /> | Field name<Ref name="avro" /> |
-| **Add column** | Yes, top level or nested; gets a new ID<Ref name="ice-spec" /> | Yes, by DDL or by automatic schema update on write<Ref name="delta-batch" url="https://docs.delta.io/delta-batch/" title="Table batch reads and writes (Delta Lake docs)" publisher="Delta Lake project" accessDate="2026-12-08" /> | Nullable column at the end, top level or in a struct<Ref name="hudi" /> | Yes, if the reader's field has a default<Ref name="avro" /> |
+| **Add column** | Yes, top level or nested; gets a new ID<Ref name="ice-spec" /> | Yes, by DDL or by automatic schema update on write<Ref name="delta-batch" /> | Nullable column at the end, top level or in a struct<Ref name="hudi" /> | Yes, if the reader's field has a default<Ref name="avro" /> |
 | **Drop column** | Yes, metadata only<Ref name="ice-evo" /> | Metadata only with column mapping; otherwise rewrite with `overwriteSchema`<Ref name="delta-batch" /> | With schema on read (`hoodie.schema.on.read.enable`)<Ref name="hudi" /> | Writer fields absent from the reader are ignored<Ref name="avro" /> |
 | **Rename column** | Yes, the ID stays the same<Ref name="ice-spec" /> | With column mapping; otherwise rewrite<Ref name="delta-batch" /> | With schema on read<Ref name="hudi" /> | Through field aliases, which implementations may optionally support<Ref name="avro" /> |
 | **Reorder columns** | Yes<Ref name="ice-evo" /> | Yes<Ref name="delta-batch" /> | With schema on read; not on the default write path<Ref name="hudi" /> | Order is irrelevant<Ref name="avro" /> |

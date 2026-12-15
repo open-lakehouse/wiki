@@ -1,0 +1,102 @@
+---
+title: Delta Lake vs Apache Iceberg
+description: Delta Lake and Apache Iceberg are open table formats that add ACID transactions, snapshots and schema evolution to data files on object storage. They differ in how table state is recorded and committed, which file formats they allow, and where they are governed.
+categories: [Concepts, Table formats, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: Delta Lake PROTOCOL.md and the liquid clustering, deletion vector, UniForm and utility docs at tag v4.5.0, the Delta Lake 4.5.0 release, the Iceberg table spec and the partitioning, Spark DDL, configuration, Delta Lake migration and multi-engine support docs at tag apache-iceberg-1.12.0, the Iceberg releases page, the Iceberg incubation status page and proposal, delta.io, the Linux Foundation's 2019 Delta Lake announcement, and the LICENSE files of both repositories
+infobox:
+  type: concept
+  also_known_as: Delta vs Iceberg
+  field: Table formats
+  key_parts: Transaction log vs metadata tree, commit mechanism, column identity, partitioning, deletes, governance
+  related: "[Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg), [Table format interoperability](/wiki/Table_format_interoperability), [Delta UniForm vs native Iceberg tables](/wiki/Delta_UniForm_vs_native_Iceberg_tables)"
+navbox: true
+---
+
+**Delta Lake** and **Apache Iceberg** are [open table formats](/wiki/Open_table_format) that add ACID transactions, snapshots and schema evolution to tables stored as data files in a distributed file system or object store. A [Delta Lake](/wiki/Delta_Lake) table records each change as a numbered commit file in a `_delta_log` directory next to the data, while an [Apache Iceberg](/wiki/Apache_Iceberg) table records its state in a tree of metadata files and commits by atomically swapping a pointer to the current metadata file, usually held by a catalog.<Ref name="dproto" url="https://github.com/delta-io/delta/blob/v4.5.0/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /><Ref name="ispec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Both are released under the Apache License 2.0; Delta Lake is a Linux Foundation project created by Databricks, and Iceberg is an Apache Software Foundation project first developed at Netflix. The same Parquet data files can be exposed in both formats through [table format interoperability](/wiki/Table_format_interoperability) tools.
+
+## Differences
+
+| | Delta Lake | Apache Iceberg |
+|---|---|---|
+| **Origin** | Announced and open sourced by [Databricks](/wiki/Databricks) in April 2019<Ref name="dbblog" url="https://www.databricks.com/blog/2019/04/24/open-sourcing-delta-lake.html" title="Open Sourcing Delta Lake" publisher="Databricks" date="2019-04-24" accessDate="2026-12-15" /> | Initially developed at Netflix<Ref name="iprop" url="https://cwiki.apache.org/confluence/display/INCUBATOR/IcebergProposal" title="IcebergProposal" publisher="Apache Incubator wiki" accessDate="2026-12-15" /> |
+| **Governance** | Linux Foundation project since October 2019; the site is run by "Delta Lake, a series of LF Projects, LLC"<Ref name="lf" url="https://www.linuxfoundation.org/press/press-release/the-delta-lake-project-turns-to-linux-foundation-to-become-the-open-standard-for-data-lakes" title="The Delta Lake Project Turns to Linux Foundation to Become the Open Standard for Data Lakes" publisher="Linux Foundation" date="2019-10-16" accessDate="2026-12-15" /><Ref name="deltaio" url="https://delta.io/" title="Delta Lake" publisher="Delta Lake, a series of LF Projects, LLC" accessDate="2026-12-15" /> | Apache top-level project; entered the Incubator on 2018-11-16 and graduated on 2020-05-20<Ref name="iinc" url="https://incubator.apache.org/projects/iceberg.html" title="Iceberg Project Incubation Status" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **License** | Apache License 2.0<Ref name="dlic" url="https://github.com/delta-io/delta/blob/v4.5.0/LICENSE.txt" title="delta-io/delta LICENSE" publisher="Delta Lake project" accessDate="2026-12-15" /> | Apache License 2.0<Ref name="ilic" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/LICENSE" title="apache/iceberg LICENSE" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Latest release (2026-12-15)** | 4.5.0, published 2026-12-12<Ref name="d450" url="https://github.com/delta-io/delta/releases/tag/v4.5.0" title="Delta Lake 4.5.0" publisher="Delta Lake project" date="2026-12-12" accessDate="2026-12-15" /> | 1.12.0, released 2026-09-29<Ref name="irel" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Data files** | Parquet; user-facing APIs only create tables with `format = 'parquet'`<Ref name="dproto" /> | Parquet, Avro or ORC<Ref name="ispec" /> |
+| **Metadata** | JSON commit files named by version and zero-padded to 20 digits, plus Parquet or JSON checkpoints<Ref name="dproto" /> | Table metadata file, manifest list, and manifests that list data files with partition values and column metrics<Ref name="ispec" /> |
+| **Commit** | Add the next numbered log entry; the table has a single serial history of versions<Ref name="dproto" /> | Swap the metadata pointer from the base version to the new one, by check-and-put in a metastore or database<Ref name="ispec" /> |
+| **Catalog needed to read** | No; all metadata is stored with the data. Catalog-managed tables are an exception, where the catalog ratifies commits.<Ref name="dproto" /> | The catalog holds the pointer to the current metadata file; the rename-based file system commit is deprecated and unsafe on object stores<Ref name="ispec" /> |
+| **Column identity** | Display name by default; physical name or ID with column mapping<Ref name="dproto" /> | Field ID in every data file<Ref name="ispec" /> |
+| **Row-level deletes** | Deletion vectors (reader version 3, writer version 7) or file rewrites<Ref name="dproto" /> | Position delete files (v2), deletion vectors (v3), equality delete files<Ref name="ispec" /> |
+| **Data layout** | Hive-style partition columns, or liquid clustering with `CLUSTER BY` (Delta Lake 3.1.0 and above)<Ref name="dclust" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-clustering.mdx" title="Use liquid clustering for Delta tables (docs source at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> | Hidden partitioning by transforms of column values, such as `days(ts)` or `bucket(16, id)`<Ref name="ipart" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/partitioning.md" title="Partitioning (Iceberg docs at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Spec versioning** | Minimum reader and writer versions; from reader 3 and writer 7, a list of named table features<Ref name="dproto" /> | Format versions 1, 2 and 3 adopted; version 4 under development<Ref name="ispec" /> |
+
+## How each format records a table
+
+A Delta Lake writer first writes new data files optimistically, then commits by adding the next entry to the transaction log. That entry lists which data files to add and remove. Readers use the log to choose the data files of one consistent snapshot, and the protocol describes this as multi-version concurrency control.<Ref name="dproto" /> Because the metadata lives with the data, the protocol states that a Delta table does not need a separate metastore to be read, and that a static table can be copied with standard file system tools.<Ref name="dproto" /> See [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log).
+
+An Apache Iceberg table tracks individual data files, not directories. Every change writes a new table metadata file and replaces the old one with an atomic swap. When two commits based on the same version race, only one succeeds, and the other is retried if its conditions still hold.<Ref name="ispec" /> The Iceberg spec lists serializable isolation, scan planning with O(1) remote calls, and full schema and partition evolution among its goals.<Ref name="ispec" /> See [Iceberg snapshot](/wiki/Iceberg_snapshot) and [Iceberg REST catalog](/wiki/Iceberg_REST_catalog).
+
+Delta Lake also defines catalog-managed tables. With this feature, the catalog that manages the table decides whether a commit succeeded, and the protocol states that file system access to such tables is not supported.<Ref name="dproto" /> The Delta RFC for catalog-managed tables was accepted on 2026-02-17.<Ref name="rfcs" url="https://github.com/delta-io/delta/blob/v4.5.0/protocol_rfcs/README.md" title="Delta protocol RFCs (protocol_rfcs/README.md at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" />
+
+## Partitioning and data layout
+
+Iceberg produces partition values from column values through transforms and records the relationship in metadata, so queries filter on the source column and need no separate partition filter. Adding a partition field is a metadata operation: new data uses the new layout and existing files keep the old one.<Ref name="ipart" /><Ref name="iddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (Iceberg docs at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning) and [Iceberg partition evolution](/wiki/Iceberg_partition_evolution).
+
+In Delta Lake, the reference implementation stores data files in directories named after partition values, but the protocol says this layout is a convention and partition values must be read from the log.<Ref name="dproto" /> [Liquid clustering](/wiki/Liquid_clustering) is the alternative: clustering columns can be changed with `ALTER TABLE ... CLUSTER BY` without rewriting existing data, it is not compatible with partitioning or `ZORDER`, and up to 4 clustering columns can be set.<Ref name="dclust" />
+
+```sql
+-- Spark SQL. Delta Lake 3.1.0 or later: a clustered Delta table
+CREATE TABLE sales_delta (id BIGINT, ts TIMESTAMP, amount DECIMAL(10,2))
+USING DELTA
+CLUSTER BY (ts);
+
+-- Spark SQL with an Iceberg 1.12.0 catalog: a table partitioned by day
+CREATE TABLE prod.db.sales_iceberg (id BIGINT, ts TIMESTAMP, amount DECIMAL(10,2))
+USING iceberg
+PARTITIONED BY (days(ts));
+```
+
+## Deletes and updates
+
+Both formats can mark deleted rows without rewriting a data file. A Delta deletion vector lists the rows of one data file that are logically deleted, and needs reader version 3 and writer version 7.<Ref name="dproto" /> Deletion vectors are enabled per table with the `delta.enableDeletionVectors` property, and the Delta Lake docs list `DELETE`, `UPDATE` and `MERGE` as using them by default from Delta Lake 3.1.0.<Ref name="ddv" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-deletion-vectors.mdx" title="What are deletion vectors? (docs source at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" />
+
+Iceberg format version 2 added delete files. Version 3 adds binary deletion vectors stored in Puffin files, with at most one deletion vector per data file in a snapshot, and keeps equality delete files.<Ref name="ispec" /> The Iceberg Java library creates version 2 tables by default.<Ref name="iconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (Iceberg docs at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Deletion vector](/wiki/Deletion_vector) and [Iceberg format version 3](/wiki/Iceberg_format_version_3).
+
+## Engine and catalog support
+
+The Delta Lake README lists connectors for Apache Spark and Trino (read and write), Apache Flink (write, preview), PrestoDB and Apache Hive (read), plus the Delta Standalone library and a Rust library with Python and Ruby bindings.<Ref name="dreadme" url="https://github.com/delta-io/delta/blob/v4.5.0/README.md" title="Delta Lake README (v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> The Iceberg project maintains connectors for Spark, Flink and Hive in its main repository, built for several versions of each engine.<Ref name="imulti" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/site/docs/multi-engine-support.md" title="Multi-Engine Support (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Other engines, such as [Trino](/wiki/Trino) and [DuckDB](/wiki/DuckDB), ship their own connectors for one or both formats.
+
+Iceberg defines a catalog protocol, the [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), that several catalogs implement. Delta Lake catalog-managed tables leave the API between client and catalog to the catalog.<Ref name="dproto" /> See [Comparison of lakehouse catalogs](/wiki/Comparison_of_lakehouse_catalogs).
+
+## Interoperability and migration
+
+Delta Lake, Iceberg and Hudi all keep data in Parquet files with a separate metadata layer, which is what [Delta UniForm](/wiki/Delta_UniForm) uses: it generates Iceberg metadata for a Delta table so that Iceberg clients can read it, but not write to it.<Ref name="duni" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-uniform.mdx" title="Universal Format (UniForm) (docs source at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> [Apache XTable](/wiki/Apache_XTable) translates metadata between formats as a separate job. See [Delta UniForm vs native Iceberg tables](/wiki/Delta_UniForm_vs_native_Iceberg_tables).
+
+Each project also documents a one-time conversion. Delta Lake's `CONVERT TO DELTA iceberg.` builds a Delta log from an Iceberg table's manifests in place, when the Iceberg data files are Parquet; the two tables then keep separate histories.<Ref name="dutil" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-utility/index.mdx" title="Delta Lake utility commands (docs source at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> Iceberg's `snapshotDeltaLakeTable` action creates an Iceberg table over a Delta table's data files; because the snapshot does not own those files, operations such as `expire_snapshots` are prohibited on it.<Ref name="imig" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/delta-lake-migration.md" title="Delta Lake Migration (Iceberg docs at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Choosing between them
+
+The comparison does not produce a single answer; the relevant facts depend on the deployment:
+
+- **Engines.** Which engines must write the table, and whether their connector for each format supports writes and the needed features.
+- **Catalog.** Whether the catalog in use implements the Iceberg REST protocol, Delta catalog-managed commits, or both.
+- **Features.** Whether the workload needs a feature that one format defines and the other lacks or defines differently, such as hidden partitioning, liquid clustering, Iceberg v3 types, or Delta change data feed.
+- **Interoperability.** Whether readers of the other format can be served by UniForm or XTable, within their documented limits.
+
+## See also
+
+- [Delta Lake](/wiki/Delta_Lake)
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Table format interoperability](/wiki/Table_format_interoperability)
+- [Delta UniForm vs native Iceberg tables](/wiki/Delta_UniForm_vs_native_Iceberg_tables)
+- [Delta Lake vs Parquet](/wiki/Delta_Lake_vs_Parquet)
+- [File format vs table format](/wiki/File_format_vs_table_format)
+- [Comparison of lakehouse catalogs](/wiki/Comparison_of_lakehouse_catalogs)
+- [Lakehouse lock-in](/wiki/Lakehouse_lock-in)
+
+## References
+
+<References />

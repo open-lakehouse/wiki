@@ -1,0 +1,85 @@
+---
+title: Delta UniForm vs native Iceberg tables
+description: A Delta UniForm table is a Delta Lake table with generated Apache Iceberg metadata that Iceberg clients can read but not write; a native Iceberg table is written through Iceberg's own metadata and catalog, so any Iceberg client the catalog allows can read and write it.
+categories: [Concepts, Table formats, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Delta Lake UniForm docs and PROTOCOL.md at tag v4.5.0, the Delta Lake 4.2.0, 4.3.0, 4.4.0 and 4.5.0 release notes, the Iceberg table spec and configuration docs at apache-iceberg-1.12.0, the Unity Catalog OSS UniForm doc at v0.8.0, and the Databricks docs on Iceberg reads, Iceberg in Databricks, managed Iceberg v3 tables and the Iceberg REST catalog
+infobox:
+  type: concept
+  also_known_as: UniForm vs native Iceberg; Iceberg reads vs managed Iceberg
+  field: Table formats
+  key_parts: Source of truth for commits, writers allowed, metadata generation, feature coverage, catalog
+  related: "[Delta UniForm](/wiki/Delta_UniForm), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake vs Apache Iceberg](/wiki/Delta_Lake_vs_Apache_Iceberg), [Iceberg support in Unity Catalog](/wiki/Iceberg_support_in_Unity_Catalog)"
+navbox: true
+---
+
+A **Delta UniForm table** is a [Delta Lake](/wiki/Delta_Lake) table for which Delta Lake also writes [Apache Iceberg](/wiki/Apache_Iceberg) metadata, so that Iceberg clients can read it; a **native Iceberg table** is a table whose commits are made in Iceberg's own metadata through an Iceberg catalog. The main difference is the source of truth: a UniForm table is committed by Delta writers only, and the Delta Lake documentation states that Iceberg clients can read it but not write to it.<Ref name="duni" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-uniform.mdx" title="Universal Format (UniForm) (docs source at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> A native Iceberg table can be written by any Iceberg client that its catalog permits, and uses the features of the Iceberg format version it is on.<Ref name="ispec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Both keep data in Parquet files, so neither needs a second copy of the data.
+
+## Differences
+
+| | Delta UniForm table (Delta Lake 4.5.0) | Native Iceberg table (spec 1.12.0) |
+|---|---|---|
+| **Source of truth** | The Delta transaction log<Ref name="duni" /> | The Iceberg table metadata file that the catalog points to<Ref name="ispec" /> |
+| **Who can write** | Delta writers only; Iceberg and Hudi clients can only read<Ref name="duni" /> | Any Iceberg writer that can commit through the catalog<Ref name="ispec" /> |
+| **How Iceberg metadata is produced** | Generated from Delta commits by the `delta-iceberg` module<Ref name="d450" url="https://github.com/delta-io/delta/releases/tag/v4.5.0" title="Delta Lake 4.5.0" publisher="Delta Lake project" date="2026-12-12" accessDate="2026-12-15" /> | Written by the Iceberg writer as part of its commit<Ref name="ispec" /> |
+| **Data files** | Parquet<Ref name="duni" /> | Parquet, Avro or ORC<Ref name="ispec" /> |
+| **Row-level deletes** | The UniForm docs say UniForm does not work on tables with deletion vectors enabled<Ref name="duni" /> | Position or equality delete files (v2); deletion vectors (v3)<Ref name="ispec" /> |
+| **Version numbers** | Delta and Iceberg versions do not align; from 4.5.0, Iceberg snapshot IDs are generated independently of Delta versions<Ref name="duni" /><Ref name="d450" /> | Iceberg snapshot IDs only |
+| **Catalog in the OSS docs** | Hive Metastore as the Iceberg catalog<Ref name="duni" /> | Any Iceberg catalog, such as an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) |
+| **Delta-only features** | Change data feed and Delta Sharing work for Delta clients only<Ref name="duni" /> | Not applicable |
+| **Spark support for the module** | `delta-iceberg_2.13` 4.5.0 supports Spark 4.1 only<Ref name="d450" /> | A separate runtime artifact for each supported engine version<Ref name="imulti" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/site/docs/multi-engine-support.md" title="Multi-Engine Support (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+## How a UniForm table works
+
+UniForm is enabled with two table properties, `delta.enableIcebergCompatV2` and `delta.universalFormat.enabledFormats`, and needs column mapping. Delta Lake then writes Iceberg metadata files under the table directory, at `<table-path>/metadata/v<version-number>-uuid.metadata.json`, and records the converted Delta version in the Iceberg table properties `converted_delta_version` and `converted_delta_timestamp`.<Ref name="duni" />
+
+```sql
+-- Spark SQL with Delta Lake 4.5.0 and the delta-iceberg module
+CREATE TABLE events (event_time TIMESTAMP, user_id BIGINT)
+USING DELTA
+TBLPROPERTIES (
+  'delta.enableIcebergCompatV2' = 'true',
+  'delta.universalFormat.enabledFormats' = 'iceberg'
+);
+```
+
+The UniForm documentation page still describes metadata generation as asynchronous, after the Delta commit, with several Delta commits sometimes bundled into one Iceberg commit.<Ref name="duni" /> Later releases change this. Delta Lake 4.2.0 described work to move Iceberg metadata generation into the commit transaction and deprecated Hive Metastore support for UniForm in favour of Unity Catalog as the Iceberg committing catalog.<Ref name="d420" url="https://github.com/delta-io/delta/releases/tag/v4.2.0" title="Delta Lake 4.2.0" publisher="Delta Lake project" date="2026-04-16" accessDate="2026-12-15" /> Delta Lake 4.3.0 writes Iceberg metadata for large commits atomically with the Delta commit, and 4.4.0 can initialize UniForm metadata atomically with table creation.<Ref name="d430" url="https://github.com/delta-io/delta/releases/tag/v4.3.0" title="Delta Lake 4.3.0" publisher="Delta Lake project" date="2026-06-18" accessDate="2026-12-15" /><Ref name="d440" url="https://github.com/delta-io/delta/releases/tag/v4.4.0" title="Delta Lake 4.4.0" publisher="Delta Lake project" date="2026-08-20" accessDate="2026-12-15" /> See [Delta UniForm](/wiki/Delta_UniForm) for the full history.
+
+<Warning>The Delta Lake documentation warns that the read-only rule for Iceberg clients cannot be enforced, and that an Iceberg writer on a UniForm table may clean up files that Delta still uses, which can destroy the Delta table and lose data.<Ref name="duni" /></Warning>
+
+## How a native Iceberg table works
+
+A native Iceberg table has no second format behind it. Each commit writes a new table metadata file, and the catalog swaps its pointer to that file by check-and-put; when two commits race, only one succeeds and the other is retried.<Ref name="ispec" /> Features of the table's format version, such as hidden partitioning, partition evolution or v3 deletion vectors, are part of the table spec and available to clients that implement that version.<Ref name="ispec" /> The Iceberg Java library creates format version 2 tables unless `format-version` is set.<Ref name="iconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (Iceberg docs at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## In Unity Catalog
+
+[Unity Catalog](/wiki/Unity_Catalog) exposes both kinds of table through the Iceberg REST protocol, with different permissions.
+
+- **Unity Catalog OSS.** Version 0.8.0 documents reading Delta tables with UniForm enabled through its Iceberg REST endpoint at `/api/2.1/unity-catalog/iceberg`.<Ref name="ucuni" url="https://github.com/unitycatalog/unitycatalog/blob/v0.8.0/docs/usage/tables/uniform.md" title="Unity Catalog with UniForm tables (v0.8.0)" publisher="Unity Catalog project" accessDate="2026-12-15" />
+- **Databricks.** The Databricks documentation calls UniForm "Iceberg reads". It requires Databricks Runtime 14.3 LTS or later and a table registered in Unity Catalog, and states that Iceberg client support is read-only.<Ref name="dbuni" url="https://docs.databricks.com/aws/en/delta/uniform" title="Read Delta Lake tables with Iceberg clients" publisher="Databricks" accessDate="2026-12-15" /> Through the Iceberg REST endpoint `/api/2.1/unity-catalog/iceberg-rest`, external clients can read and write managed Iceberg tables, but only read Delta tables with Iceberg reads enabled and foreign Iceberg tables.<Ref name="dbrest" url="https://docs.databricks.com/aws/en/external-access/iceberg" title="Access Databricks tables from Apache Iceberg clients" publisher="Databricks" accessDate="2026-12-15" /> Iceberg tables created in Unity Catalog are managed Iceberg tables, and their metadata is maintained with serverless compute.<Ref name="dbice" url="https://docs.databricks.com/aws/en/iceberg/" title="What is Apache Iceberg in Databricks?" publisher="Databricks" accessDate="2026-12-15" />
+
+The Databricks documentation also lists differences in deletes. Deletion vectors are not supported for Iceberg v2 reads of a UniForm table, and a Delta table can use `delta.enableIcebergCompatV3` for Iceberg v3.<Ref name="dbuni" /><Ref name="dbv3" url="https://docs.databricks.com/aws/en/iceberg/iceberg-v3" title="Create and use managed tables with Apache Iceberg v3" publisher="Databricks" accessDate="2026-12-15" /> On managed Iceberg v3 tables, deletion vectors are on by default, and external clients cannot commit equality delete files through the REST catalog.<Ref name="dbv3" /> In the open source Delta protocol, IcebergCompatV3 is still a proposed RFC.<Ref name="rfcs" url="https://github.com/delta-io/delta/blob/v4.5.0/protocol_rfcs/README.md" title="Delta protocol RFCs (protocol_rfcs/README.md at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> See [Iceberg support in Unity Catalog](/wiki/Iceberg_support_in_Unity_Catalog).
+
+## When each is used
+
+The documented properties point to the situations in which each kind of table appears:
+
+- **UniForm tables** appear where the writers are Delta clients and some readers only have an Iceberg connector. The Unity Catalog OSS docs describe this case: engines with only Iceberg connectors can read Delta tables.<Ref name="ucuni" />
+- **Native Iceberg tables** appear where Iceberg clients must write, or where the table must use Iceberg features that UniForm's compatibility features block, such as deletion vectors under IcebergCompatV2.<Ref name="dproto" url="https://github.com/delta-io/delta/blob/v4.5.0/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" />
+
+Turning UniForm off is done by unsetting `delta.universalFormat.enabledFormats`; column mapping and the protocol upgrades stay.<Ref name="duni" /> Moving a Delta table to a native Iceberg table is a migration, covered in [Delta Lake vs Apache Iceberg](/wiki/Delta_Lake_vs_Apache_Iceberg#Interoperability_and_migration).
+
+## See also
+
+- [Delta UniForm](/wiki/Delta_UniForm)
+- [Table format interoperability](/wiki/Table_format_interoperability)
+- [Delta Lake vs Apache Iceberg](/wiki/Delta_Lake_vs_Apache_Iceberg)
+- [Iceberg support in Unity Catalog](/wiki/Iceberg_support_in_Unity_Catalog)
+- [Managed vs self-managed Iceberg](/wiki/Managed_vs_self-managed_Iceberg)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Deletion vector](/wiki/Deletion_vector)
+
+## References
+
+<References />

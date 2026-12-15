@@ -3,8 +3,8 @@ title: Iceberg format version 3
 description: Iceberg format version 3 (v3) is the third version of the Apache Iceberg table spec. It adds new data types, column default values, row lineage, binary deletion vectors, multi-argument transforms and table encryption keys.
 categories: [Concepts, Glossary terms, Table formats]
 verified:
-  date: "2026-12-08"
-  against: the Iceberg table spec at tag apache-iceberg-1.12.0 (Format Versioning, Schemas, Default values, Row Lineage, Delete Formats, Encryption Keys and Appendix E), the configuration docs and TableMetadata.java at apache-iceberg-1.12.0, the Iceberg releases page (1.8.0 to 1.12.0), and the Trino 484 Iceberg connector docs
+  date: "2026-12-15"
+  against: "Re-checked on 2026-12-15: the Iceberg table spec at tag apache-iceberg-1.12.0 (Format Versioning), the configuration docs at apache-iceberg-1.12.0 (format-version default) and the apache/iceberg GitHub releases list (1.12.0 is the latest release). Checked on 2026-12-08: the Iceberg table spec at tag apache-iceberg-1.12.0 (Format Versioning, Schemas, Default values, Row Lineage, Delete Formats, Encryption Keys and Appendix E), the configuration docs and TableMetadata.java at apache-iceberg-1.12.0, the Iceberg releases page (1.8.0 to 1.12.0), and the Trino 484 Iceberg connector docs"
 infobox:
   type: concept
   also_known_as: Iceberg v3; format-version 3
@@ -16,7 +16,20 @@ infobox:
 navbox: true
 ---
 
-**Iceberg format version 3** (v3) is the third version of the [Apache Iceberg](/wiki/Apache_Iceberg) table spec. The spec titles it "Extended Types and Capabilities" and lists six additions: new data types, default values for columns, multi-argument transforms for partitioning and sorting, row lineage tracking, binary deletion vectors and table encryption keys.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Version 3 is complete and adopted, but it is not the default: the Iceberg Java library still creates version 2 tables unless `format-version` is set to 3.<Ref name="spec" /><Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> For how v3 relates to the other versions, see [Iceberg table spec versions](/wiki/Iceberg_table_spec_versions).
+**Iceberg format version 3**, usually called **Iceberg v3**, is the third version of the [Apache Iceberg](/wiki/Apache_Iceberg) table spec. The spec titles it "Extended Types and Capabilities": it adds new data types (variant, geometry, geography, unknown and nanosecond timestamps), default values for columns, multi-argument transforms for partitioning and sorting, row lineage tracking, binary deletion vectors and table encryption keys.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Version 3 is complete and adopted, but it is not the default: the Iceberg Java library creates version 2 tables unless `format-version` is set to 3.<Ref name="spec" /><Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Every engine that reads or writes a v3 table must support v3; for how v3 relates to the other versions, see [Iceberg table spec versions](/wiki/Iceberg_table_spec_versions).
+
+## What is new in Iceberg v3?
+
+| Addition | What it does | Section |
+|---|---|---|
+| New data types | `variant`, `geometry`, `geography`, `unknown`, `timestamp_ns`, `timestamptz_ns` | [New data types](#New_data_types) |
+| Default values | `initial-default` and `write-default` for columns, without rewriting files | [Default values](#Default_values) |
+| Row lineage | A row ID and last-updated sequence number for every row | [Row lineage](#Row_lineage) |
+| Deletion vectors | Bitmaps of deleted rows in Puffin files, replacing new position delete files | [Deletion vectors](#Deletion_vectors) |
+| Multi-argument transforms | Partition and sort fields with several source columns | [Transforms, partitioning and encryption](#Transforms,_partitioning_and_encryption) |
+| Table encryption keys | An `encryption-keys` list in table metadata | [Transforms, partitioning and encryption](#Transforms,_partitioning_and_encryption) |
+
+<Ref name="spec" /> A field-by-field comparison with version 2 is in [Iceberg v2 vs v3](/wiki/Iceberg_v2_vs_v3).
 
 ## New data types
 
@@ -33,7 +46,7 @@ Version 3 adds six types. Using them in a v1 or v2 table can break forward compa
 
 <Ref name="spec" />
 
-The `variant` type is covered in more depth in [Variant type](/wiki/Variant_type). In Parquet, a variant column can be shredded, meaning that common fields are stored as their own typed columns; the spec says shredding is not supported in Avro or ORC.<Ref name="spec" /> Columns of the `unknown`, `variant`, `geometry` and `geography` types must default to null.<Ref name="spec" /> Version 3 also widens [schema evolution](/wiki/Iceberg_schema_evolution): `unknown` can be promoted to any type, and `date` can be promoted to `timestamp` or `timestamp_ns`.<Ref name="spec" />
+The `variant` type is covered in more depth in [Variant type](/wiki/Variant_type). In Parquet, a variant column can be shredded, meaning that common fields are stored as their own typed columns; the spec says shredding is not supported in Avro or ORC.<Ref name="spec" /> See [Iceberg variant shredding](/wiki/Iceberg_variant_shredding). Columns of the `unknown`, `variant`, `geometry` and `geography` types must default to null.<Ref name="spec" /> Version 3 also widens [schema evolution](/wiki/Iceberg_schema_evolution): `unknown` can be promoted to any type, and `date` can be promoted to `timestamp` or `timestamp_ns`.<Ref name="spec" />
 
 ## Default values
 
@@ -55,9 +68,9 @@ In v3, a partition field or sort field can name several source columns through a
 
 Table encryption keys are tracked in a new `encryption-keys` list in table metadata, and a snapshot names the key that encrypts its manifest list key metadata with `key-id`. The format of the key metadata depends on the table's encryption scheme.<Ref name="spec" />
 
-## Implementation status
+## Which engines support Iceberg v3?
 
-In the Iceberg Java library, v3 support arrived over several releases.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+In the Iceberg Java library, v3 support arrived over several releases, and 1.12.0 is the latest release as of December 2026.<Ref name="releases" url="https://iceberg.apache.org/releases/" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="ghrel" url="https://github.com/apache/iceberg/releases" title="Releases (apache/iceberg)" publisher="GitHub" accessDate="2026-12-15" />
 
 | Release | Date | v3 work listed in the release notes |
 |---|---|---|
@@ -69,9 +82,9 @@ In the Iceberg Java library, v3 support arrived over several releases.<Ref name=
 
 <Ref name="releases" />
 
-Support in other engines is separate from the Java library. The Trino 484 Iceberg connector can create v3 tables with `format_version = 3` but calls v3 support experimental; on v3 tables its row-level updates and deletes write deletion vectors, and it requires v3 for tables with `VARIANT` columns.<Ref name="trino" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-08" />
+Support in other engines is separate from the Java library. The Trino 484 Iceberg connector can create v3 tables with `format_version = 3` but calls v3 support experimental; on v3 tables its row-level updates and deletes write deletion vectors, and it requires v3 for tables with `VARIANT` columns.<Ref name="trino" url="https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md" title="Iceberg connector (Trino 484 documentation source)" publisher="Trino Software Foundation" accessDate="2026-12-08" /> Support in other engines and services is collected in [Iceberg v3 engine support](/wiki/Iceberg_v3_engine_support).
 
-## Upgrading a table to version 3
+## How is a table upgraded to Iceberg v3?
 
 A v2 table is upgraded by raising its `format-version` property. In the Java library a format version cannot be lowered afterwards.<Ref name="tablemeta" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/TableMetadata.java" title="TableMetadata.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
 

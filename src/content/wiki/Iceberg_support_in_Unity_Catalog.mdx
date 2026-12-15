@@ -1,0 +1,118 @@
+---
+title: Iceberg support in Unity Catalog
+description: Unity Catalog serves Apache Iceberg tables through the Iceberg REST catalog API, both in the open source server and in the Databricks service, where managed Iceberg tables, foreign Iceberg tables and Iceberg v3 features became generally available on 21 May 2026.
+categories: [Concepts, Catalogs, Table formats]
+verified:
+  date: "2026-12-15"
+  against: the Databricks documentation pages "What is Apache Iceberg in Databricks?" (updated 11 December 2026), "Access Databricks tables from Apache Iceberg clients" (4 December 2026), "Create and use managed tables with Apache Iceberg v3" (30 November 2026), "Read Delta Lake tables with Iceberg clients" and "Work with foreign tables", the Databricks platform release notes for May 2026, the Unity Catalog OSS docs at tag v0.8.0 (Iceberg REST API, UniForm) and the 0.7.0 and 0.8.0 release notes
+infobox:
+  type: concept
+  also_known_as: Unity Catalog Iceberg REST catalog; managed Iceberg tables in Unity Catalog; Databricks native Iceberg
+  field: Data catalogs, table formats
+  key_parts: Iceberg REST endpoint, managed Iceberg tables, foreign Iceberg tables, Iceberg reads (UniForm), credential vending
+  implementations: "[Unity Catalog](/wiki/Unity_Catalog) OSS; Databricks Unity Catalog"
+  related: "[Apache Iceberg](/wiki/Apache_Iceberg), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Delta UniForm](/wiki/Delta_UniForm), [Delta UniForm vs native Iceberg tables](/wiki/Delta_UniForm_vs_native_Iceberg_tables)"
+navbox: true
+dyk: "Databricks made [Unity Catalog managed Iceberg tables](/wiki/Iceberg_support_in_Unity_Catalog) generally available on 21 May 2026"
+---
+
+**Iceberg support in Unity Catalog** is the set of ways in which [Unity Catalog](/wiki/Unity_Catalog) stores, governs and serves [Apache Iceberg](/wiki/Apache_Iceberg) tables, chiefly through an implementation of the [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) API. In the open source server, any Iceberg REST client can create, write, read, rename and drop Iceberg tables since version 0.7.0, and Delta tables with [UniForm](/wiki/Delta_UniForm) metadata are served to Iceberg clients read-only.<Ref name="ucrel070" url="https://github.com/unitycatalog/unitycatalog/releases/tag/v0.7.0" title="UnityCatalog 0.7.0" publisher="GitHub" date="2026-10-13" accessDate="2026-12-15" /><Ref name="uciceberg" url="https://github.com/unitycatalog/unitycatalog/blob/v0.8.0/docs/usage/api/iceberg.md" title="UC Iceberg REST API (docs at tag v0.8.0)" publisher="Unity Catalog project" accessDate="2026-12-15" /> In the Databricks service, Unity Catalog managed Iceberg tables, foreign Iceberg tables and Iceberg v3 features became generally available on 21 May 2026.<Ref name="dbmay" url="https://docs.databricks.com/aws/en/release-notes/product/2026/may" title="May 2026 (Databricks platform release notes)" publisher="Databricks" accessDate="2026-12-15" /> Databricks documents support for versions 1, 2 and 3 of the Iceberg specification, for tables that use Parquet data files.<Ref name="dbiceberg" url="https://docs.databricks.com/aws/en/iceberg/" title="What is Apache Iceberg in Databricks?" publisher="Databricks" date="2026-12-11" accessDate="2026-12-15" />
+
+## Table types
+
+The Databricks documentation distinguishes three ways an Iceberg client can see a table in Unity Catalog. "Iceberg reads" is the Databricks documentation's name for Delta tables configured with Universal Format (UniForm).<Ref name="dbuniform" url="https://docs.databricks.com/aws/en/delta/uniform" title="Read Delta Lake tables with Iceberg clients" publisher="Databricks" accessDate="2026-12-15" />
+
+| Table type | What it is | Read through Iceberg REST | Write through Iceberg REST |
+|---|---|---|---|
+| **Managed Iceberg table** | An Iceberg table created in Unity Catalog, whose metadata is maintained on Databricks serverless compute<Ref name="dbiceberg" /> | Yes | Yes<Ref name="dbext" url="https://docs.databricks.com/aws/en/external-access/iceberg" title="Access Databricks tables from Apache Iceberg clients" publisher="Databricks" date="2026-12-04" accessDate="2026-12-15" /> |
+| **Foreign Iceberg table** | An Iceberg table whose metadata is kept by an outside catalog such as AWS Glue, a Hive metastore or Snowflake Horizon Catalog, reached through Lakehouse Federation<Ref name="dbiceberg" /> | Yes, after `REFRESH FOREIGN TABLE`; no credential vending<Ref name="dbext" /> | No; read-only in Databricks<Ref name="dbiceberg" /> |
+| **Delta table with Iceberg reads (UniForm)** | A managed or external Delta table that also has generated Iceberg metadata<Ref name="dbuniform" /> | Yes | No<Ref name="dbext" /> |
+
+Managed Iceberg tables can be created from Databricks Runtime or Databricks SQL, from Lakeflow pipelines, and from external engines that use the Iceberg REST API.<Ref name="dbiceberg" /> For these tables Unity Catalog runs lifecycle tasks such as snapshot expiration and file compaction, and they support liquid clustering, predictive optimization and multi-statement transactions.<Ref name="dbiceberg" />
+
+## Requirements
+
+| Feature | Databricks requirement |
+|---|---|
+| Managed or foreign Iceberg tables | Unity Catalog enabled; Databricks Runtime 16.4 LTS or above; serverless compute for managed tables<Ref name="dbiceberg" /> |
+| Iceberg v3 features | Unity Catalog enabled; Databricks Runtime 18 LTS and above<Ref name="dbv3" url="https://docs.databricks.com/aws/en/iceberg/iceberg-v3" title="Create and use managed tables with Apache Iceberg v3" publisher="Databricks" date="2026-11-30" accessDate="2026-12-15" /> |
+| Iceberg reads on a Delta table | Table registered in Unity Catalog; column mapping; `minReaderVersion` 2 and `minWriterVersion` 7 or higher; writes from Databricks Runtime 14.3 LTS or above<Ref name="dbuniform" /> |
+| External Iceberg REST access | External data access enabled on the metastore; `EXTERNAL USE SCHEMA` granted on the schema<Ref name="dbext" /> |
+
+Databricks recommends Iceberg client version 1.9.2 and above for reading and writing Unity Catalog tables.<Ref name="dbiceberg" />
+
+## Iceberg REST endpoint
+
+The Databricks service serves the Iceberg REST catalog API at `/api/2.1/unity-catalog/iceberg-rest` on the workspace URL, and documents a separate, read-only legacy endpoint.<Ref name="dbext" /> Clients authenticate with a Databricks personal access token or OAuth, and the catalog can vend temporary storage credentials to them; credential vending is not supported on workspaces that use default storage.<Ref name="dbext" /><Ref name="dbiceberg" /> On 28 May 2026 Databricks announced, as a beta, that external engines can read Unity Catalog managed Delta and Iceberg tables with attribute-based access controls, row filters and column masks enforced on the server.<Ref name="dbmay" />
+
+The open source server serves the same protocol at a different path, `/api/2.1/unity-catalog/iceberg`, where a Unity Catalog catalog is the Iceberg `warehouse` and a schema is a `namespace`.<Ref name="uciceberg" /> A Spark configuration for an Iceberg client against the Databricks endpoint, with OAuth credentials, follows the Databricks example; the Iceberg Spark runtime must match the Spark and Scala versions:<Ref name="dbext" />
+
+```properties
+spark.sql.catalog.uc=org.apache.iceberg.spark.SparkCatalog
+spark.sql.catalog.uc.type=rest
+spark.sql.catalog.uc.rest.auth.type=oauth2
+spark.sql.catalog.uc.uri=https://<workspace-url>/api/2.1/unity-catalog/iceberg-rest
+spark.sql.catalog.uc.oauth2-server-uri=https://<workspace-url>/oidc/v1/token
+spark.sql.catalog.uc.credential=<oauth_client_id>:<oauth_client_secret>
+spark.sql.catalog.uc.warehouse=<uc-catalog-name>
+spark.sql.catalog.uc.scope=all-apis
+```
+
+## Iceberg v3
+
+In Databricks, both managed Iceberg tables and managed Delta tables with Iceberg reads can use Iceberg v3. The v3 features documented are deletion vectors (on by default for new v3 tables), the `VARIANT` type, row lineage, `GEOMETRY` and `GEOGRAPHY`, and write defaults.<Ref name="dbv3" /> Initial defaults, the unknown type, nanosecond timestamps and multi-argument transforms are listed as not supported.<Ref name="dbv3" /> See [Iceberg format version 3](/wiki/Iceberg_format_version_3) for what the specification defines. The documentation gives these statements for creating each kind of v3 table:<Ref name="dbv3" />
+
+```sql
+-- Databricks Runtime 18 LTS and above: a managed Iceberg v3 table
+CREATE OR REPLACE TABLE main.schema.table (c1 INT)
+USING iceberg
+TBLPROPERTIES ('format-version' = 3);
+
+-- A managed Delta table with Iceberg reads on Iceberg v3
+CREATE OR REPLACE TABLE main.schema.table2 (c1 INT)
+TBLPROPERTIES (
+  'delta.universalFormat.enabledFormats' = 'iceberg',
+  'delta.enableIcebergCompatV3' = 'true'
+);
+```
+
+External Iceberg engines can create a managed table with `format-version` 3 but cannot upgrade an existing table to v3; the upgrade has to run from Databricks.<Ref name="dbv3" />
+
+## Limitations
+
+The Databricks documentation lists these limits on Iceberg tables:<Ref name="dbiceberg" /><Ref name="dbext" />
+
+- Only Parquet data files are supported.
+- In v2 tables, position and equality deletes are not supported; row-level deletes use v3 deletion vectors. External clients cannot commit equality delete files to managed Iceberg tables.
+- Branching and tagging are not supported, and Iceberg sort orders are not applied on write.
+- Partition evolution on managed tables works only from external engines; expression-based partitioning such as `years()` or `bucket()` is not supported on managed tables.
+- `UUID`, `Fixed(L)`, `TIME` and nested structs with required fields are not supported.
+- External clients cannot run maintenance such as expiring snapshots or removing orphan files on managed Iceberg tables.
+
+The Iceberg reads page states that deletion vectors cannot be enabled on a Delta table with Iceberg reads, and uses `REORG` to purge them when Iceberg reads are turned on;<Ref name="dbuniform" /> the v3 page instead creates Delta tables with Iceberg reads, `delta.enableIcebergCompatV3` and deletion vectors together.<Ref name="dbv3" />
+
+## Open source and Databricks compared
+
+| | Unity Catalog OSS 0.8.0 | Databricks Unity Catalog |
+|---|---|---|
+| **Iceberg REST path** | `/api/2.1/unity-catalog/iceberg`<Ref name="uciceberg" /> | `/api/2.1/unity-catalog/iceberg-rest`<Ref name="dbext" /> |
+| **Native Iceberg writes** | On by default since 0.7.0; `server.iceberg-table.enabled=false` turns them off<Ref name="ucrel070" /><Ref name="uciceberg" /> | Managed Iceberg tables, read and write<Ref name="dbext" /> |
+| **UniForm tables** | Read-only to Iceberg clients<Ref name="uciceberg" /> | Read-only to Iceberg clients<Ref name="dbext" /> |
+| **Tables from other catalogs** | Not documented | Foreign Iceberg tables, read-only<Ref name="dbiceberg" /> |
+| **Views** | Not supported through Iceberg REST<Ref name="uciceberg" /> | Views over Iceberg tables readable by external engines, in beta<Ref name="dbiceberg" /> |
+| **Table maintenance** | The Iceberg REST docs describe no snapshot expiration or compaction; the server deletes old metadata files when `write.metadata.delete-after-commit.enabled` is `true`<Ref name="uciceberg" /> | Snapshot expiration and compaction run by Unity Catalog<Ref name="dbiceberg" /> |
+
+## See also
+
+- [Unity Catalog](/wiki/Unity_Catalog)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Delta UniForm](/wiki/Delta_UniForm)
+- [Delta UniForm vs native Iceberg tables](/wiki/Delta_UniForm_vs_native_Iceberg_tables)
+- [Unity Catalog OSS vs Apache Polaris](/wiki/Unity_Catalog_OSS_vs_Apache_Polaris)
+- [Managed vs self-managed Iceberg](/wiki/Managed_vs_self-managed_Iceberg)
+- [Comparison of lakehouse catalogs](/wiki/Comparison_of_lakehouse_catalogs)
+- [Iceberg format version 3](/wiki/Iceberg_format_version_3)
+
+## References
+
+<References />
