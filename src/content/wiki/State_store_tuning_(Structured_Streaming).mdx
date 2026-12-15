@@ -1,0 +1,132 @@
+---
+title: State store tuning (Structured Streaming)
+description: State store tuning in Spark Structured Streaming is bounding how much state stateful queries keep and configuring where that state lives, so that aggregations, deduplication, joins and arbitrary stateful operators neither grow without limit nor run executors out of memory.
+categories: [Concepts, Apache Spark, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: docs/streaming/apis-on-dataframes-and-datasets.md (watermarking, joins, deduplication, State Store), docs/streaming/structured-streaming-state-data-source.md, docs/streaming/structured-streaming-transform-with-state.md and docs/streaming/additional-information.md at tag v4.3.0 of apache/spark, and SQLConf.scala, progress.scala and error-conditions.json at the same tag
+infobox:
+  type: concept
+  also_known_as: Stateful streaming tuning, state size management
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Watermarks, join time constraints, TTL, state store provider, RocksDB memory bounds, state partitions
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark)"
+  related: "[State store](/wiki/State_store), [RocksDB state store](/wiki/RocksDB_state_store), [Watermark](/wiki/Watermark), [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>)"
+navbox: true
+---
+
+**State store tuning** in [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming) is limiting how much state a stateful query keeps and choosing where that state is held, so that the query neither grows without bound nor runs its executors out of memory. Unbounded state growth usually comes from a stateful operator that has nothing to tell it when old state can be dropped: a deduplication or a stream-stream join without a [watermark](/wiki/Watermark), or an aggregation in complete output mode.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Out-of-memory errors in stateful queries are tied to the [state store](/wiki/State_store) provider: the default HDFS-backed store keeps state in executor JVM memory, while the [RocksDB state store](/wiki/RocksDB_state_store) keeps it in native memory and on local disk and can be given a memory bound.<Ref name="guide" />
+
+## Why does state grow without bound?
+
+Each stateful operator keeps state until something tells Spark the state is no longer needed. The Spark guide describes what bounds each operator.<Ref name="guide" />
+
+| Operator | Grows without bound when | What bounds it |
+|---|---|---|
+| Streaming aggregation | Output mode is complete, or the watermark is not on the aggregation's event-time column or window | A watermark on the same event-time column, defined before the aggregation, in append or update mode |
+| `dropDuplicates` | No watermark: all past records are kept as state | A watermark, with the event-time column among the deduplication columns; or `dropDuplicatesWithinWatermark` |
+| Stream-stream inner join | No watermarks and no event-time constraint: all past input is kept | Watermarks on both inputs and a time-range or time-window join condition |
+| Stream-stream outer and semi join | Always need watermarks and a time constraint | The same, which is mandatory for these joins |
+| `mapGroupsWithState`, `flatMapGroupsWithState` | The function never removes state | Timeouts, with the function calling `remove()`<Ref name="groupstate" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/streaming/GroupState.scala" title="GroupState.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| `transformWithState` | State variables have no time-to-live and are never cleared | A TTL per state variable, or timers that clear state<Ref name="tws" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/structured-streaming-transform-with-state.md" title="Structured Streaming: transformWithState (docs/streaming/structured-streaming-transform-with-state.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+The Spark guide states that complete mode keeps all aggregate data and therefore cannot drop intermediate state with a watermark.<Ref name="guide" /> See [Streaming deduplication](/wiki/Streaming_deduplication), [Stream-stream join](/wiki/Stream-stream_join), [MapGroupsWithState and flatMapGroupsWithState](/wiki/MapGroupsWithState_and_flatMapGroupsWithState) and [transformWithState](/wiki/TransformWithState).
+
+A watermark bounds state by dropping state for event times older than the watermark, so events that arrive later than the watermark delay are not counted. Choosing the delay is a trade-off between state size and how much [late data](/wiki/Late_data) is accepted.
+
+## How to see how big state is
+
+| Tool | What it gives |
+|---|---|
+| `stateOperators` in each progress report | Per operator: `numRowsTotal`, `numRowsUpdated`, `numRowsRemoved`, `numRowsDroppedByWatermark`, `memoryUsedBytes`, `commitTimeMs`, `numShufflePartitions`, `numStateStoreInstances` and provider-specific custom metrics<Ref name="progress" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/streaming/progress.scala" title="progress.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Structured Streaming tab of the Spark UI | Aggregated total state rows, updated state rows, state memory and rows dropped by watermark<Ref name="webui" url="https://github.com/apache/spark/blob/v4.3.0/docs/web-ui.md" title="Web UI: Structured Streaming Tab (docs/web-ui.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| State data source (`format("statestore")`) | A batch read of the key-value pairs of a checkpoint's state; experimental, read-only as of Spark 4.0<Ref name="sds" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/structured-streaming-state-data-source.md" title="State Data Source Integration Guide (docs/streaming/structured-streaming-state-data-source.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| State metadata source (`format("state-metadata")`) | Which stateful operators and batch ids a checkpoint holds; only for checkpoints written by Spark 4.0 or later<Ref name="sds" /> |
+
+A `numRowsTotal` that rises batch after batch while `numRowsRemoved` stays at zero is the usual sign of unbounded state.<Ref name="progress" /> See [Monitoring Structured Streaming queries](/wiki/Monitoring_Structured_Streaming_queries).
+
+```python
+# Spark 4.x: inspect the state of a stopped or running query's checkpoint
+spark.read.format("state-metadata").load("/checkpoints/orders_agg").show()
+spark.read.format("statestore").load("/checkpoints/orders_agg").count()
+```
+
+## Choosing a state store provider
+
+Spark has two built-in providers, chosen with `spark.sql.streaming.stateStore.providerClass`. The provider cannot be changed between restarts from the same checkpoint.<Ref name="guide" /><Ref name="misc" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/additional-information.md" title="Structured Streaming: Miscellaneous Notes (docs/streaming/additional-information.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+| | HDFS-backed state store | RocksDB state store |
+|---|---|---|
+| Default | Yes | No |
+| Added | | Spark 3.2 |
+| Where state lives on executors | An in-memory map in the JVM heap | RocksDB, in native memory and on local disk |
+| Effect of large state | The Spark guide warns of long JVM garbage collection pauses with millions of keys | Less JVM heap pressure; native memory can be bounded |
+| Checkpointing | Versioned delta and snapshot files<Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Incremental snapshots, or changelog checkpointing when enabled |
+| Memory bound | None of its own | `boundedMemoryUsage` with `maxMemoryUsageMB` (default 500), a soft limit per node |
+
+Sources: the Spark guide's State Store section.<Ref name="guide" /> The RocksDB provider's settings are listed on [RocksDB state store](/wiki/RocksDB_state_store).
+
+## Out-of-memory errors in stateful queries
+
+Spark 4.3 has a dedicated error for the HDFS-backed provider, `CANNOT_LOAD_STATE_STORE.HDFS_STORE_PROVIDER_OUT_OF_MEMORY`: the state store could not be loaded because of an out-of-memory exception.<Ref name="errors" /> The Spark guide also warns that RocksDB memory, if left unbounded, can grow across instances on a node until it causes out-of-memory problems.<Ref name="guide" />
+
+| Situation | Options |
+|---|---|
+| State itself is unbounded | Add the bound from the table above; see [Why does state grow without bound?](#Why_does_state_grow_without_bound%3F) |
+| Large but bounded state on the HDFS-backed store | Start a new query with the RocksDB provider (a new checkpoint is required); or give executors more memory |
+| RocksDB native memory grows | Set `spark.sql.streaming.stateStore.rocksdb.boundedMemoryUsage=true` and size `maxMemoryUsageMB`; the limit is soft<Ref name="guide" /> |
+| Few state partitions hold too much each | The number of state partitions is fixed by `spark.sql.shuffle.partitions` when the query first starts; changing it needs a new checkpoint<Ref name="misc" /> |
+| `foreachBatch` runs several actions on a stateful batch | Each action reloads state; the Spark guide advises `persist()` and `unpersist()` inside the function<Ref name="guide" /> |
+
+For memory errors that are not specific to streaming, see [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>) and [Executor memory overhead](/wiki/Executor_memory_overhead).
+
+## Other settings
+
+Defaults are those of Spark 4.3.0.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+| Setting | Default | Effect |
+|---|---|---|
+| `spark.sql.shuffle.partitions` | 200 | Number of state partitions of a new query; fixed for the life of the checkpoint |
+| `spark.sql.streaming.stateStore.maintenanceInterval` | 60 seconds | How often background maintenance (snapshots, cleanup) runs |
+| `spark.sql.streaming.minBatchesToRetain` | 100 | Minimum number of batches kept recoverable |
+| `spark.sql.streaming.stateStore.compression.codec` | `lz4` | Codec for delta and snapshot files |
+| `spark.sql.streaming.stateStore.rocksdb.changelogCheckpointing.enabled` | `false` | Upload changelogs instead of snapshots at each commit<Ref name="guide" /> |
+| `spark.sql.streaming.stateStore.rocksdb.trackTotalNumberOfRows` | `true` | Turning it off saves a lookup per write; `numRowsTotal` is then reported as 0<Ref name="guide" /> |
+| `spark.locality.wait` | 3 seconds | Longer waits keep state store providers on the same executors across batches, so state is not reloaded from the checkpoint<Ref name="guide" /><Ref name="config" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+For the HDFS-backed store, the guide suggests checking `loadedMapCacheHitCount` and `loadedMapCacheMissCount`; a high miss count means time is spent loading state from the checkpoint.<Ref name="guide" />
+
+### Example
+
+A configuration for a new stateful query on Spark 4.3, set before the query first starts:
+
+```python
+from pyspark.sql.functions import window
+
+spark.conf.set(
+    "spark.sql.streaming.stateStore.providerClass",
+    "org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider",
+)
+spark.conf.set("spark.sql.streaming.stateStore.rocksdb.changelogCheckpointing.enabled", "true")
+spark.conf.set("spark.sql.streaming.stateStore.rocksdb.boundedMemoryUsage", "true")
+spark.conf.set("spark.sql.streaming.stateStore.rocksdb.maxMemoryUsageMB", "2048")
+spark.conf.set("spark.sql.shuffle.partitions", "64")
+
+counts = (events
+    .withWatermark("event_time", "30 minutes")
+    .groupBy(window("event_time", "5 minutes"), "device_id")
+    .count())
+```
+
+## See also
+
+- [State store](/wiki/State_store)
+- [RocksDB state store](/wiki/RocksDB_state_store)
+- [Stateful stream processing](/wiki/Stateful_stream_processing)
+- [Watermark](/wiki/Watermark)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [Sizing a Structured Streaming cluster](/wiki/Sizing_a_Structured_Streaming_cluster)
+
+## References
+
+<References />
