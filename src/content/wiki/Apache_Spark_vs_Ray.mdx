@@ -1,0 +1,85 @@
+---
+title: Apache Spark vs Ray
+description: Apache Spark is a distributed engine for SQL, DataFrames, streaming and machine learning on the JVM; Ray is a Python framework of tasks, actors and an object store, with libraries for data, training, tuning and serving. They overlap in batch data processing.
+categories: [Concepts, Query engines, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Ray 2.61.0 documentation (overview, Ray Core key concepts, resources, fault tolerance, object fault tolerance, Ray Data comparisons and key concepts, Dataset.join, community cluster managers, Ray on Spark), python/setup.py and LICENSE at the ray-2.61.0 tag (latest release on 2026-12-15), the ray-project/raydp README, and the v4.3.0 tag of apache/spark (docs/index.md, docs/cluster-overview.md, docs/configuration.md, docs/rdd-programming-guide.md, LICENSE)
+infobox:
+  type: concept
+  field: Distributed computing
+  key_parts: Programming model, data APIs, scheduling and resources, fault tolerance, deployment
+  implementations: "[Apache Spark](/wiki/Apache_Spark), Ray ([Ray Data](/wiki/Ray_Data))"
+  related: "[Apache Spark vs Dask](/wiki/Apache_Spark_vs_Dask), [Daft](/wiki/Daft), [GPU acceleration in Spark](/wiki/GPU_acceleration_in_Spark)"
+navbox: true
+---
+
+**Apache Spark vs Ray** compares two open source systems for running work on a cluster. [Apache Spark](/wiki/Apache_Spark) is a data processing engine with high-level APIs for SQL, DataFrames, streaming and machine learning, in which a driver splits each query into tasks that run on executors.<Ref name="index" url="https://github.com/apache/spark/blob/v4.3.0/docs/index.md" title="Spark Overview (docs/index.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="cluster" url="https://github.com/apache/spark/blob/v4.3.0/docs/cluster-overview.md" title="Cluster Mode Overview (docs/cluster-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Ray is a general framework for scaling Python and AI applications: its core runs arbitrary functions (tasks) and stateful classes (actors) with CPU and GPU requests, and its libraries cover data processing ([Ray Data](/wiki/Ray_Data)), training, tuning, serving and reinforcement learning.<Ref name="overview" url="https://docs.ray.io/en/releases-2.61.0/ray-overview/index.html" title="Overview (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-15" /><Ref name="core" url="https://docs.ray.io/en/releases-2.61.0/ray-core/key-concepts.html" title="Key Concepts (Ray Core, Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-15" /> The two overlap in batch data processing, where the Ray documentation describes Ray Data as covering many of Spark's workloads with a streaming model aimed at GPU inference and without a SQL interface.<Ref name="cmp" url="https://docs.ray.io/en/releases-2.61.0/data/comparisons.html" title="Comparing Ray Data to other systems (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-15" />
+
+## Comparison
+
+| | Apache Spark 4.3 | Ray 2.61 |
+|---|---|---|
+| **Core abstraction** | Datasets ([DataFrames](/wiki/DataFrame), [RDDs](/wiki/RDD)) transformed by high-level operators<Ref name="index" /> | Tasks (remote functions), actors (stateful workers) and remote objects in a per-node shared-memory object store<Ref name="core" /> |
+| **Language APIs** | Python, Scala, Java; R is deprecated<Ref name="index" /> | Python (Ray Core and the AI libraries)<Ref name="overview" /> |
+| **Runtime requirements** | Java 17, 21 or 25; Python 3.11 or later for PySpark<Ref name="index" /> | Python 3.10 or later<Ref name="setup" url="https://github.com/ray-project/ray/blob/ray-2.61.0/python/setup.py" title="python/setup.py (ray-2.61.0)" publisher="GitHub" accessDate="2026-12-15" /> |
+| **SQL** | Spark SQL<Ref name="index" /> | No SQL interface in Ray Data<Ref name="cmp" /> |
+| **Tabular processing** | DataFrame API with the [Catalyst](/wiki/Catalyst_optimizer) optimizer | Ray Data `Dataset`, made of blocks stored as pandas DataFrames or PyArrow Tables<Ref name="dkc" url="https://docs.ray.io/en/releases-2.61.0/data/key-concepts.html" title="Key Concepts (Ray Data, Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-15" /> |
+| **Execution of a data pipeline** | [Jobs, stages and tasks](/wiki/Job,_stage_and_task), with a [shuffle](/wiki/Shuffle) between stages<Ref name="cluster" /> | Streaming: operators run at once and pass blocks through queues; `sort()` and `groupby()` materialize<Ref name="dkc" /> |
+| **Stream processing** | [Structured Streaming](/wiki/Structured_Streaming)<Ref name="index" /> | Not among Ray's five native libraries<Ref name="overview" /> |
+| **Machine learning** | [MLlib](/wiki/MLlib)<Ref name="index" /> | Ray Train, Ray Tune, Ray Serve and RLlib<Ref name="overview" /> |
+| **Accelerators** | GPUs and other resources requested per driver, executor and task (`spark.executor.resource.{resourceName}.amount`, `spark.task.resource.{resourceName}.amount`)<Ref name="conf" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | CPUs, GPUs and custom resources requested per task and per actor<Ref name="core" /> |
+| **Deployment** | Standalone, Hadoop YARN, Kubernetes<Ref name="cluster" /> | Cluster launcher for AWS, Azure, GCP and vSphere; Kubernetes (KubeRay); community support for YARN, Slurm, LSF and Spark Standalone<Ref name="community" url="https://docs.ray.io/en/releases-2.61.0/cluster/vms/user-guides/community/index.html" title="Community Supported Cluster Managers (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-15" /> |
+| **License** | Apache License 2.0<Ref name="slicense" url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (apache/spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Apache License 2.0<Ref name="rlicense" url="https://github.com/ray-project/ray/blob/ray-2.61.0/LICENSE" title="LICENSE (ray-project/ray, ray-2.61.0)" publisher="GitHub" accessDate="2026-12-15" /> |
+
+## How they differ
+
+### Programming model
+
+Spark programs are written as transformations of datasets. The user describes a query with SQL or DataFrame operators, and Spark plans it into stages of tasks; the user does not schedule individual tasks.<Ref name="cluster" /> Ray exposes the lower level directly. A Ray task is any Python function run asynchronously on a worker process, an actor is a class instance whose methods run on a dedicated worker and can change its state, and results are remote objects referred to by object refs.<Ref name="core" /> Ray's libraries, including Ray Data, are built on these primitives.<Ref name="overview" />
+
+### Data processing
+
+Ray Data and Spark's DataFrame API both build a lazy plan and run it on a cluster. Ray Data runs its operators at the same time as a streaming pipeline, with each operator able to request its own CPUs or GPUs, so that CPU preprocessing and GPU inference overlap.<Ref name="dkc" /> Operations that need all their input, such as sorts and groupings, materialize data and pause streaming.<Ref name="dkc" /> Ray Data joins hash-shuffle both inputs by key and require the Polars package; for inputs much larger than the cluster's object store memory, the documentation says to enable a disk-based shuffle.<Ref name="join" url="https://docs.ray.io/en/releases-2.61.0/data/api/doc/ray.data.Dataset.join.html" title="ray.data.Dataset.join (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-15" /> Spark writes [shuffle](/wiki/Shuffle) data to files between stages and spills to local disk.<Ref name="rdd" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+### Resources
+
+Spark sets driver, executor and task resources through application configuration; GPUs and other accelerators are requested with the custom resource scheduling settings, which need a cluster manager configured to support them.<Ref name="conf" /> [Spark resource profiles](/wiki/Spark_resource_profiles) let RDD stages ask for different resources. Ray schedules every task and actor on its own resource request, and by default each node offers as many logical CPUs and GPUs as the machine has.<Ref name="core" /><Ref name="res" url="https://docs.ray.io/en/releases-2.61.0/ray-core/scheduling/resources.html" title="Resources (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-15" />
+
+### Fault tolerance
+
+Both systems rebuild lost data from its lineage. Spark recomputes a lost RDD partition from the transformations that produced it.<Ref name="rdd" /> Ray recovers a lost object first from a copy on another node and otherwise by re-running the task that created it, recursively; it cannot recover an object whose owner (the worker that created the reference) has died.<Ref name="objft" url="https://docs.ray.io/en/releases-2.61.0/ray-core/fault_tolerance/objects.html" title="Object Fault Tolerance (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-15" /> Ray keeps lineage in the driver's memory, limited by `RAY_max_lineage_bytes`, which defaults to 1 GiB.<Ref name="objft" />
+
+## When each is used
+
+The Ray documentation lists batch inference on CPUs and GPUs, model serving, distributed training, hyperparameter tuning and reinforcement learning as common Ray workloads.<Ref name="overview" /> The Spark documentation lists SQL and structured data processing, stream processing, machine learning, graph processing and the pandas API on Spark as Spark's libraries.<Ref name="index" />
+
+| Requirement | Apache Spark | Ray |
+|---|---|---|
+| SQL queries and SQL-based ETL | Spark SQL<Ref name="index" /> | No SQL interface in Ray Data<Ref name="cmp" /> |
+| Stream processing | Structured Streaming<Ref name="index" /> | Not among Ray's native libraries<Ref name="overview" /> |
+| GPU inference over a dataset | Per-task GPU requests<Ref name="conf" /> | Ray Data with GPU operators<Ref name="dkc" /> |
+| Distributed model training and tuning | MLlib algorithms<Ref name="index" /> | Ray Train and Ray Tune<Ref name="overview" /> |
+| Online model serving | Not among Spark's libraries<Ref name="index" /> | Ray Serve<Ref name="overview" /> |
+
+## Using both
+
+The two projects can share a cluster in either direction:
+
+- **RayDP** runs Spark on Ray. It uses Ray as Spark's resource manager and runs Spark executors in Ray actors; `raydp.init_spark()` creates a Spark session, and `ray.data.from_spark()` and `ds.to_spark()` convert between Spark DataFrames and Ray Datasets.<Ref name="raydp" url="https://github.com/ray-project/raydp" title="ray-project/raydp" publisher="GitHub" accessDate="2026-12-15" />
+- **Ray on Spark** runs Ray on a Spark Standalone cluster with `ray.util.spark.setup_ray_cluster()`. Ray enables token authentication by default, but Ray on Spark does not create the token, so it has to be copied to every Spark worker first.<Ref name="ros" url="https://docs.ray.io/en/releases-2.61.0/cluster/vms/user-guides/community/spark.html" title="Deploying on Spark Standalone cluster (Ray 2.61.0)" publisher="Ray project" accessDate="2026-12-15" />
+
+In an [open lakehouse](/wiki/Open_lakehouse), the two can also meet at the storage layer, without sharing a cluster: tables written by Spark can be read by Ray Data for training or inference, because Ray Data reads [Apache Parquet](/wiki/Apache_Parquet) files and [Apache Iceberg](/wiki/Apache_Iceberg) tables directly; see [Ray Data](/wiki/Ray_Data#Use_in_an_open_lakehouse).
+
+## See also
+
+- [Ray Data](/wiki/Ray_Data)
+- [Apache Spark](/wiki/Apache_Spark)
+- [Apache Spark vs Dask](/wiki/Apache_Spark_vs_Dask)
+- [Daft](/wiki/Daft)
+- [GPU acceleration in Spark](/wiki/GPU_acceleration_in_Spark)
+- [When to use Apache Spark](/wiki/When_to_use_Apache_Spark)
+
+## References
+
+<References />

@@ -1,0 +1,121 @@
+---
+title: DataFrame API vs Spark SQL
+description: In Apache Spark, the DataFrame API and SQL are two ways to write the same queries. Both are parsed into a logical plan, optimized by Catalyst and run by the same engine; they differ in syntax, in how queries are composed and parameterized, and in which features each exposes.
+categories: [Concepts, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/sql-programming-guide.md, docs/sql-getting-started.md, docs/sql-distributed-sql-engine.md, docs/sql-ref-syntax-qry-explain.md, docs/sql-pipe-syntax.md, docs/sql-ref-syntax-qry-select.md, python/docs/source/development/debugging.rst, python/pyspark/sql/session.py, python/pyspark/sql/dataframe.py, python/pyspark/sql/functions/builtin.py), the Spark 4.0.0 and 4.1.0 release notes, the SIGMOD 2015 Spark SQL paper, and EXPLAIN output from a PySpark 4.3.0 run of the example
+infobox:
+  type: concept
+  field: Query languages and APIs in Apache Spark
+  key_parts: SQL text, DataFrame methods, logical plan, Catalyst optimizer, temporary views, parameter markers
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[DataFrame](/wiki/DataFrame), [Catalyst optimizer](/wiki/Catalyst_optimizer), [Logical plan and physical plan](/wiki/Logical_plan_and_physical_plan), [Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>), [SQL pipe syntax](/wiki/SQL_pipe_syntax)"
+navbox: true
+---
+
+**DataFrame API vs Spark SQL** compares the two ways of writing structured queries in [Apache Spark](/wiki/Apache_Spark): calling [DataFrame](/wiki/DataFrame) methods such as `filter` and `groupBy` from Python, Scala, Java or R, or writing SQL text that Spark parses. Both are interfaces to the Spark SQL module, and the Spark documentation states that the same execution engine computes the result whichever API or language is used, so developers can switch between them per transformation.<Ref name="sqlguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-programming-guide.md" title="Spark SQL, DataFrames and Datasets Guide (docs/sql-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A SQL query run from a program returns a DataFrame, and a DataFrame can be queried with SQL through a temporary view, so most applications use both.<Ref name="started" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-getting-started.md" title="Getting Started (docs/sql-getting-started.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The differences are in syntax, composition, parameters and a few features that only one of the two exposes.
+
+## Is there a performance difference?
+
+The [Catalyst optimizer](/wiki/Catalyst_optimizer) starts from a relation that is either an abstract syntax tree from the SQL parser or a DataFrame object built with the API; in both cases it resolves the names, optimizes the logical plan and picks a physical plan in the same way.<Ref name="paper" url="https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf" title="Spark SQL: Relational Data Processing in Spark (SIGMOD 2015)" author="Michael Armbrust, Reynold S. Xin, Cheng Lian, Yin Huai, Davies Liu, Joseph K. Bradley, Xiangrui Meng, Tomer Kaftan, Michael J. Franklin, Ali Ghodsi, Matei Zaharia" publisher="ACM SIGMOD 2015" date="2015" accessDate="2026-12-15" /> Two equivalent queries therefore end in the same physical plan, which can be checked with `DataFrame.explain()` or the SQL `EXPLAIN` statement; see [Logical plan and physical plan](/wiki/Logical_plan_and_physical_plan).<Ref name="explain" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-syntax-qry-explain.md" title="EXPLAIN (docs/sql-ref-syntax-qry-explain.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+Differences in speed between two queries come from what they contain rather than from the interface. A Python [user-defined function](</wiki/User-defined_function_(Spark)>), for example, runs in Python worker processes on the executors whether SQL or the DataFrame API calls it.<Ref name="debug" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/development/debugging.rst" title="Debugging PySpark (python/docs/source/development/debugging.rst at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Differences
+
+| | DataFrame API | Spark SQL |
+|---|---|---|
+| **Written as** | Method calls in Python, Scala, Java or R<Ref name="sqlguide" /> | SQL text, passed to `spark.sql()`, the `spark-sql` command line, or the Thrift JDBC/ODBC server<Ref name="sqlguide" /><Ref name="engine" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-distributed-sql-engine.md" title="Distributed SQL Engine (docs/sql-distributed-sql-engine.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Result** | A DataFrame | A DataFrame when run from a program<Ref name="started" /> |
+| **Reaching tables** | `spark.read.table()`, file readers, or any DataFrame variable | Catalog tables, and DataFrames registered as temporary views<Ref name="started" /> |
+| **Parameters** | Values from host-language variables | Parameter markers bound through `spark.sql(..., args=...)`: named since Spark 3.4, positional since 3.5<Ref name="session" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/session.py" title="python/pyspark/sql/session.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Composition** | Functions, loops and variables of the host language | Subqueries, views and common table expressions,<Ref name="select" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-syntax-qry-select.md" title="SELECT (docs/sql-ref-syntax-qry-select.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> and the pipe syntax `\|>` added in Spark 4.0<Ref name="pipe" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-pipe-syntax.md" title="SQL Pipe Syntax (docs/sql-pipe-syntax.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Procedural logic** | The host language | [SQL scripting](/wiki/Spark_SQL_scripting), generally available and on by default since Spark 4.1.0<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Typed objects** | The typed [Dataset](</wiki/Dataset_(Spark)>) API in Scala and Java<Ref name="sqlguide" /> | None |
+| **Plan output** | `explain()`, with modes `simple`, `extended`, `codegen`, `cost` and `formatted`<Ref name="dataframe" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py" title="python/pyspark/sql/dataframe.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | `EXPLAIN [EXTENDED \| CODEGEN \| COST \| FORMATTED]`<Ref name="explain" /> |
+
+## Mixing the two
+
+The two interfaces meet in several places:
+
+- `spark.sql()` runs a SQL query and returns a DataFrame, which can be transformed further with DataFrame methods.<Ref name="started" />
+- `createOrReplaceTempView()` registers a DataFrame under a name that SQL can query. Temporary views belong to the session that created them; global temporary views live in the `global_temp` database until the application ends.<Ref name="started" />
+- `selectExpr()` accepts SQL expressions inside the DataFrame API, and `expr()` parses a SQL expression string into a `Column`.<Ref name="dataframe" /><Ref name="builtin" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/functions/builtin.py" title="python/pyspark/sql/functions/builtin.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+- In PySpark, `spark.sql()` also accepts keyword arguments, including DataFrames, which are substituted into the query text with Python's string formatter; the docstring marks this feature as experimental.<Ref name="session" />
+
+With [Spark Connect](/wiki/Spark_Connect), the timing of analysis differs: in classic Spark a temporary view referenced in `spark.sql()` is resolved immediately, while in Spark Connect it is analyzed lazily, so dropping or replacing the view afterwards can change the result.<Ref name="session" />
+
+## Example
+
+The same query in SQL, with a named parameter, and with the DataFrame API, tested on PySpark 4.3.0:
+
+```python
+from pyspark.sql import SparkSession, functions as F
+
+spark = SparkSession.builder.getOrCreate()
+orders = spark.createDataFrame(
+    [(1, "2026-12-01", 10.0), (1, "2026-12-02", -1.0), (2, "2026-12-01", 5.0)],
+    "customer_id INT, order_date STRING, amount DOUBLE",
+)
+orders.createOrReplaceTempView("orders")
+
+by_sql = spark.sql("""
+    SELECT customer_id, SUM(amount) AS total
+    FROM orders
+    WHERE amount > :min_amount
+    GROUP BY customer_id
+""", args={"min_amount": 0})
+
+by_api = (
+    orders.where(F.col("amount") > 0)
+          .groupBy("customer_id")
+          .agg(F.sum("amount").alias("total"))
+)
+
+by_sql.explain()
+by_api.explain()
+```
+
+Both `explain()` calls print the same physical plan (expression IDs and plan IDs can differ between runs):
+
+```text
+== Physical Plan ==
+AdaptiveSparkPlan isFinalPlan=false
++- HashAggregate(keys=[customer_id#0], functions=[sum(amount#2)])
+   +- Exchange hashpartitioning(customer_id#0, 200), ENSURE_REQUIREMENTS, [plan_id=22]
+      +- HashAggregate(keys=[customer_id#0], functions=[partial_sum(amount#2)])
+         +- Project [customer_id#0, amount#2]
+            +- Filter (isnotnull(amount#2) AND (amount#2 > 0.0))
+               +- Scan ExistingRDD[customer_id#0,order_date#1,amount#2]
+```
+
+The same query in [SQL pipe syntax](/wiki/SQL_pipe_syntax), which reads top to bottom like a DataFrame chain:
+
+```sql
+FROM orders
+|> WHERE amount > 0
+|> AGGREGATE SUM(amount) AS total GROUP BY customer_id
+```
+
+## Choosing between them
+
+Because the engine is shared, the choice is about who writes and maintains the code:
+
+- **SQL** can be run from other clients over JDBC/ODBC through the [Spark Thrift Server](/wiki/Spark_Thrift_Server), and from the `spark-sql` command line, without a program.<Ref name="engine" />
+- **The DataFrame API** lets a query be built with the functions, loops and tests of a programming language, and in Scala and Java it extends to typed Datasets.<Ref name="sqlguide" />
+- **Both** are available in the same session, so a pipeline can define some steps in SQL and others with DataFrames.<Ref name="started" />
+
+## See also
+
+- [DataFrame](/wiki/DataFrame)
+- [Catalyst optimizer](/wiki/Catalyst_optimizer)
+- [Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>)
+- [SQL pipe syntax](/wiki/SQL_pipe_syntax)
+- [RDD vs DataFrame vs Dataset](/wiki/RDD_vs_DataFrame_vs_Dataset)
+- [Scala vs PySpark](/wiki/Scala_vs_PySpark)
+- [DuckDB SQL vs Spark SQL](/wiki/DuckDB_SQL_vs_Spark_SQL)
+
+## References
+
+<References />

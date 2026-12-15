@@ -1,0 +1,99 @@
+---
+title: Parquet and DuckDB vs a lakehouse
+description: A comparison of querying a directory of Parquet files with DuckDB and keeping the same data as tables in an open table format with a catalog, covering commits, schema changes, row-level changes, history and access by other engines, with DuckLake as a third option.
+categories: [Concepts, Table formats, File formats, Query engines, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the DuckDB 2.0 documentation (Parquet overview, combining schemas, Hive partitioning, partitioned writes, lakehouse formats support matrix, iceberg extension overview) and the duckdb/duckdb v2.0.1 release; the parquet-format README at apache-parquet-format-2.14.0; the Iceberg table spec at apache-iceberg-1.12.0; the Delta Lake PROTOCOL.md at v4.5.0; the DuckLake 1.1 specification introduction, the ducklake.select home page, the guide to choosing a catalog database, the DuckLake 1.0 announcement and the DuckLake manifesto
+infobox:
+  type: concept
+  field: Data storage, query engines
+  key_parts: Parquet files, directory layout, table metadata, catalog, snapshots, commits
+  implementations: "[DuckDB](/wiki/DuckDB), [Apache Parquet](/wiki/Apache_Parquet), [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake), [DuckLake](/wiki/DuckLake)"
+  related: "[File format vs table format](/wiki/File_format_vs_table_format), [Open lakehouse](/wiki/Open_lakehouse), [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing), [Criticism of the lakehouse architecture](/wiki/Criticism_of_the_lakehouse_architecture)"
+navbox: true
+---
+
+**Parquet and DuckDB vs a lakehouse** compares two ways of keeping analytical data in open files: a directory of [Apache Parquet](/wiki/Apache_Parquet) files queried directly with [DuckDB](/wiki/DuckDB), and tables in an [open table format](/wiki/Open_table_format) such as [Apache Iceberg](/wiki/Apache_Iceberg) or [Delta Lake](/wiki/Delta_Lake), registered in a [data catalog](/wiki/Data_catalog). DuckDB reads a set of Parquet files as one table and writes Hive-partitioned directories, with no other component;<Ref name="dpq" url="https://duckdb.org/docs/2.0/data/parquet/overview" title="Reading and Writing Parquet Files (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /><Ref name="dpw" url="https://duckdb.org/docs/2.0/data/partitioning/partitioned_writes" title="Partitioned Writes (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> a table format adds metadata that lists exactly which files make up each version of a table, so that changes are committed atomically and several engines can share one consistent copy.<Ref name="icespec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> [DuckLake](/wiki/DuckLake) is a third design, in which a SQL database holds the table metadata and the data stays in Parquet files.<Ref name="dlspec" url="https://ducklake.select/docs/stable/specification/introduction.html" title="Specification: Introduction (DuckLake 1.1)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> All three store the rows in Parquet; they differ in the metadata around the files.
+
+## What plain Parquet files with DuckDB provide
+
+A Parquet file is self-describing: its footer, written after the data so that a file can be written in one pass, holds the schema and the location of every column chunk.<Ref name="pqreadme" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/README.md" title="parquet-format README (2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> DuckDB builds a table out of many such files at query time:
+
+- **Many files as one table.** `read_parquet` accepts a list of files, a directory or a glob such as `'test/*.parquet'`, and the `filename` column records which file each row came from.<Ref name="dpq" />
+- **Partitioned layouts.** With `hive_partitioning = true`, DuckDB reads partition values from `key=value` directory names; `COPY ... TO` with `PARTITION_BY` writes such a directory tree, with one file per thread in each directory.<Ref name="dhive" url="https://duckdb.org/docs/2.0/data/partitioning/hive_partitioning" title="Hive Partitioning (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /><Ref name="dpw" /> See [Hive-style partitioning](/wiki/Hive-style_partitioning).
+- **Files with different schemas.** By default DuckDB takes the schema of the first file and matches later files to it by column name: columns missing from the first file are dropped, and a later file that lacks one of the first file's columns raises an error. `union_by_name = true` builds the schema from all files instead.<Ref name="dschema" url="https://duckdb.org/docs/2.0/data/multiple_files/combining_schemas" title="Combining Schemas (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" />
+- **Pruning.** DuckDB pushes filters and projections into Parquet scans.<Ref name="dpq" />
+
+In this setup the "table" is whatever files match the path when a query runs. Nothing records which files belong to a given version of the dataset, so the state of the table is the state of the directory.
+
+## What a table format and catalog add
+
+A table format replaces "the files in this directory" with an explicit list. The Iceberg specification says the format tracks individual data files instead of directories, so that writers can create files in place and add them to the table only in an explicit commit.<Ref name="icespec" /> From that list follow the features that a directory of files lacks:
+
+- **Atomic commits and isolation.** Every change to an Iceberg table writes a new metadata file and replaces the old one with an atomic swap. The specification's goals are that readers always use a committed snapshot, that writes which add and remove files are never partially visible, and that readers take no locks.<Ref name="icespec" /> Delta Lake specifies serializable writes by several concurrent writers and snapshot isolation for readers.<Ref name="delta" url="https://github.com/delta-io/delta/blob/v4.5.0/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> See [optimistic concurrency control](/wiki/Optimistic_concurrency_control).
+- **Snapshots and history.** The Iceberg table metadata keeps snapshots of the table's contents, each of which gives the full set of data files at one point in time;<Ref name="icespec" /> engines use them for [time travel](</wiki/Time_travel_(SQL)>). A Delta table has a single serial history of numbered versions.<Ref name="delta" />
+- **Schema and partition evolution.** Iceberg supports adding, dropping, reordering and renaming columns, including nested ones, and changing the partition scheme of an existing table.<Ref name="icespec" /> See [schema evolution](/wiki/Schema_evolution).
+- **Row-level changes.** Iceberg format version 2 added row-level updates and deletes on immutable data files, through delete files; version 3 added [deletion vectors](/wiki/Deletion_vector).<Ref name="icespec" /> See [copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read).
+- **A shared name.** A catalog maps a table name to its current metadata, so every engine that uses the catalog resolves the same table to the same snapshot. DuckDB's `iceberg` extension, for example, can read a single Iceberg table straight from its metadata, read-only and without a catalog, but writes only through an attached [Iceberg REST catalog](/wiki/Iceberg_REST_catalog).<Ref name="dice" url="https://duckdb.org/docs/2.0/core_extensions/iceberg/overview" title="Iceberg Extension (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" />
+
+## Comparison
+
+| | Parquet files queried with DuckDB | Table format and catalog (Iceberg, Delta Lake) | DuckLake |
+|---|---|---|---|
+| **Data files** | Parquet<Ref name="dpq" /> | Parquet (Iceberg also allows Avro and ORC)<Ref name="icespec" /><Ref name="delta" /> | Parquet<Ref name="dlspec" /> |
+| **What defines the table** | The files that match a path or glob when the query runs<Ref name="dpq" /> | Metadata that lists the table's data files<Ref name="icespec" /> | Rows in SQL tables in a catalog database<Ref name="dlspec" /> |
+| **Extra components** | None | A catalog, such as an Iceberg REST catalog; DuckDB writes Iceberg tables only through one<Ref name="dice" /> | A database with transactions and primary keys, such as DuckDB, SQLite or PostgreSQL<Ref name="dlspec" /><Ref name="dlchoose" url="https://ducklake.select/docs/stable/duckdb/usage/choosing_a_catalog_database.html" title="Choosing a Catalog Database (DuckLake)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> |
+| **Atomic commits** | None; in the DuckLake authors' description, changes beyond appends needed custom scripts without transactional guarantees<Ref name="manifesto" url="https://ducklake.select/manifesto/" title="The DuckLake Manifesto: SQL as a Lakehouse Format" author="Mark Raasveldt and Hannes Mühleisen" publisher="DuckDB Foundation" accessDate="2026-12-15" /> | Yes, by an atomic metadata swap or a log entry<Ref name="icespec" /><Ref name="delta" /> | Yes, one SQL transaction per change, across several tables<Ref name="dlhome" url="https://ducklake.select/" title="DuckLake: a lakehouse format built on SQL" publisher="DuckDB Foundation" accessDate="2026-12-15" /><Ref name="manifesto" /> |
+| **History and time travel** | The current files only | Snapshots or versions<Ref name="icespec" /><Ref name="delta" /> | Snapshots and time travel<Ref name="dlhome" /> |
+| **Schema changes** | Reconciled at read time, by name or with `union_by_name`<Ref name="dschema" /> | Add, drop, reorder and rename columns in metadata<Ref name="icespec" /> | Schema evolution<Ref name="dlhome" /> |
+| **Updates and deletes** | No row-level operations on the files; DuckDB writes Parquet with `COPY ... TO`<Ref name="dpq" /> | Row-level, with delete files or deletion vectors<Ref name="icespec" /> | Supported by DuckDB's `ducklake` extension<Ref name="dlake" url="https://duckdb.org/docs/2.0/lakehouse_formats" title="Lakehouse Formats (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> |
+| **Other engines** | Any engine with a Parquet reader can read the files, without a shared view of which files are current | Engines that implement the format, through a shared catalog | Clients for DuckDB, Apache DataFusion, Apache Spark, Trino and pandas<Ref name="dl10" url="https://ducklake.select/2026/04/13/ducklake-10/" title="DuckLake 1.0: The Lakehouse Format Built on SQL Reaches Production-Readiness" publisher="DuckDB Foundation" date="2026-04-13" accessDate="2026-12-15" /> |
+
+## DuckDB's support for each format
+
+DuckDB 2.0 reads and writes Iceberg, Delta Lake, Lance and DuckLake tables through core extensions, and its documentation publishes a matrix of the operations each supports:<Ref name="dlake" />
+
+| Operation in DuckDB 2.0 | `ducklake` | `iceberg` | `delta` |
+|---|---|---|---|
+| Read, write, create table | Yes | Yes | Yes |
+| Deletes, updates, upserts | Yes | Yes | No |
+| Add or drop columns, rename columns | Yes | Yes | No |
+| Compaction and maintenance | Yes | Yes | No |
+| Time travel | Yes | Yes | Yes |
+| Query table changes | Yes | No | No |
+| Attach to a catalog | Yes | Yes | Through the `unity_catalog` extension |
+
+The `delta` extension is built on the delta-kernel-rs project, while the `iceberg` extension implements the format natively without third-party Iceberg libraries.<Ref name="dlake" />
+
+## DuckLake as a third option
+
+DuckLake keeps the Parquet data files of a lakehouse but stores all metadata in a SQL database instead of in JSON and Avro files next to the data. Its specification requires a catalog database that supports transactions and primary key constraints as defined by SQL-92, and Parquet files on object, block or file storage.<Ref name="dlspec" /> The DuckLake documentation suggests DuckDB as the catalog database for a single local client, SQLite for several local clients and PostgreSQL for a multi-user setup with remote clients.<Ref name="dlchoose" />
+
+The DuckLake authors, Mark Raasveldt and Hannes Mühleisen, describe the problem DuckLake addresses this way: appends to a plain Parquet data lake "worked pretty well by just dropping more files into a folder", but other changes needed custom scripts without transactional guarantees, and Iceberg and Delta Lake were the response. Their argument is that deployments of those formats added a catalog backed by a database anyway, so the rest of the metadata can live in that database too.<Ref name="manifesto" /> The argument is theirs; [Criticism of the lakehouse architecture](/wiki/Criticism_of_the_lakehouse_architecture) sets it beside other views.
+
+## Choosing between them
+
+The comparison above reduces to a few questions about the data rather than its size:
+
+- **Does the data only grow?** Appends are the case that the DuckLake authors describe as working "pretty well" with plain files.<Ref name="manifesto" /> Updates, deletes and late corrections are the case table formats and DuckLake were designed for: they commit row-level changes atomically.<Ref name="icespec" /><Ref name="dlhome" />
+- **Does anyone need an earlier version?** Snapshots and time travel exist only where metadata records versions.<Ref name="icespec" />
+- **Does the schema change?** With plain files the reader reconciles schemas on every query; a table format records each change once.<Ref name="dschema" /><Ref name="icespec" />
+- **How many engines and writers share the data?** A table registered in a catalog gives every engine that uses the catalog the same current snapshot. DuckLake's reach depends on its clients, listed in the table above.<Ref name="dl10" /> Iceberg and Delta Lake both have connectors for [Apache Spark](/wiki/Apache_Spark)<Ref url="https://iceberg.apache.org/docs/latest/spark-getting-started/" title="Getting Started (Spark)" publisher="Apache Iceberg" accessDate="2026-12-15" /><Ref url="https://docs.delta.io/quick-start/" title="Quickstart" publisher="Delta Lake" accessDate="2026-12-15" /> and [Trino](/wiki/Trino).<Ref url="https://trino.io/docs/current/connector.html" title="Connectors" publisher="Trino" accessDate="2026-12-15" />
+- **What can be operated?** Plain files need no service. Iceberg and Delta Lake usually add a catalog service; DuckLake adds a SQL database.<Ref name="dlspec" />
+
+All three keep the data in Parquet, and DuckLake describes its Parquet files as compatible with Iceberg.<Ref name="dlhome" /> See [File format vs table format](/wiki/File_format_vs_table_format) for the general distinction and [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing) for the engine side of the choice.
+
+## See also
+
+- [File format vs table format](/wiki/File_format_vs_table_format)
+- [DuckLake](/wiki/DuckLake)
+- [Open lakehouse](/wiki/Open_lakehouse)
+- [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse)
+- [Criticism of the lakehouse architecture](/wiki/Criticism_of_the_lakehouse_architecture)
+- [DuckDB SQL vs Spark SQL](/wiki/DuckDB_SQL_vs_Spark_SQL)
+- [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data)
+
+## References
+
+<References />

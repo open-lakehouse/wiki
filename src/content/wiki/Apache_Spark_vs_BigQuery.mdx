@@ -1,0 +1,92 @@
+---
+title: Apache Spark vs BigQuery
+description: Apache Spark is an open source distributed engine that runs on clusters its users deploy or rent; BigQuery is a serverless, fully managed Google Cloud data platform queried mainly with SQL. They overlap for analytics, and Google Cloud also runs Spark against BigQuery data.
+categories: [Concepts, Query engines, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Apache Spark 4.3.0 documentation (overview, cluster overview, Spark Connect overview) and LICENSE at the v4.3.0 tag; the BigQuery documentation (overview, pricing, Apache Iceberg managed tables, stored procedures for Apache Spark, BigQuery DataFrames); the Managed Service for Apache Spark serverless overview and runtime 2.2, 3.0 and 4.0 pages; the GoogleCloudDataproc/spark-bigquery-connector README and LICENSE
+infobox:
+  type: concept
+  field: Query engines, data warehousing
+  key_parts: Software vs managed service, architecture, languages, pricing model, table formats, connectors
+  implementations: "[Apache Spark](/wiki/Apache_Spark), [BigQuery](/wiki/BigQuery)"
+  related: "[Apache Spark vs Snowflake](/wiki/Apache_Spark_vs_Snowflake), [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse), [Data warehouse](/wiki/Data_warehouse), [Spark Connect](/wiki/Spark_Connect)"
+navbox: true
+---
+
+**Apache Spark vs BigQuery** compares [Apache Spark](/wiki/Apache_Spark), an open source engine for large-scale data processing, with [BigQuery](/wiki/BigQuery), Google Cloud's managed data platform. Spark is software under the Apache License 2.0 that its users run on a cluster manager of their choice or rent as a managed service; BigQuery is a serverless service whose storage and compute Google operates, queried mainly with SQL.<Ref name="sparkidx" url="https://spark.apache.org/docs/4.3.0/" title="Spark Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="bqintro" url="https://docs.cloud.google.com/bigquery/docs/introduction" title="BigQuery overview" publisher="Google Cloud" accessDate="2026-12-15" /> The two overlap for SQL analytics and batch transformation, and they are also combined: Google Cloud runs Spark against BigQuery tables through a connector, Spark stored procedures and [Apache Iceberg](/wiki/Apache_Iceberg) tables.<Ref name="sparkproc" url="https://docs.cloud.google.com/bigquery/docs/spark-procedures" title="Work with stored procedures for Apache Spark" publisher="Google Cloud" accessDate="2026-12-15" />
+
+## Differences
+
+| | Apache Spark 4.3 | BigQuery |
+|---|---|---|
+| **What it is** | A "unified analytics engine for large-scale data processing"<Ref name="sparkidx" /> | A "fully managed, AI-ready data platform" with a serverless architecture<Ref name="bqintro" /> |
+| **License** | Apache License 2.0<Ref name="slicense" url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (apache/spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | A Google Cloud service; its BigQuery DataFrames client library is open source under Apache 2.0<Ref name="bqdf" url="https://docs.cloud.google.com/bigquery/docs/bigquery-dataframes-introduction" title="Introduction to BigQuery DataFrames" publisher="Google Cloud" accessDate="2026-12-15" /> |
+| **Where it runs** | One machine, or a cluster under Spark's standalone manager, Hadoop YARN or Kubernetes<Ref name="cluster" url="https://spark.apache.org/docs/4.3.0/cluster-overview.html" title="Cluster Mode Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />; also offered as managed services by cloud vendors | Google Cloud; Google's engineering team handles updates and maintenance, and users do not provision or scale resources<Ref name="bqintro" /> |
+| **Architecture** | A driver plans the work and sends tasks to executor processes obtained from the cluster manager<Ref name="cluster" /> | A storage layer and a compute layer that scale independently, connected by Google's network<Ref name="bqintro" /> |
+| **Storage** | None of its own; reads and writes files and tables in external storage, such as object storage | Managed columnar storage with ACID transaction semantics, replicated across locations; external tables and federated queries for data outside it<Ref name="bqintro" /> |
+| **Languages** | SQL and DataFrames in Python, Scala and Java (R is deprecated)<Ref name="sparkidx" /> | GoogleSQL, a pandas-compatible Python API (BigQuery DataFrames), and client libraries for Python, Java, JavaScript and Go<Ref name="bqintro" /><Ref name="sparkproc" /> |
+| **Other workloads** | [Structured Streaming](/wiki/Structured_Streaming), MLlib, GraphX<Ref name="sparkidx" /> | Streaming ingestion with the Storage Write API, BigQuery ML, geospatial analysis<Ref name="bqintro" /> |
+| **Cost model** | Software at no charge; cost is the infrastructure or managed service it runs on | On-demand compute billed per TiB processed (the first 1 TiB per month free), or capacity billed per slot-hour; storage billed separately<Ref name="bqprice" url="https://cloud.google.com/bigquery/pricing" title="BigQuery pricing" publisher="Google Cloud" accessDate="2026-12-15" /> |
+| **Open table formats** | Iceberg, [Delta Lake](/wiki/Delta_Lake) and others through connectors | Iceberg managed tables in a user-owned Cloud Storage bucket, with exported Iceberg V2 snapshots for other engines<Ref name="bqice" url="https://docs.cloud.google.com/bigquery/docs/iceberg-tables" title="Apache Iceberg managed tables" publisher="Google Cloud" accessDate="2026-12-15" /> |
+
+## How they differ in architecture
+
+Spark leaves storage and infrastructure to its user. A Spark application is a driver plus executor processes that a cluster manager allocates, and each application keeps its own executors for its lifetime.<Ref name="cluster" /> The same program can run on a laptop or on a cluster, and the user chooses the machines, the storage and the catalog. See [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing).
+
+BigQuery separates a storage layer, which ingests and optimizes data, from a compute layer that runs analytics, and Google operates both. Its documentation describes this separation as what lets it run as a fully managed serverless data warehouse with no resources to provision.<Ref name="bqintro" /> BigQuery stores loaded data in a columnar format, and loads files in formats that include Avro, Parquet, ORC, CSV and JSON.<Ref name="bqintro" />
+
+## How the pricing models differ
+
+BigQuery has two compute pricing models. On-demand pricing charges for the bytes each query processes, with the first 1 TiB per month free; capacity pricing charges for slots (virtual CPUs) over time, through BigQuery editions, an autoscaler or slot commitments.<Ref name="bqprice" /> Storage is billed separately.<Ref name="bqprice" />
+
+Apache Spark has no license fee. A Spark job costs what the machines or the managed Spark service under it cost, which depends on how the cluster is sized and how long it runs.
+
+## Using Spark with BigQuery
+
+Google Cloud supports several ways to run Spark on BigQuery data:
+
+- **Spark BigQuery connector.** An open source Spark data source, under the Apache License 2.0, that reads BigQuery tables into Spark DataFrames and writes DataFrames back.<Ref name="sbc" url="https://github.com/GoogleCloudDataproc/spark-bigquery-connector" title="GoogleCloudDataproc/spark-bigquery-connector" publisher="GitHub" accessDate="2026-12-15" /> It reads through the BigQuery Storage API, which streams rows over gRPC in Arrow or Avro format and supports column selection and predicate pushdown; filters on nested fields are not pushed down.<Ref name="sbc" /> Writes use the Storage Write API (`writeMethod` set to `direct`) or stage files in Cloud Storage first.<Ref name="sbc" />
+- **Stored procedures for Apache Spark.** A BigQuery stored procedure with `engine="SPARK"` runs PySpark, Java or Scala code and is called from GoogleSQL.<Ref name="sparkproc" /> These procedures are billed at the BigQuery Enterprise edition pay-as-you-go rate whatever pricing model the project uses, do not use reservations or commitments, and have no free tier.<Ref name="sparkproc" /> Documented limitations include output parameters for PySpark only and, for Hive metastores, only Dataproc Metastore over gRPC.<Ref name="sparkproc" />
+- **Managed Service for Apache Spark.** Google's managed Spark service, the new name for Dataproc on Compute Engine and Google Cloud Serverless for Apache Spark, runs batch workloads and interactive sessions, including Spark Connect sessions from BigQuery Studio notebooks.<Ref name="rt40" url="https://docs.cloud.google.com/managed-spark/docs/concepts/versions/spark-runtime-4.0" title="Managed Service for Apache Spark runtime 4.0" publisher="Google Cloud" accessDate="2026-12-15" /><Ref name="mss" url="https://docs.cloud.google.com/managed-spark/docs/serverless-overview" title="Managed Service for Apache Spark serverless overview" publisher="Google Cloud" accessDate="2026-12-15" />
+- **Iceberg managed tables.** BigQuery writes these tables as Parquet files in the user's bucket and exports Iceberg V2 snapshots that Spark can read with the Iceberg Spark runtime. Google warns that changing the data files outside BigQuery can cause query failure or data loss.<Ref name="bqice" />
+
+## Spark versions in Google's managed runtimes
+
+The Apache Spark version under a managed runtime is not the runtime's own version number. In Google's serverless runtimes, for example, runtime 2.2 (the default) contains Apache Spark 3.5.3, runtime 3.0 contains Spark 4.0.2 and runtime 4.0 contains Spark 4.2.0, according to the release tables on 15 December 2026.<Ref name="rt22" url="https://docs.cloud.google.com/managed-spark/docs/concepts/versions/spark-runtime-2.2" title="Managed Service for Apache Spark runtime 2.2" publisher="Google Cloud" accessDate="2026-12-15" /><Ref name="rt30" url="https://docs.cloud.google.com/managed-spark/docs/concepts/versions/spark-runtime-3.0" title="Managed Service for Apache Spark runtime 3.0" publisher="Google Cloud" accessDate="2026-12-15" /><Ref name="rt40" /><Ref name="rtver" url="https://docs.cloud.google.com/managed-spark/docs/concepts/versions/serverless-versions" title="Managed Service for Apache Spark runtime versions" publisher="Google Cloud" accessDate="2026-12-15" /> The latest Apache Spark release at that date was 4.3.0.<Ref name="news" url="https://spark.apache.org/news/" title="Spark News" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Runtime 4.0 also changes defaults, such as running premium-tier batch workloads on Google's Lightning Engine and using a Lakehouse runtime catalog as the default Spark catalog.<Ref name="rt40" />
+
+[Spark Matrix](https://openlakehouse.io/spark-matrix) is an open dataset that compares Apache Spark features across managed Spark platforms, including Google Cloud, with each cell traced to the Apache Spark source or a vendor statement; its [comparison table](https://openlakehouse.io/spark-matrix/table) shows which Spark version and features each platform documents.
+
+## Example
+
+Read a BigQuery public table into Spark with the connector and aggregate it in Spark. The table, its `word` and `word_count` columns and the `format("bigquery")` call are from the connector's README.<Ref name="sbc" />
+
+```python
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+
+spark = SparkSession.builder.appName("bq-example").getOrCreate()
+
+words = spark.read.format("bigquery").load("bigquery-public-data.samples.shakespeare")
+top = (words.groupBy("word")
+            .agg(F.sum("word_count").alias("total"))
+            .orderBy(F.desc("total"))
+            .limit(10))
+top.show()
+```
+
+The connector JAR must be on the classpath; the README lists one build per Spark version, from Spark 2.4 to Spark 4.2, with release 0.46.2 for Spark 3.1 and later.<Ref name="sbc" />
+
+## See also
+
+- [Apache Spark](/wiki/Apache_Spark)
+- [Apache Spark vs Snowflake](/wiki/Apache_Spark_vs_Snowflake)
+- [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse)
+- [When to use Apache Spark](/wiki/When_to_use_Apache_Spark)
+- [Limitations of Apache Spark](/wiki/Limitations_of_Apache_Spark)
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Matrix](https://openlakehouse.io/spark-matrix), an open dataset comparing Apache Spark features across managed Spark platforms
+
+## References
+
+<References />
