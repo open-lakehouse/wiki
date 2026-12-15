@@ -1,0 +1,91 @@
+---
+title: Criticism of the lakehouse architecture
+description: Published criticism of the lakehouse architecture, covering commit latency, single-table transactions, metadata overhead, small changes, statistics and data size, with the responses and alternative designs proposed by its authors and critics.
+categories: [Concepts, Table formats]
+verified:
+  date: "2026-12-15"
+  against: Armbrust, Ghodsi, Xin and Zaharia (CIDR 2021); Jain, Kraft, Power, Das, Stoica and Zaharia (CIDR 2023); Stonebraker and Pavlo, "What Goes Around Comes Around... And Around..." (SIGMOD Record, June 2024); the DuckLake manifesto, home page and release calendar; Jordan Tigani, "Big Data is Dead" (MotherDuck blog, 7 February 2023)
+infobox:
+  type: concept
+  field: Data management, analytics
+  key_parts: Commit latency, transaction scope, metadata layout, small changes, statistics, governance, data size
+  related: "[Open lakehouse](/wiki/Open_lakehouse), [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse), [Open table format](/wiki/Open_table_format), [DuckLake](/wiki/DuckLake), [Parquet and DuckDB vs a lakehouse](/wiki/Parquet_and_DuckDB_vs_a_lakehouse)"
+navbox: true
+---
+
+**Criticism of the lakehouse architecture** is the published debate about the [lakehouse](/wiki/Open_lakehouse) design, in which warehouse features such as ACID transactions and versioning are added to open files on low-cost object storage. The objections in the literature concern the latency of committing through object storage, transactions limited to one table, the number of metadata files and services involved, the cost of small and frequent changes, missing statistics, and whether most organizations have enough data to need the design. Several of them come from the lakehouse's own authors, who listed them as open research questions,<Ref name="cidr" url="https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf" title="Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics" author="Michael Armbrust, Ali Ghodsi, Reynold Xin, Matei Zaharia" publisher="CIDR 2021" date="2021-01" accessDate="2026-12-15" /> and others from designers of alternative systems such as [DuckLake](/wiki/DuckLake).<Ref name="manifesto" url="https://ducklake.select/manifesto/" title="The DuckLake Manifesto: SQL as a Lakehouse Format" author="Mark Raasveldt and Hannes Mühleisen" publisher="DuckDB Foundation" accessDate="2026-12-15" /> On whether the architecture is still relevant, database researchers Michael Stonebraker and Andrew Pavlo wrote in 2024 that cloud object storage with open-source formats "will be the OLAP DBMS archetype for the next ten years".<Ref name="wgac" url="https://db.cs.cmu.edu/papers/2024/whatgoesaround-sigmodrec2024.pdf" title="What Goes Around Comes Around... And Around..." author="Michael Stonebraker, Andrew Pavlo" publisher="SIGMOD Record 53(2)" date="2024-06" accessDate="2026-12-15" />
+
+## Background
+
+The CIDR 2021 paper by Michael Armbrust, Ali Ghodsi, Reynold Xin and Matei Zaharia defined a lakehouse as a data management system on low-cost, directly accessible storage that also provides analytical database features such as ACID transactions, data versioning, auditing, indexing, caching and query optimization. It proposed the design as a replacement for the two-tier architecture of a [data lake](/wiki/Data_lake) plus a [data warehouse](/wiki/Data_warehouse).<Ref name="cidr" /> In practice the transactional layer is an [open table format](/wiki/Open_table_format) such as [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) or [Apache Hudi](/wiki/Apache_Hudi). [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse) compares the two designs; this page collects the criticism.
+
+## Criticisms
+
+### Commit latency and transaction rate
+
+The CIDR 2021 authors wrote that they designed Delta Lake to keep its transaction log in the same object store as the data, to avoid running a separate storage system, but that this "limits the rate of transactions/second it can support due to object stores' high latency", and that a faster metadata store may be preferable in some cases.<Ref name="cidr" />
+
+A 2023 study of Delta Lake, Hudi and Iceberg by Paras Jain, Peter Kraft, Conor Power, Tathagata Das, Ion Stoica and Matei Zaharia listed high write throughput under concurrency as an open question: lakehouse systems must write to the object store to update metadata on every write, and the object store's latency, which the authors give as often above 50 ms, limits the number of write queries per second.<Ref name="lhbench" url="https://www.cidrdb.org/cidr2023/papers/p92-jain.pdf" title="Analyzing and Comparing Lakehouse Storage Systems" author="Paras Jain, Peter Kraft, Conor Power, Tathagata Das, Ion Stoica, Matei Zaharia" publisher="CIDR 2023" date="2023-01" accessDate="2026-12-15" /> The same paper notes the trade-off in coordinating transactions: going only through the object store needs fewer services, while an external service such as the [Hive Metastore](/wiki/Hive_Metastore) can have lower latency but adds operational dependencies.<Ref name="lhbench" />
+
+### Transactions on one table at a time
+
+The CIDR 2021 paper stated that Delta Lake, Iceberg and Hudi supported transactions on only one table at a time, and that it should be possible to extend them to cross-table transactions.<Ref name="cidr" /> A data warehouse engine, which owns all its tables, can commit across tables in one transaction.
+
+### Metadata files and small changes
+
+The DuckLake manifesto, by Mark Raasveldt and Hannes Mühleisen of the [DuckDB](/wiki/DuckDB) project, published with DuckLake's first specification in May 2025,<Ref name="calendar" url="https://ducklake.select/release_calendar.html" title="Release Calendar" publisher="DuckDB Foundation" accessDate="2026-12-15" /> argues that Iceberg and Delta Lake were designed to work without a database and made compromises for it. Its examples are that every Iceberg root metadata file contains all existing snapshots, so each change writes a new file with the complete history, and that metadata has to be batched into two layers of manifest files to avoid many small files on object storage.<Ref name="manifesto" /> The authors call small changes to data "a largely unsolved problem that requires complex cleanup procedures", and they write that reading the smallest table needs many sequential HTTP requests through catalog and file metadata, which sets a lower bound on read and commit latency.<Ref name="manifesto" /> See [small files problem](/wiki/Small_files_problem).
+
+The manifesto's central claim is that deployments of these formats added a catalog service backed by a database anyway, to update the current version of each table atomically, but kept the rest of the metadata in files.<Ref name="manifesto" />
+
+### Statistics and query optimization
+
+Stonebraker and Pavlo write that data lakes add problems for query optimization: a data lake system may have no statistics at all on newly ingested files, so they consider adaptive query processing, which changes plans during execution, imperative in the cloud.<Ref name="wgac" /> See [Adaptive Query Execution](/wiki/Adaptive_Query_Execution) for one implementation.
+
+### Governance of the underlying lake
+
+Stonebraker and Pavlo describe a data lake that lets any application write arbitrary files into a central repository without governance as "a recipe for integrity, discovery, and versioning problems". In their account, lakehouses and table formats are the response: they help with metadata, caching and indexing, and transactional middleware such as Delta Lake, Iceberg and Hudi makes lakehouses "look more like a traditional data warehouse".<Ref name="wgac" />
+
+### SQL performance
+
+The CIDR 2021 authors named SQL performance as perhaps the largest technical question for the approach: how to match state-of-the-art warehouse performance while giving up control of the storage format.<Ref name="cidr" /> The 2023 study measured differences between the three table formats and identified design trade-offs, such as Iceberg planning queries on a single node while Delta Lake and Hudi can plan with a distributed job, which can speed up very large tables but add latency for small ones.<Ref name="lhbench" />
+
+### Data size
+
+Jordan Tigani, writing on the MotherDuck blog in February 2023 and drawing on his time working on BigQuery, argued that most organizations do not have "big data": in his account the "vast majority" of BigQuery customers stored less than a terabyte, and 90% of queries from customers spending more than $1,000 a year processed less than 100 MB.<Ref name="tigani" url="https://motherduck.com/blog/big-data-is-dead/" title="Big Data is Dead" author="Jordan Tigani" publisher="MotherDuck" date="2023-02-07" accessDate="2026-12-15" /> He described many data lakes as "giant, messy swamps where no one really knows what they hold".<Ref name="tigani" /> The post is about data size and distributed systems in general rather than lakehouses in particular; [When to use Apache Spark](/wiki/When_to_use_Apache_Spark) and [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing) cover that question.
+
+## Summary
+
+| Criticism | Raised by | Response or alternative described in the sources |
+|---|---|---|
+| Object-store commits limit transactions per second | CIDR 2021 authors;<Ref name="cidr" /> Jain et al., 2023<Ref name="lhbench" /> | A faster metadata store, at the cost of another service;<Ref name="cidr" /><Ref name="lhbench" /> DuckLake commits in a SQL database<Ref name="manifesto" /> |
+| Transactions limited to one table | CIDR 2021 authors<Ref name="cidr" /> | Cross-table transactions as future work;<Ref name="cidr" /> DuckLake supports multi-table transactions<Ref name="dlhome" url="https://ducklake.select/" title="DuckLake: a lakehouse format built on SQL" publisher="DuckDB Foundation" accessDate="2026-12-15" /> |
+| Many metadata files; small changes are costly | Raasveldt and Mühleisen<Ref name="manifesto" /> | DuckLake keeps all metadata in a database and can inline small changes there<Ref name="manifesto" /> |
+| Missing statistics on new files | Stonebraker and Pavlo<Ref name="wgac" /> | Adaptive query processing<Ref name="wgac" /> |
+| Ungoverned data lakes | Stonebraker and Pavlo<Ref name="wgac" /> | Lakehouse metadata and table formats<Ref name="wgac" /> |
+| SQL performance compared with warehouses | CIDR 2021 authors<Ref name="cidr" /> | Caching of hot data and layout optimization of cold data<Ref name="cidr" /> |
+| Most organizations have small data | Tigani<Ref name="tigani" /> | Not addressed by the lakehouse papers cited here |
+
+## Responses
+
+The CIDR 2021 authors considered an alternative, a parallel serving layer in front of a data warehouse for advanced analytics, and wrote that they expected it to be more expensive, harder to manage and likely slower than direct access to object storage. They also gave governance reasons for open formats: organizations that must search, delete or reprocess old data on short notice keep direct access without depending on a vendor.<Ref name="cidr" /> Their conclusion was that caching and data layout optimization can make lakehouse performance competitive, and that the industry was likely to converge on lakehouse designs.<Ref name="cidr" />
+
+The 2023 study described warehouses and lakehouses as converging because both rely on low-cost object storage, while noting that warehouses do not provide directly accessible storage in an open format.<Ref name="lhbench" /> Several cloud warehouses now also manage Iceberg or Delta tables; see [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse).
+
+Some critics propose a different lakehouse rather than none. The DuckLake manifesto keeps Parquet data files on object storage and moves only the metadata into a SQL database, a design its authors compare with how BigQuery and Snowflake manage metadata, "just without the open formats at the bottom".<Ref name="manifesto" />
+
+## Is the lakehouse architecture still relevant?
+
+Stonebraker and Pavlo's 2024 survey lists data lakes and lakehouses among the major developments in database systems and expects cloud object storage with open formats to be the OLAP archetype for the next decade; it also notes that legacy OLAP vendors extended their systems to read from object stores in response to its lower price per gigabyte.<Ref name="wgac" /> The DuckLake authors describe their format as a lakehouse format,<Ref name="dlhome" /> and the 2023 study describes lakehouse storage systems as replacing traditional data lakes at many organizations.<Ref name="lhbench" /> The argument about data size concerns whether a workload needs a distributed engine. A lakehouse table can also be read on one machine: DuckDB 2.0, for example, reads and writes Iceberg, Delta Lake and DuckLake tables through core extensions.<Ref url="https://duckdb.org/docs/2.0/lakehouse_formats" title="Lakehouse Formats (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> See [Parquet and DuckDB vs a lakehouse](/wiki/Parquet_and_DuckDB_vs_a_lakehouse).
+
+## See also
+
+- [Open lakehouse](/wiki/Open_lakehouse)
+- [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse)
+- [Parquet and DuckDB vs a lakehouse](/wiki/Parquet_and_DuckDB_vs_a_lakehouse)
+- [DuckLake](/wiki/DuckLake)
+- [Small files problem](/wiki/Small_files_problem)
+- [Limitations of Apache Spark](/wiki/Limitations_of_Apache_Spark)
+
+## References
+
+<References />
