@@ -3,8 +3,8 @@ title: Iceberg REST catalog with Spark
 description: Using the Iceberg REST catalog with Apache Spark means registering an Iceberg SparkCatalog with type rest, so that Spark loads and commits Iceberg tables through a catalog service over HTTP, with authentication and storage access supplied through catalog properties.
 categories: [Catalogs, Concepts, Glossary terms, Apache Spark]
 verified:
-  date: "2026-12-10"
-  against: docs/docs/rest-catalog.md, docs/docs/rest-protocol.md, docs/docs/spark-configuration.md and open-api/rest-catalog-open-api.yaml at apache-iceberg-1.12.0; AuthManagers.java, OAuth2Manager.java, RESTUtil.java, RESTSessionCatalog.java, ResolvingFileIO.java, SparkCatalog.java and SparkCatalogProperties.java at apache-iceberg-1.12.0; dev/stage-binaries.sh and spark/v4.0/build.gradle at apache-iceberg-1.12.0, the Multi-Engine Support page and apache/iceberg PR 15614; spark.redaction.regex in core/src/main/scala/org/apache/spark/internal/config/package.scala at Spark v4.0.0
+  date: "2026-12-15"
+  against: docs/docs/rest-catalog.md, docs/docs/rest-protocol.md, docs/docs/spark-configuration.md and open-api/rest-catalog-open-api.yaml at apache-iceberg-1.12.0; AuthManagers.java, OAuth2Manager.java, RESTUtil.java, RESTSessionCatalog.java, ResolvingFileIO.java, SparkCatalog.java and SparkCatalogProperties.java at apache-iceberg-1.12.0; dev/stage-binaries.sh and spark/v4.0/build.gradle at apache-iceberg-1.12.0, the Multi-Engine Support page and apache/iceberg PR 15614; spark.redaction.regex in core/src/main/scala/org/apache/spark/internal/config/package.scala at Spark v4.0.0; on 2026-12-15, the rest.auth.type values and OAuth2 property defaults in docs/docs/rest-catalog.md, the 401, 403 and 404 responses in rest-catalog-open-api.yaml, the warehouse and prefix handling in docs/docs/rest-protocol.md, and the catalog cache defaults in docs/docs/spark-configuration.md, all at apache-iceberg-1.12.0
 infobox:
   type: concept
   also_known_as: Spark REST catalog configuration
@@ -15,11 +15,11 @@ infobox:
 navbox: true
 ---
 
-Using the **Iceberg REST catalog with Spark** means registering an [Apache Iceberg](/wiki/Apache_Iceberg) `SparkCatalog` with `type=rest`, so that [Apache Spark](/wiki/Apache_Spark) loads and commits Iceberg tables through a catalog service over HTTP instead of talking to a metastore or a file system directly.<Ref name="sparkconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (docs/docs/spark-configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> All settings go under `spark.sql.catalog.<name>.*` and are passed to Iceberg's REST client. They cover the service address, authentication, and how Spark gets access to the table's files. The protocol itself is described in [Iceberg REST catalog](/wiki/Iceberg_REST_catalog); this page covers the Spark side.
+Using the **Iceberg REST catalog with Spark** means registering an [Apache Iceberg](/wiki/Apache_Iceberg) `SparkCatalog` with `type=rest`, so that [Apache Spark](/wiki/Apache_Spark) loads and commits Iceberg tables through a catalog service over HTTP instead of talking to a metastore or a file system directly.<Ref name="sparkconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (docs/docs/spark-configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The minimum setup is three properties: `spark.sql.catalog.<name>=org.apache.iceberg.spark.SparkCatalog`, `spark.sql.catalog.<name>.type=rest` and `spark.sql.catalog.<name>.uri` set to the service's base URL. Depending on the service, `warehouse`, credentials such as `credential` or `token`, and the `header.X-Iceberg-Access-Delegation` header that asks for vended storage credentials are added.<Ref name="restdoc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/rest-catalog.md" title="Iceberg REST Catalog (docs/docs/rest-catalog.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Tables are then named `<name>.<namespace>.<table>`. The protocol itself is described in [Iceberg REST catalog](/wiki/Iceberg_REST_catalog); this page covers the Spark side.
 
-## Minimum configuration
+## How to configure Spark for an Iceberg REST catalog
 
-A REST catalog needs an implementation class, `type=rest` and a `uri`:<Ref name="sparkconf" /><Ref name="restdoc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/rest-catalog.md" title="Iceberg REST Catalog (docs/docs/rest-catalog.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+All settings go under `spark.sql.catalog.<name>.*` and are passed to Iceberg's REST client. They cover the service address, authentication, and how Spark gets access to the table's files. A REST catalog needs an implementation class, `type=rest` and a `uri`:<Ref name="sparkconf" /><Ref name="restdoc" />
 
 | Property under `spark.sql.catalog.<name>` | What it does |
 |---|---|
@@ -33,7 +33,7 @@ When the client starts, it calls the configuration endpoint. The server's `defau
 
 `ResolvingFileIO` picks a `FileIO` from the scheme of each path: `S3FileIO` for `s3`, `s3a` and `s3n`, `GCSFileIO` for `gs`, `ADLSFileIO` for `abfs` and `abfss`, and `HadoopFileIO` otherwise.<Ref name="resolving" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/io/ResolvingFileIO.java" title="ResolvingFileIO.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="session" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/rest/RESTSessionCatalog.java" title="RESTSessionCatalog.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Spark runtime jar contains Iceberg's AWS, Azure and Google Cloud modules but not the cloud SDKs they call; Iceberg publishes those as `iceberg-aws-bundle`, `iceberg-azure-bundle` and `iceberg-gcp-bundle`, and its docs list these bundles as the only jars to add next to the runtime.<Ref name="runtimebuild" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.0/build.gradle" title="spark/v4.0/build.gradle (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="multiengine" url="https://iceberg.apache.org/multi-engine-support/" title="Multi-Engine Support" publisher="Apache Software Foundation" accessDate="2026-12-10" />
 
-## Authentication
+## How to authenticate to the REST catalog
 
 Iceberg 1.12.0 chooses an authentication manager with `rest.auth.type`, whose values are `none` (the default), `basic`, `oauth2`, `sigv4` and `google`; any other value is loaded as the class name of a custom manager.<Ref name="restdoc" /><Ref name="authmgrs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/rest/auth/AuthManagers.java" title="AuthManagers.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> If `rest.auth.type` is unset but `credential` or `token` is present, the client infers `oauth2` and logs a warning asking for the type to be set explicitly. The older `rest.sigv4-enabled` property still works but is deprecated in favor of `rest.auth.type=sigv4`.<Ref name="authmgrs" />
 
@@ -51,7 +51,7 @@ The default token endpoint is the catalog's own `/v1/oauth/tokens` route, which 
 
 `credential` and `token` are secrets, and Spark shows its configuration in the web UI's Environment tab and writes it to event logs. The Iceberg docs advise checking that `spark.redaction.regex` covers them.<Ref name="restdoc" /> In Spark 4.0.0 the default pattern is `(?i)secret|password|token|access[.]?key`, which matches a property named `token` but not one named `credential`.<Ref name="redact" url="https://github.com/apache/spark/blob/v4.0.0/core/src/main/scala/org/apache/spark/internal/config/package.scala" title="config/package.scala (Spark v4.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
 
-## Storage access: vended credentials and remote signing
+## How Spark gets access to table files: vended credentials and remote signing
 
 A REST catalog can give Spark access to table files, so that executors need no long-lived storage keys of their own. The client asks for this with the `X-Iceberg-Access-Delegation` header, whose values are `vended-credentials` and `remote-signing`; the server may honor either, both or neither.<Ref name="openapi" /> In Spark, any catalog property that starts with `header.` is sent as an HTTP header, so the request looks like `spark.sql.catalog.<name>.header.X-Iceberg-Access-Delegation=vended-credentials`.<Ref name="restutil" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/core/src/main/java/org/apache/iceberg/rest/RESTUtil.java" title="RESTUtil.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Some servers vend credentials only when the header is present.<Ref name="protocol" />
 
@@ -65,7 +65,7 @@ Two settings of Iceberg's `SparkCatalog` matter with REST catalogs:
 - `cache-enabled` (default `true`) and `cache.expiration-interval-ms` (default 30 seconds) cache loaded tables in the Spark catalog, so changes committed by other engines can take that long to appear in a session.<Ref name="sparkconf" />
 - `rest-catalog-purge` (default `false`), added in Iceberg 1.12.0, makes `DROP TABLE ... PURGE` send the purge request to the REST service instead of having Spark delete the files itself. It may only be enabled on a REST catalog.<Ref name="sparkcat" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/SparkCatalog.java" title="SparkCatalog.java (spark/v4.0 at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="pr15614" url="https://github.com/apache/iceberg/pull/15614" title="Spark: add rest.catalog-purge property to delegate DROP TABLE PURGE to REST catalogs (apache/iceberg#15614)" publisher="GitHub" accessDate="2026-12-10" />
 
-## Worked example
+## Example: Spark with a REST catalog, OAuth2 and vended credentials
 
 Spark 4.0 with Iceberg 1.12.0, a REST service at `https://catalog.example.com/api/catalog`, an external OAuth2 token endpoint, vended S3 credentials, and the catalog named `lake`. Iceberg 1.12.0 publishes Spark runtimes for Spark 3.5, 4.0 and 4.1, and Spark 4.x runtimes are built for Scala 2.13 only.<Ref name="stage" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/dev/stage-binaries.sh" title="dev/stage-binaries.sh (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="restdoc" /><Ref name="protocol" />
 
@@ -113,6 +113,17 @@ spark.table("lake.sales.orders").limit(10).show()
 
 With Spark 3.5, the runtime is `iceberg-spark-runtime-3.5_2.12` or `iceberg-spark-runtime-3.5_2.13` and the rest of the configuration is the same.<Ref name="stage" /> The SQL extensions line is optional for plain reads and writes; it is needed on Spark 3.5 for `CALL` and Iceberg's extra DDL (see [Iceberg Spark SQL extensions](/wiki/Iceberg_Spark_SQL_extensions)).<Ref name="sparkconf" />
 
+## Common errors
+
+| Symptom | Usual cause |
+|---|---|
+| HTTP 401 | The token is expired, revoked, malformed or otherwise invalid; the specification lets the client request a new token and retry<Ref name="openapi" /> |
+| HTTP 403 | The authenticated principal lacks the permission for the operation<Ref name="openapi" /> |
+| HTTP 404, `NoSuchTableException` or `NoSuchNamespaceException` | The table or namespace does not exist in the catalog the client is talking to<Ref name="openapi" />; a different `warehouse` value can select a different catalog on the same server, through the `prefix` that the configuration endpoint returns<Ref name="protocol" /> |
+| `TABLE_OR_VIEW_NOT_FOUND` in Spark | The name was resolved in another Spark catalog; see [Iceberg table not found errors](/wiki/Iceberg_table_not_found_errors) |
+| A table changed by another engine looks unchanged | The Spark catalog's table cache, which expires entries after 30 seconds by default<Ref name="sparkconf" /> |
+| Executors fail with storage access errors | No storage credentials reached the `FileIO`: the server did not vend credentials or sign requests, or the cloud SDK bundle is missing (see above) |
+
 ## See also
 
 - [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
@@ -121,6 +132,8 @@ With Spark 3.5, the runtime is `iceberg-spark-runtime-3.5_2.12` or `iceberg-spar
 - [Iceberg Spark configuration](/wiki/Iceberg_Spark_configuration)
 - [Iceberg with Spark Connect](/wiki/Iceberg_with_Spark_Connect)
 - [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)
+- [Iceberg quickstart with Spark](/wiki/Iceberg_quickstart_with_Spark)
+- [Iceberg table not found errors](/wiki/Iceberg_table_not_found_errors)
 
 ## References
 

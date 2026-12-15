@@ -3,8 +3,8 @@ title: Commit conflict
 description: "A commit conflict happens when two writers change the same table at the same time and the one that commits second finds that the first writer's change invalidates its own. Table formats then either rebase and retry the commit or fail it with a conflict error."
 categories: [Concepts, Glossary terms, Table formats]
 verified:
-  date: "2026-12-08"
-  against: "the Apache Iceberg table spec (Commit Conflict Resolution and Retry), `docs/docs/configuration.md`, `SnapshotProducer.java`, `MergingSnapshotProducer.java` and `RowDelta.java` at tag apache-iceberg-1.12.0, the Iceberg REST catalog OpenAPI spec at the same tag, the Delta Lake concurrency control docs, `OptimisticTransaction.scala` and `DeltaSQLConf.scala` at tag v4.4.1, and the Apache Hudi 1.2.1 concurrency control docs"
+  date: "2026-12-15"
+  against: "the Apache Iceberg table spec (Commit Conflict Resolution and Retry), `docs/docs/configuration.md`, `SnapshotProducer.java`, `MergingSnapshotProducer.java` and `RowDelta.java` at tag apache-iceberg-1.12.0, the Iceberg REST catalog OpenAPI spec at the same tag, the Delta Lake concurrency control docs, `OptimisticTransaction.scala` and `DeltaSQLConf.scala` at tag v4.4.1, and the Apache Hudi 1.2.1 concurrency control docs; on 2026-12-15, the conflict matrix, the six conflict exceptions and the partitioning guidance in docs/src/content/docs/concurrency-control.mdx at tag v4.5.0 of delta-io/delta"
 infobox:
   type: concept
   also_known_as: Write conflict, concurrent modification, commit failure
@@ -15,7 +15,49 @@ infobox:
 navbox: true
 ---
 
-A **commit conflict** happens when two writers change the same table at the same time and the one that commits second finds that the table has moved on from the version its change was based on. Under [optimistic concurrency control](/wiki/Optimistic_concurrency_control), which [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) and [Apache Hudi](/wiki/Apache_Hudi) use, the second writer then checks whether the winning change really overlaps its own. If it does not, the writer rebases and retries; if it does, the commit fails with a conflict error and the job has to run again.<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="delta-cc" url="https://docs.delta.io/concurrency-control/" title="Concurrency control" publisher="Delta Lake" accessDate="2026-12-08" />
+A **commit conflict** happens when two writers change the same table at the same time and the one that commits second finds that the table has moved on from the version its change was based on. Under [optimistic concurrency control](/wiki/Optimistic_concurrency_control), which [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) and [Apache Hudi](/wiki/Apache_Hudi) use, the second writer then checks whether the winning change really overlaps its own. If it does not, the writer rebases and retries; if it does, the commit fails with a conflict error and the job has to run again.<Ref name="ice-spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md, Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="delta-cc" url="https://docs.delta.io/concurrency-control/" title="Concurrency control" publisher="Delta Lake" accessDate="2026-12-08" /> In Delta Lake the failure is one of six exceptions, such as `ConcurrentAppendException` when a concurrent write added files to a partition the failed operation read; two `INSERT`s never conflict, and most conflicts between `UPDATE`, `DELETE`, `MERGE` and compaction are avoided by making each job touch a disjoint set of partitions and stating those partitions in its condition.<Ref name="delta-cc2" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/concurrency-control.mdx" title="Concurrency control (Delta Lake docs at v4.5.0)" publisher="Delta Lake" accessDate="2026-12-15" />
+
+## Delta Lake commit conflicts
+
+### Which Delta operations can conflict?
+
+| | `INSERT` | `UPDATE`, `DELETE`, `MERGE INTO` | Compaction |
+|---|---|---|---|
+| **`INSERT`** | Cannot conflict | | |
+| **`UPDATE`, `DELETE`, `MERGE INTO`** | Can conflict | Can conflict | |
+| **Compaction** | Cannot conflict | Can conflict | Can conflict |
+
+The matrix is from the Delta Lake concurrency control documentation, where compaction means a rewrite committed with `dataChange` set to `false`. Whether two "can conflict" operations actually conflict depends on whether they operate on the same set of files.<Ref name="delta-cc2" />
+
+### Delta Lake conflict exceptions
+
+| Exception | What happened | Typical cause |
+|---|---|---|
+| `ConcurrentAppendException` | A concurrent operation added files in a partition this operation read, or anywhere in an unpartitioned table | Concurrent `DELETE`, `UPDATE` or `MERGE` whose conditions do not separate their partitions |
+| `ConcurrentDeleteReadException` | A concurrent operation deleted a file this operation read | A `DELETE`, `UPDATE` or `MERGE` that rewrote files |
+| `ConcurrentDeleteDeleteException` | A concurrent operation deleted a file this operation also deletes | Two compactions rewriting the same files |
+| `MetadataChangedException` | A concurrent transaction changed the table metadata | `ALTER TABLE`, or a write that changed the schema |
+| `ConcurrentTransactionException` | Two runs of a streaming query with the same checkpoint location wrote at the same time | The same query started twice |
+| `ProtocolChangedException` | The protocol changed, or the table was being created | A protocol upgrade, or several writers creating or replacing the table, or writing to an empty path, at once |
+
+The causes are those given in the Delta Lake documentation.<Ref name="delta-cc2" /> A `ProtocolChangedException` after an upgrade may also mean the client needs a newer Delta Lake release; see [Delta Lake protocol versions](/wiki/Delta_Lake_protocol_versions).
+
+### How to fix a Delta commit conflict
+
+The documentation's remedy is to make the sets of files disjoint: partition the table by the columns used in the operations' conditions, and put the partition values in the condition explicitly. A `MERGE` that matches only on keys can scan the whole table and conflict with a concurrent `MERGE` on another partition, even when the source rows belong to one partition; adding the partition values to the `ON` clause removes the overlap.<Ref name="delta-cc2" />
+
+```sql
+-- Target partitioned by date and country; one job per (date, country)
+MERGE INTO events t
+USING updates s
+ON  s.user_id = t.user_id
+AND s.date = t.date AND s.country = t.country
+AND t.date = '2026-12-14' AND t.country = 'DE'
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;
+```
+
+For two jobs with conditions on the same column, such as `UPDATE ... WHERE date > '2010-01-01'` and `DELETE ... WHERE date < '2010-01-01'`, the documentation states that they conflict if the table is not partitioned by `date`, because both may scan all files.<Ref name="delta-cc2" /> A job that fails with a conflict exception committed nothing and can be rerun; see [Recovering a Delta table after a failed write](/wiki/Recovering_a_Delta_table_after_a_failed_write).
 
 ## Two kinds of failure
 
@@ -54,7 +96,7 @@ Iceberg waits with exponential backoff between attempts.<Ref name="ice-producer"
 
 A worse case than a conflict is not knowing whether the commit happened, for example when the connection to the catalog drops after the request was sent. The Iceberg Java library throws `CommitStateUnknownException` without retrying or deleting the files it wrote, because they may now belong to a committed snapshot; the `commit.status-check.*` properties control how long it checks for the outcome first (default 3 retries).<Ref name="ice-producer" /><Ref name="ice-config" /> Retrying such a write without checking can apply it twice.
 
-## How to reduce conflicts
+## How to reduce commit conflicts
 
 - **Separate the data that concurrent jobs touch.** Delta recommends partitioning the table on the columns used in concurrent operations' conditions, or adding those columns to a MERGE condition explicitly, so that each job reads and rewrites a disjoint set of files.<Ref name="delta-cc" />
 - **Choose the isolation level deliberately.** Iceberg lets delete, update and merge run with `snapshot` instead of the default `serializable` isolation, which skips the check for concurrently added data files.<Ref name="ice-config" /><Ref name="ice-rowdelta" />
@@ -68,6 +110,8 @@ A worse case than a conflict is not knowing whether the commit happened, for exa
 - [Compaction](/wiki/Compaction)
 - [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
 - [Exactly-once semantics](/wiki/Exactly-once_semantics)
+- [Recovering a Delta table after a failed write](/wiki/Recovering_a_Delta_table_after_a_failed_write)
+- [Delta Lake protocol versions](/wiki/Delta_Lake_protocol_versions)
 
 ## References
 

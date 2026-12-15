@@ -1,0 +1,107 @@
+---
+title: Iceberg table not found errors
+description: An Iceberg table not found error, such as Spark's TABLE_OR_VIEW_NOT_FOUND or Iceberg's NoSuchTableException, means the catalog that resolved the name has no entry for it, usually because the name points at another catalog or namespace, or the table's metadata was never registered in this catalog.
+categories: [Concepts, Table formats, Catalogs]
+verified:
+  date: "2026-12-15"
+  against: "common/utils/src/main/resources/error/error-conditions.json and SQLConf.scala at Spark v4.1.0; docs/docs/spark-configuration.md, spark-queries.md and spark-procedures.md and open-api/rest-catalog-open-api.yaml at tag apache-iceberg-1.12.0; the Trino 484 Iceberg connector documentation"
+infobox:
+  type: concept
+  also_known_as: "TABLE_OR_VIEW_NOT_FOUND with Iceberg, NoSuchTableException, catalog not finding an Iceberg table"
+  field: "[Apache Iceberg](/wiki/Apache_Iceberg); [catalogs](/wiki/Data_catalog)"
+  key_parts: "Catalog name, namespace, current catalog (spark.sql.defaultCatalog), catalog type, register_table"
+  related: "[SparkCatalog and SparkSessionCatalog (Iceberg)](</wiki/SparkCatalog_and_SparkSessionCatalog_(Iceberg)>), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Iceberg Spark configuration](/wiki/Iceberg_Spark_configuration)"
+navbox: true
+---
+
+An **Iceberg table not found error** is the failure an engine reports when the [catalog](/wiki/Data_catalog) that resolved a table name has no entry for an [Apache Iceberg](/wiki/Apache_Iceberg) table of that name. In [Apache Spark](/wiki/Apache_Spark) it appears as `TABLE_OR_VIEW_NOT_FOUND` (SQLSTATE 42P01), and in Iceberg's own APIs as `NoSuchTableException`.<Ref name="sparkerr" url="https://github.com/apache/spark/blob/v4.1.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (Spark v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="openapi" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="rest-catalog-open-api.yaml (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> An Iceberg table exists only through a catalog entry that points at its current metadata file, so the data and metadata can be present in storage while a catalog still reports the table as missing. The usual causes are a name resolved against the wrong catalog or namespace, a catalog configured differently from the one the table was created in, and metadata files that were never registered.
+
+## How Spark resolves an Iceberg table name
+
+Spark looks up a name in a catalog configured under `spark.sql.catalog.<name>`. A name that starts with a configured catalog's name goes to that catalog; a shorter name goes to the current catalog and namespace. For `spark.table(...)` and `spark.read.format("iceberg").load(...)`, the Iceberg documentation lists the forms in order of priority, and a matching catalog name wins over a namespace of the same name:<Ref name="queries" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+| Name | Loaded from |
+|---|---|
+| `file:///path/to/table` | A path-based (Hadoop) table at that location |
+| `tablename` | The current catalog and namespace |
+| `catalog.tablename` | The named catalog |
+| `namespace.tablename` | That namespace in the current catalog |
+| `catalog.namespace.tablename` | That namespace in the named catalog |
+
+The current catalog is `spark.sql.defaultCatalog` until a `USE` statement changes it, and `SHOW CURRENT NAMESPACE` prints the current catalog and namespace.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.1.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Spark v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="sparkconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (docs/docs/spark-configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Spark error messages and what they mean
+
+| Error | Message (Spark 4.1.0) | What it says about the lookup |
+|---|---|---|
+| `TABLE_OR_VIEW_NOT_FOUND` | "The table or view ... cannot be found. Verify the spelling and correctness of the schema and catalog." | The catalog was found and answered, but has no such table in that namespace |
+| `SCHEMA_NOT_FOUND` | "The schema ... cannot be found." | The namespace does not exist in that catalog |
+| `CATALOG_NOT_FOUND` | "The catalog ... not found. Consider to set the SQL config ... to a catalog plugin." | No `spark.sql.catalog.<name>` property is set for that name |
+| `REQUIRES_SINGLE_PART_NAMESPACE` | "... requires a single-part namespace, but got ..." | A multi-level namespace was given to Spark's session catalog |
+
+The messages are from Spark's error definitions.<Ref name="sparkerr" /> A REST catalog reports a missing table or namespace with HTTP 404 and `NoSuchTableException` or `NoSuchNamespaceException`.<Ref name="openapi" />
+
+## Common causes
+
+### The name does not include the Iceberg catalog
+
+Without a catalog prefix, the name goes to the current catalog, which is Spark's built-in `spark_catalog` unless `spark.sql.defaultCatalog` or `USE` says otherwise. A table created as `local.db.events` is not found as `db.events` while the current catalog is `spark_catalog`.<Ref name="queries" /><Ref name="sqlconf" /> Either qualify the name or switch catalogs:
+
+```sql
+SHOW CURRENT NAMESPACE;          -- which catalog and namespace a short name uses
+SELECT * FROM local.db.events;   -- fully qualified
+USE local.db;                    -- or change the current catalog and namespace
+SELECT * FROM events;
+```
+
+### The catalog points at a different metastore, warehouse or service
+
+Each Iceberg catalog sees only the tables its own backend tracks. Two Spark catalogs with different `type`, `uri` or `warehouse` values are different catalogs, even if their tables share a storage bucket.<Ref name="sparkconf" /> For a REST catalog, `warehouse` is sent to the service in the first `GET /v1/config` request, and the service can answer with a `prefix` that the client puts into every later request path, which is how one server hosts several catalogs. A different `warehouse` value can therefore select a different catalog on the same server.<Ref name="protocol" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/rest-protocol.md" title="REST Catalog Protocol (docs/docs/rest-protocol.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Iceberg REST catalog with Spark](/wiki/Iceberg_REST_catalog_with_Spark).
+
+### The table is not an Iceberg table, or the catalog only loads Iceberg tables
+
+An Iceberg `SparkCatalog` of type `hive` loads only Iceberg tables from the Hive metastore. To read Iceberg and non-Iceberg tables from the same metastore, Iceberg's `SparkSessionCatalog` replaces `spark_catalog` and hands non-Iceberg tables to Spark's built-in catalog.<Ref name="sparkconf" /> See [SparkCatalog and SparkSessionCatalog (Iceberg)](</wiki/SparkCatalog_and_SparkSessionCatalog_(Iceberg)>).
+
+### The metadata exists but was never registered
+
+Copying a table's files, restoring them from backup, or moving between catalogs leaves a `metadata.json` that no catalog entry points to. Iceberg's `register_table` procedure creates the entry for an existing metadata file.<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+```sql
+CALL local.system.register_table(
+  table => 'db.events',
+  metadata_file => 's3://bucket/warehouse/db/events/metadata/00042-0f1e.metadata.json'
+);
+```
+
+<Warning>
+The Iceberg documentation warns that registering the same metadata file in more than one catalog can lead to missing updates, data loss and table corruption, and limits the procedure to tables no longer registered elsewhere or being moved between catalogs.<Ref name="procs" />
+</Warning>
+
+[Trino](/wiki/Trino)'s Iceberg connector has its own `system.register_table` procedure, which is disabled unless `iceberg.register-table-procedure.enabled` is set to `true` for the catalog.<Ref name="trino" url="https://trino.io/docs/current/connector/iceberg.html" title="Iceberg connector (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-15" />
+
+### The table was just created or dropped elsewhere
+
+Iceberg's Spark catalog caches loaded tables by default (`cache-enabled`, with entries expiring after `cache.expiration-interval-ms`, 30 seconds). Setting the interval to `0` disables the cache.<Ref name="sparkconf" /> A change made by another engine can therefore take up to the expiration interval to be reflected in a running Spark session.
+
+## Checklist
+
+| Check | Spark SQL |
+|---|---|
+| Is the catalog configured in this session? | `SHOW CATALOGS` |
+| Which catalog and namespace does a short name use? | `SHOW CURRENT NAMESPACE`<Ref name="sparkconf" /> |
+| Does the namespace exist in that catalog? | `SHOW NAMESPACES IN local` |
+| Is the table listed there? | `SHOW TABLES IN local.db` |
+| Is it registered at all? | `register_table` if only files exist<Ref name="procs" /> |
+
+## See also
+
+- [SparkCatalog and SparkSessionCatalog (Iceberg)](</wiki/SparkCatalog_and_SparkSessionCatalog_(Iceberg)>)
+- [Iceberg Spark configuration](/wiki/Iceberg_Spark_configuration)
+- [Iceberg REST catalog with Spark](/wiki/Iceberg_REST_catalog_with_Spark)
+- [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)
+- [Iceberg quickstart with Spark](/wiki/Iceberg_quickstart_with_Spark)
+- [Reading Delta Lake from Trino and DuckDB](/wiki/Reading_Delta_Lake_from_Trino_and_DuckDB)
+
+## References
+
+<References />

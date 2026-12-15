@@ -1,0 +1,104 @@
+---
+title: Iceberg partitioning best practices
+description: "The Apache Iceberg documentation's guidance on partition layout: partition by a transform of the columns queries filter on, such as day(ts), keep partitions coarse enough for reasonably sized files, and change the layout later with partition evolution."
+categories: [Concepts, Table formats]
+verified:
+  date: "2026-12-15"
+  against: "docs/docs/partitioning.md, evolution.md, spark-ddl.md, spark-writes.md, spark-queries.md, configuration.md, maintenance.md and spark-procedures.md, and the Partition Transforms section of format/spec.md, at tag apache-iceberg-1.12.0"
+infobox:
+  type: concept
+  also_known_as: Iceberg partition layout
+  field: "[Apache Iceberg](/wiki/Apache_Iceberg)"
+  key_parts: "Partition transforms (identity, year, month, day, hour, bucket, truncate), write distribution mode, partition evolution, the partitions and files metadata tables"
+  related: "[Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning), [Iceberg partition evolution](/wiki/Iceberg_partition_evolution), [Partitioning strategy](/wiki/Partitioning_strategy)"
+navbox: true
+---
+
+**Iceberg partitioning best practices** are the guidance in the [Apache Iceberg](/wiki/Apache_Iceberg) documentation on choosing a table's partition layout: partition by a transform of the columns that queries filter on, such as `day(event_time)`, so that Iceberg can skip files for other values; keep each partition large enough that writes produce reasonably sized files; and change the layout with partition evolution when data volume changes, without rewriting the table.<Ref name="part" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/partitioning.md" title="Partitioning (docs/docs/partitioning.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="evo" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/evolution.md" title="Evolution (docs/docs/evolution.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Because Iceberg derives partition values itself ([hidden partitioning](/wiki/Iceberg_hidden_partitioning)), a filter on the source column is enough, and queries do not depend on the layout. The general trade-offs, which apply to every table format, are in [Partitioning strategy](/wiki/Partitioning_strategy).
+
+## How Iceberg partitioning works
+
+Iceberg produces a partition value by taking a column value and optionally transforming it, and keeps track of the relation between the two. A `logs` table partitioned by `day(event_time)` and `level` has no `event_date` column for writers to fill in or for readers to filter on; a filter on `event_time` is converted to a filter on the partition values.<Ref name="part" /> During planning, Iceberg applies query predicates to each data file's partition values first, and then to column lower and upper bounds.<Ref name="perf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/performance.md" title="Performance (docs/docs/performance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Which transform fits which column?
+
+| Transform | Spark SQL | Partition value (spec) | Source types (spec) |
+|---|---|---|---|
+| `identity` | `PARTITIONED BY (category)` | The source value, unmodified | Any primitive except `geometry` and `geography` |
+| `year`, `month`, `day` | `year(ts)`, `month(ts)`, `day(ts)` | Years, months or days from 1970 | `date` and the timestamp types |
+| `hour` | `hour(ts)` | Hours from 1970-01-01 00:00:00 | Timestamp types |
+| `bucket[N]` | `bucket(16, id)` | Hash of the value, mod N | Numeric, date and time types, `string`, `uuid`, `fixed`, `binary` |
+| `truncate[W]` | `truncate(10, i)` | The value truncated to width W | `int`, `long`, `decimal`, `string`, `binary` |
+
+The transforms and source types are from the table spec.<Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The Spark SQL spellings are from the DDL documentation, which also accepts the older `years`, `months`, `days` and `hours`. `bucket(N, col)` partitions by a hash of the value modulo N, and `truncate(10, i)` on an integer produces the bins 0, 10, 20 and so on.<Ref name="ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+The choice follows the filters: the partitioning documentation's examples use a time transform for range filters on a timestamp and an identity partition for a categorical column such as a log level.<Ref name="part" /> A time transform's granularity, and a bucket count, set how many partitions a given amount of data is spread over.
+
+```sql
+CREATE TABLE prod.db.events (
+    id       BIGINT,
+    category STRING,
+    ts       TIMESTAMP,
+    payload  STRING)
+USING iceberg
+PARTITIONED BY (days(ts), bucket(16, id));
+```
+
+## How partition granularity affects file sizes
+
+A data file never spans two partitions, and Spark cannot write a file larger than one task's data. A task that writes to several partitions therefore writes several smaller files, and the files on disk are much smaller than the in-memory task because they are compressed and columnar.<Ref name="writes" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-writes.md" title="Spark Writes (docs/docs/spark-writes.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A finer layout (hours instead of days, more buckets, more identity values) means more partitions per write and smaller files. Small files add metadata to manifests and file-open cost to queries, which [compaction](/wiki/Compaction) repairs after the fact.<Ref name="maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Small files problem](/wiki/Small_files_problem).
+
+The write distribution decides how rows reach Spark tasks. Since Iceberg 1.2.0, the default `write.distribution-mode` in Spark is `hash`, which hashes each row's partition value and sends the row to the Spark task for that value before writing. `range` also sorts globally and is the default when the table has a sort order; `none` leaves the data as it is.<Ref name="writes" /> The fanout writer (`write.spark.fanout.enabled`, default `false`) accepts unclustered data at the cost of more memory.<Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Iceberg write distribution modes](/wiki/Iceberg_write_distribution_modes).
+
+## Partitioning or sorting?
+
+| | Partitioning | Sort order |
+|---|---|---|
+| **What it changes** | Which files a row goes to; one partition value per file | The order of rows inside the files written |
+| **How readers skip data** | Partition values of each file | Column lower and upper bounds of each file<Ref name="perf" /> |
+| **Effect on file count** | Grows with the number of partition values written | None by itself |
+| **Spark SQL** | `PARTITIONED BY`, `ALTER TABLE ... ADD PARTITION FIELD` | `ALTER TABLE ... WRITE ORDERED BY`<Ref name="ddl" /> |
+| **Rewrite to apply to old data** | `rewrite_data_files` | `rewrite_data_files` with `strategy => 'sort'`<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+A table can have both. With a sort order, the default `range` distribution clusters rows by partition and also sorts them globally before writing.<Ref name="writes" /> See [Iceberg sort order](/wiki/Iceberg_sort_order).
+
+## How to change the layout later
+
+Partition evolution changes the partition spec of an existing table as a metadata operation. Old files keep their layout, new data uses the new one, and planning handles each layout separately.<Ref name="evo" />
+
+```sql
+-- Move from daily to hourly partitions for new data
+ALTER TABLE prod.db.events REPLACE PARTITION FIELD ts_day WITH hour(ts);
+-- Or add a field without removing one
+ALTER TABLE prod.db.events ADD PARTITION FIELD truncate(4, category);
+```
+
+These statements need Iceberg's SQL extensions.<Ref name="ddl" /> The DDL documentation lists three side effects. Dynamic partition overwrite changes meaning, because it replaces partitions of the new layout. When moving from daily to hourly partitions, the daily field does not have to be dropped, and keeping it keeps metadata table queries working. Dropping a partition field changes the schema of metadata tables such as `files`.<Ref name="ddl" /> Old data moves to the new layout only when it is rewritten, for example by `rewrite_data_files`. See [Iceberg partition evolution](/wiki/Iceberg_partition_evolution).
+
+## How to check a table's layout
+
+The `partitions` metadata table has one row per partition in the current snapshot, with its `record_count`, `file_count` and `total_data_file_size_in_bytes`. The `files` table lists each data file with its size.<Ref name="queries" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The maintenance documentation points to the `files` table as the way to decide when to compact partitions.<Ref name="maint" />
+
+```sql
+SELECT partition, file_count, record_count,
+       total_data_file_size_in_bytes / file_count AS avg_file_bytes
+FROM prod.db.events.partitions
+ORDER BY file_count DESC
+LIMIT 20;
+```
+
+The average file size can be compared with the table's `write.target-file-size-bytes`, which defaults to 512 MB.<Ref name="config" />
+
+## See also
+
+- [Iceberg hidden partitioning](/wiki/Iceberg_hidden_partitioning)
+- [Iceberg partition evolution](/wiki/Iceberg_partition_evolution)
+- [Partitioning strategy](/wiki/Partitioning_strategy)
+- [Iceberg sort order](/wiki/Iceberg_sort_order)
+- [Iceberg write distribution modes](/wiki/Iceberg_write_distribution_modes)
+- [Iceberg metadata bloat](/wiki/Iceberg_metadata_bloat)
+- [Iceberg quickstart with Spark](/wiki/Iceberg_quickstart_with_Spark)
+
+## References
+
+<References />
