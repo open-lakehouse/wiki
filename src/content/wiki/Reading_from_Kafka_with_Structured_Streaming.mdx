@@ -1,0 +1,130 @@
+---
+title: Reading from Kafka with Structured Streaming
+description: Apache Spark Structured Streaming reads Apache Kafka topics with the built-in kafka source, which returns each record as binary key and value columns with topic, partition, offset and timestamp, and tracks the offsets it has read in the query's checkpoint rather than in Kafka.
+categories: [Apache Spark, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: docs/streaming/structured-streaming-kafka-integration.md, docs/streaming/apis-on-dataframes-and-datasets.md and pom.xml at tag v4.3.0 of apache/spark
+infobox:
+  type: concept
+  also_known_as: Spark Kafka source, `spark-sql-kafka-0-10`
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: "`subscribe` / `subscribePattern` / `assign`, `startingOffsets`, `maxOffsetsPerTrigger`, `minPartitions`, `failOnDataLoss`"
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark)"
+  related: "[Apache Kafka](/wiki/Apache_Kafka), [Streaming checkpoint](/wiki/Streaming_checkpoint), [Streaming query lag](/wiki/Streaming_query_lag)"
+navbox: true
+---
+
+**Reading from Kafka with Structured Streaming** uses the `kafka` source of [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming): `spark.readStream.format("kafka")` with the broker list and the topics to read, which returns one row per [Apache Kafka](/wiki/Apache_Kafka) record with binary `key` and `value` columns and the record's topic, partition, offset and timestamp.<Ref name="kafka" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/structured-streaming-kafka-integration.md" title="Structured Streaming + Kafka Integration Guide (docs/streaming/structured-streaming-kafka-integration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The query parses and transforms the value with DataFrame operations and writes the result to a sink. Spark, not Kafka, keeps track of the offsets read: they are stored in the query's [streaming checkpoint](/wiki/Streaming_checkpoint), and the source does not commit offsets to Kafka.<Ref name="kafka" />
+
+## How to read a Kafka topic
+
+The source is in a separate artifact, `spark-sql-kafka-0-10`, which has to be added to the application, for example with `--packages` on [spark-submit](/wiki/Spark-submit).<Ref name="kafka" /> Spark 4.3.0 is built for Scala 2.13.<Ref name="pom" url="https://github.com/apache/spark/blob/v4.3.0/pom.xml" title="pom.xml (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+```bash
+spark-submit --packages org.apache.spark:spark-sql-kafka-0-10_2.13:4.3.0 ingest_orders.py
+```
+
+Three options are required: `kafka.bootstrap.servers`, and exactly one of `subscribe` (a comma-separated topic list), `subscribePattern` (a Java regular expression) or `assign` (specific topic partitions as JSON).<Ref name="kafka" />
+
+Each row has these columns:<Ref name="kafka" />
+
+| Column | Type |
+|---|---|
+| `key` | binary |
+| `value` | binary |
+| `topic` | string |
+| `partition` | int |
+| `offset` | long |
+| `timestamp` | timestamp |
+| `timestampType` | int |
+| `headers` (with `includeHeaders=true`) | array |
+
+### Example: ingest and transform
+
+The following PySpark code, for Spark 4.3, reads JSON order events from a topic, parses them, keeps the Kafka position of each record, and appends the result to a table.
+
+```python
+from pyspark.sql.functions import col, from_json
+from pyspark.sql.types import DoubleType, StringType, StructField, StructType, TimestampType
+
+schema = StructType([
+    StructField("order_id", StringType()),
+    StructField("amount", DoubleType()),
+    StructField("event_time", TimestampType()),
+])
+
+raw = (spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "broker1:9092,broker2:9092")
+    .option("subscribe", "orders")
+    .option("startingOffsets", "earliest")
+    .option("maxOffsetsPerTrigger", 500000)
+    .load())
+
+orders = (raw
+    .select(
+        from_json(col("value").cast("string"), schema).alias("o"),
+        "partition", "offset", col("timestamp").alias("kafka_ts"))
+    .select("o.*", "partition", "offset", "kafka_ts"))
+
+query = (orders.writeStream
+    .option("checkpointLocation", "/checkpoints/orders_bronze")
+    .toTable("orders_bronze"))
+```
+
+Keys and values are always deserialized as byte arrays; Kafka's `key.deserializer` and `value.deserializer` cannot be set, and parsing happens in DataFrame operations such as `cast` and `from_json`.<Ref name="kafka" /> For writing the stream to a [Delta Lake](/wiki/Delta_Lake) table, see [Streaming writes to Delta Lake](/wiki/Streaming_writes_to_Delta_Lake).
+
+## Kafka source options
+
+Defaults are those of Spark 4.3.0.<Ref name="kafka" />
+
+| Option | Default | Meaning |
+|---|---|---|
+| `startingOffsets` | `latest` for streaming, `earliest` for batch | Where a new query starts: `earliest`, `latest`, or JSON per partition (`-2` earliest, `-1` latest) |
+| `startingTimestamp`, `startingOffsetsByTimestamp` | none | Start from offsets found by timestamp; these take precedence over `startingOffsets` |
+| `maxOffsetsPerTrigger` | none | Upper limit on offsets per trigger, split across partitions in proportion to their volume |
+| `minOffsetsPerTrigger` | none | Lower limit on offsets per trigger; a trigger still fires after `maxTriggerDelay` |
+| `maxTriggerDelay` | `15m` | Longest delay between triggers when `minOffsetsPerTrigger` is set |
+| `minPartitions` | none | Desired minimum number of Spark partitions; large Kafka partitions are split. Approximate |
+| `maxRecordsPerPartition` | none | Split Kafka partitions so that each Spark partition has at most this many records |
+| `failOnDataLoss` | `true` | Fail the query when data may have been lost, for example deleted topics or offsets out of range |
+| `groupIdPrefix` | `spark-kafka-source` | Prefix of the consumer group ids Spark generates |
+| `kafka.group.id` | none | A fixed group id; queries that share one interfere with each other |
+| `includeHeaders` | `false` | Add the `headers` column |
+
+Any Kafka consumer setting can be passed with the `kafka.` prefix, except a fixed list that the source manages itself, including `group.id`, `auto.offset.reset`, the deserializers, `enable.auto.commit` and `interceptor.classes`.<Ref name="kafka" />
+
+## How are offsets tracked?
+
+By default the source creates a unique consumer group for each query, so each query reads all partitions of its topics without interference from other consumers.<Ref name="kafka" /> `startingOffsets` applies only when a query starts for the first time; a restarted query continues from the offsets in its checkpoint. Partitions discovered while the query runs start at the earliest offset.<Ref name="kafka" />
+
+Because positions are in the checkpoint, the Kafka consumer group offsets do not show a query's progress. Lag is read from the query's progress reports instead; see [Streaming query lag](/wiki/Streaming_query_lag). Changing the subscribed topics between restarts from the same checkpoint is generally not allowed.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Offsets out of range
+
+An offsets-out-of-range failure means the query's checkpoint points at offsets that the topic no longer holds. The Spark guide lists the causes: the topic was deleted, the offsets are out of range, or the records were removed after the retention period. In these cases the source does not reset the offsets, and the query sees data loss. When a query cannot keep up with Kafka's retention, the input of each batch can shrink gradually to zero. With `failOnDataLoss=true`, the default, the query fails instead of continuing.<Ref name="kafka" />
+
+The guide also notes that `failOnDataLoss` may raise a false alarm, and that it can be turned off when it does not work as expected.<Ref name="kafka" /> The ways to continue have different effects on the data:
+
+| Response | Effect |
+|---|---|
+| Set `failOnDataLoss=false` and restart from the same checkpoint | The query continues from the offsets that still exist; the removed records are skipped |
+| Start a new query with a new checkpoint and an explicit `startingOffsets` | Processing restarts from the chosen position; state is empty and earlier batches may be reprocessed or skipped. See [Recovering a Structured Streaming checkpoint](/wiki/Recovering_a_Structured_Streaming_checkpoint) |
+| Prevent it | Keep topic retention longer than the largest expected lag, and alert on `maxOffsetsBehindLatest`; see [Monitoring Structured Streaming queries](/wiki/Monitoring_Structured_Streaming_queries) |
+
+## Delivery guarantees
+
+Reading is replayable: after a failure a batch is read again from the same offsets recorded in the checkpoint.<Ref name="guide" /> Writing back to Kafka is different: the Spark guide states that Kafka supports only at-least-once write semantics, so a query that writes to Kafka can produce duplicates, which readers can remove with a unique key.<Ref name="kafka" /> See [Exactly-once semantics](/wiki/Exactly-once_semantics).
+
+## See also
+
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [Kafka consumer group](/wiki/Kafka_consumer_group)
+- [Streaming query lag](/wiki/Streaming_query_lag)
+- [Streaming writes to Delta Lake](/wiki/Streaming_writes_to_Delta_Lake)
+- [Multiple sinks in Structured Streaming](/wiki/Multiple_sinks_in_Structured_Streaming)
+- [Iceberg Structured Streaming source and sink](/wiki/Iceberg_Structured_Streaming_source_and_sink)
+
+## References
+
+<References />
