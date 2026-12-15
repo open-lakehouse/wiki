@@ -1,0 +1,111 @@
+---
+title: Running SQL from PySpark
+description: In PySpark, SQL runs through SparkSession.sql(), which takes a SQL string and returns the result as a DataFrame. A DataFrame becomes queryable by name through a temporary view, and values are passed safely with parameter markers.
+categories: [Concepts, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (python/pyspark/sql/session.py, python/pyspark/sql/dataframe.py), the PySpark 4.3.0 user guide chapter on Spark SQL, and the Spark 4.3.0 "Getting Started", "Generic Load/Save Functions" and "Eager vs Lazy" pages
+infobox:
+  type: concept
+  also_known_as: "`spark.sql()`, Spark SQL in Python"
+  field: Distributed data processing
+  introduced: "`SparkSession.sql` in Apache Spark 2.0.0"
+  key_parts: "`SparkSession.sql`, temporary views, parameter markers, `spark.udf.register`"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (PySpark)"
+  related: "[SparkSession](/wiki/SparkSession), [Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>), [DataFrame](/wiki/DataFrame), [Spark SQL scripting](/wiki/Spark_SQL_scripting)"
+navbox: true
+---
+
+**Running SQL from PySpark** means passing a SQL statement as a string to `SparkSession.sql()`, which runs it with the SQL engine of [Apache Spark](/wiki/Apache_Spark) and returns the result as a PySpark [DataFrame](/wiki/DataFrame).<Ref name="started" url="https://spark.apache.org/docs/4.3.0/sql-getting-started.html" title="Getting Started (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The statement can read catalog tables, files, or any DataFrame that has been registered as a temporary view, and the returned DataFrame can be transformed further with the DataFrame API.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/api/python/user_guide/sql.html" title="Chapter 6: Old SQL, New Tricks - Running SQL on PySpark (PySpark 4.3.0 user guide)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Values from Python are passed with parameter markers in the `args` argument, which binds them as SQL literals instead of pasting them into the SQL text.<Ref name="session" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/session.py" title="python/pyspark/sql/session.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## How spark.sql works
+
+In PySpark 4.3.0 the method's signature is `SparkSession.sql(sqlQuery, args=None, **kwargs)`, and it returns a `DataFrame`. It was added in Spark 2.0.0, gained [Spark Connect](/wiki/Spark_Connect) support and parameterized SQL in 3.4.0, and positional parameters in 3.5.0.<Ref name="session" /> The `spark` object is a [SparkSession](/wiki/SparkSession).
+
+A query (`SELECT`) is lazy: `spark.sql` returns a DataFrame whose plan runs only when an action such as `show()` or `collect()` is called. A SQL command such as `INSERT` or `CREATE` runs eagerly when `spark.sql` is called. Both classic Spark and Spark Connect follow this model.<Ref name="gotchas" url="https://spark.apache.org/docs/4.3.0/spark-connect-gotchas.html" title="Eager vs Lazy: Spark Connect vs Spark Classic (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Lazy evaluation](/wiki/Lazy_evaluation).
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.getOrCreate()
+
+spark.sql("CREATE TABLE IF NOT EXISTS people (id INT, name STRING, age INT) USING PARQUET")  # runs now
+spark.sql("INSERT INTO people VALUES (1, 'Alice', 10), (3, 'Charlie', 30)")  # runs now
+
+adults = spark.sql("SELECT name, age FROM people WHERE age > 21")  # lazy
+adults.show()                                                     # runs the query
+```
+
+## How to query a DataFrame with SQL
+
+A DataFrame has no name in SQL until it is registered as a view. `DataFrame.createOrReplaceTempView(name)` registers it as a temporary view, and `spark.sql` can then refer to it by that name.<Ref name="guide" /><Ref name="dataframe" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py" title="python/pyspark/sql/dataframe.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+```python
+df = spark.createDataFrame([(1, "Alice", 10), (3, "Charlie", 30)], ["id", "name", "age"])
+df.createOrReplaceTempView("people_view")
+spark.sql("SELECT * FROM people_view WHERE age > 21").show()
+```
+
+| View type | Created with | Visible to | Referred to as |
+|---|---|---|---|
+| Temporary view | `createTempView`, `createOrReplaceTempView`, or `CREATE TEMP VIEW` in SQL | The session that created it; dropped when the session ends | Its name, for example `people_view` |
+| Global temporary view | `createGlobalTempView`, `createOrReplaceGlobalTempView` | All sessions of the application, until the application ends | `global_temp.<name>` |
+
+<small>Source: the Spark SQL Getting Started guide and `dataframe.py`, Spark 4.3.0.<Ref name="started" /><Ref name="dataframe" /></small>
+
+In classic Spark a temporary view referenced in `spark.sql` is resolved when the call is made. In Spark Connect it is analyzed lazily, so dropping or replacing the view after the call can make the query fail or return different results.<Ref name="session" /> [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark) covers this difference.
+
+## How to pass values safely
+
+`args` takes a dictionary for named markers (`:name`) or a list for positional markers (`?`); one query cannot mix the two.<Ref name="session" /> Each value is bound as a SQL literal. A value can also be a `Column` built from a literal or from `array()`, `map()` or `struct()`.<Ref name="session" />
+
+```python
+spark.range(10).createOrReplaceTempView("numbers")
+
+spark.sql("SELECT id FROM numbers WHERE id > :lo AND id < :hi", args={"lo": 3, "hi": 7}).show()
+spark.sql("SELECT id FROM numbers WHERE id BETWEEN ? AND ?", args=[2, 4]).show()
+```
+
+Identifiers such as table names cannot be bound as plain markers; Spark SQL provides the `IDENTIFIER` clause for them. How binding works and why it prevents SQL injection is in [Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>).
+
+## Python string formatting with kwargs
+
+Keyword arguments other than `args` format the SQL string with Python's standard formatter before it runs. A keyword argument can be a DataFrame, which can then be used as a table in the query, or a `Column`; the docstring marks the `kwargs` form, added in 3.3.0, as "experimental and unstable".<Ref name="session" />
+
+```python
+mydf = spark.createDataFrame([(1, 4), (2, 4), (3, 6)], ["A", "B"])
+spark.sql("SELECT {df.A}, {df[B]} FROM {df} WHERE {df[B]} > :minB", {"minB": 5}, df=mydf).show()
+```
+
+Plain Python values substituted this way become part of the SQL text. Parameter markers in `args` keep values out of the text, which is the difference described in [Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>).
+
+## Mixing SQL and the DataFrame API
+
+The PySpark user guide shows several ways to move between the two APIs:<Ref name="guide" />
+
+| Task | Code |
+|---|---|
+| Continue a SQL result with DataFrame methods | `spark.sql("SELECT name, age FROM people").filter("age > 21")` |
+| Read a catalog table as a DataFrame | `spark.read.table("people")` |
+| Use SQL expressions inside the DataFrame API | `df.selectExpr("name", "age + 1 AS age_plus_one")` |
+| Call a Python function from SQL | `spark.udf.register("uppercase_name", uppercase_name)`, then `SELECT uppercase_name(name) ...` |
+| Set a SQL configuration | `spark.sql("SET spark.sql.shuffle.partitions=8")` or `spark.conf.set(...)` |
+| List tables and views | `spark.sql("SHOW TABLES")` or `spark.catalog.listTables()` |
+
+A query can also read files without a table: ``spark.sql("SELECT * FROM parquet.`path/to/file.parquet`")`` runs SQL directly on a Parquet file.<Ref name="loadsave" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-load-save-functions.html" title="Generic Load/Save Functions (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Reading Parquet in PySpark](/wiki/Reading_Parquet_in_PySpark).
+
+A Python function registered for SQL runs as a [user-defined function](</wiki/User-defined_function_(Spark)>) in a Python worker, with the overhead described in [Python UDF vs pandas UDF](/wiki/Python_UDF_vs_pandas_UDF). A whole SQL script, with variables and control flow, can also be passed to `spark.sql`; see [Spark SQL scripting](/wiki/Spark_SQL_scripting).
+
+## See also
+
+- [SparkSession](/wiki/SparkSession)
+- [Parameterized queries (Spark SQL)](</wiki/Parameterized_queries_(Spark_SQL)>)
+- [IDENTIFIER clause (Spark SQL)](</wiki/IDENTIFIER_clause_(Spark_SQL)>)
+- [Spark SQL scripting](/wiki/Spark_SQL_scripting)
+- [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark)
+- [Reading Parquet in PySpark](/wiki/Reading_Parquet_in_PySpark)
+- [DataFrame](/wiki/DataFrame)
+
+## References
+
+<References />
