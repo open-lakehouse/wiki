@@ -1,0 +1,104 @@
+---
+title: Migrating from Informatica or Talend to Apache Spark
+description: Migrating from Informatica PowerCenter or Talend to Apache Spark means rewriting graphical ETL mappings and jobs as Spark SQL, DataFrame code or Spark Declarative Pipelines, moving scheduling to an orchestrator, and checking that the new pipelines produce the same data before cutting over.
+categories: [Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 SQL reference pages for MERGE INTO and join hints, the Declarative Pipelines programming guide, the Spark 4.2.0 and 4.3.0 release notes, python/pyspark/testing/utils.py and python/pyspark/sql/dataframe.py at tag v4.3.0; the Talend Studio user guide pages on Jobs, building standalone Jobs, creating Spark Jobs and converting Jobs, and the tMap component page; the Qlik Talend Open Studio page; the Informatica PowerCenter product page and the Informatica blog post of 2023-12-01 on migration to Databricks
+infobox:
+  type: concept
+  also_known_as: ETL modernization, ETL migration
+  field: Data engineering
+  key_parts: Inventory, concept mapping, rewrite, parity testing, cutover
+  related: "[Spark Declarative Pipelines vs Informatica](/wiki/Spark_Declarative_Pipelines_vs_Informatica), [Spark Declarative Pipelines vs Talend](/wiki/Spark_Declarative_Pipelines_vs_Talend), [ELT vs ETL](/wiki/ELT_vs_ETL)"
+navbox: true
+---
+
+**Migrating from Informatica or Talend to Apache Spark** is the process of replacing pipelines built in a graphical ETL tool, such as Informatica PowerCenter or Talend Studio, with pipelines that run on [Apache Spark](/wiki/Apache_Spark), written as Spark SQL, DataFrame code or [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP). The objects to move are PowerCenter's mappings, mapplets, sessions and workflows,<Ref name="infa-blog" url="https://www.informatica.com/blogs/informatica-cloud-modernization-now-supports-migration-to-databricks.html" title="Informatica Cloud Modernization Now Supports Migration to Databricks" author="Amol Dongre" publisher="Informatica" date="2023-12-01" accessDate="2026-12-15" /> or Talend's Jobs, graphical designs of connected components.<Ref name="talend-job" url="https://help.qlik.com/talend/en-US/studio-user-guide/8.0-R2024-05/what-is-job" title="What is a Job design?" publisher="Qlik (Talend Studio User Guide)" accessDate="2026-12-15" /> Spark does not run these objects, so a migration rewrites each object's logic, maps scheduling to an orchestrator, and compares the outputs of the old and new pipelines before switching consumers over.
+
+## What gets migrated
+
+| Source object | What it holds | Usual Spark counterpart |
+|---|---|---|
+| PowerCenter mapping, Talend Job | Transformation logic from sources to targets<Ref name="infa-blog" /><Ref name="talend-job" /> | A Spark SQL query, a DataFrame function, or an SDP dataset |
+| Lookups, such as a lookup flow in Talend `tMap` | Enrichment of rows from a reference table<Ref name="tmap" url="https://help.qlik.com/talend/en-US/components/8.0/tmap/tmap" title="tMap" publisher="Qlik (Talend Components)" accessDate="2026-12-15" /> | A join, with a broadcast hint for a small reference table |
+| Slowly changing dimension logic | Updates and history rows in a dimension table | [`MERGE INTO`](</wiki/MERGE_INTO_(Spark_SQL)>), or [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) in SDP |
+| PowerCenter session and workflow, Talend subjob triggers | Run settings, connections and the order of tasks<Ref name="infa-blog" /><Ref name="tmap" /> | An orchestrator such as [Apache Airflow](/wiki/Apache_Airflow), or the dependency graph of an SDP pipeline |
+| Talend contexts | Values that change between environments<Ref name="talend-build" url="https://help.qlik.com/talend/en-US/studio-user-guide/8.0-R2025-10/building-job-as-standalone-job" title="Building a Job as a standalone Job" publisher="Qlik (Talend Studio User Guide)" accessDate="2026-12-15" /> | Spark configuration, or the `configuration` block of an SDP pipeline spec<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+## Steps of a migration
+
+1. **Inventory.** List every mapping or Job, its sources and targets, its schedule and its downstream consumers. Pipelines that are no longer run or read can be retired instead of migrated.
+2. **Choose the target form.** Batch transformations of tables map well to Spark SQL. Logic with loops, many parameters or custom code maps to DataFrame code in Python or Scala. A set of related tables that depend on each other maps to an SDP pipeline, where Spark derives the execution order from the queries.<Ref name="sdp" /> See [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines).
+3. **Rewrite.** Translate each object, using the mapping above, and write the results to tables in an [open table format](/wiki/Open_table_format) such as [Apache Iceberg](/wiki/Apache_Iceberg) or [Delta Lake](/wiki/Delta_Lake).
+4. **Test for parity.** Run the old and new pipelines on the same input and compare the outputs; see below.
+5. **Cut over.** Move consumers table by table, keep the old pipeline running until the new one has matched it over several runs, then turn the old one off.
+
+One way to order the work follows the dependency graph: source-aligned tables first, then the tables built from them, so that each rewritten pipeline reads inputs that have already been migrated.
+
+## Rewriting common patterns
+
+A lookup becomes a join. When the reference table is small, a `BROADCAST` hint asks Spark to send it to every executor whatever the `autoBroadcastJoinThreshold` setting, as a lookup cache does.<Ref name="hints" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-qry-select-hints.html" title="Hints (Spark 4.3.0 SQL reference)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Broadcast join](/wiki/Broadcast_join).
+
+```sql
+SELECT /*+ BROADCAST(c) */ o.order_id, o.amount, c.segment
+FROM staging.orders AS o
+LEFT JOIN dim.customers AS c ON o.customer_id = c.customer_id;
+```
+
+A type 1 [slowly changing dimension](/wiki/Slowly_changing_dimension), which keeps only the latest values, becomes a `MERGE INTO`. Spark performs the updates and inserts as one atomic operation, on tables whose [Data Source V2](/wiki/Data_Source_V2) connector supports row-level operations.<Ref name="merge" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-dml-merge-into.html" title="MERGE INTO (Spark 4.3.0 SQL reference)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+```sql
+MERGE INTO dim.customers AS t
+USING staging.customer_updates AS s
+ON t.customer_id = s.customer_id
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;
+```
+
+In an SDP pipeline, AUTO CDC flows apply change events by key and sequence column. Spark 4.2.0 added SCD type 1<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> and Spark 4.3.0 added type 2, which keeps each key's history as rows bounded by `__START_AT` and `__END_AT`; the type 2 target must be in a catalog with DSv2 row-level operations, such as Iceberg.<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="sdp" />
+
+Scheduling and task order move out of the ETL tool. A PowerCenter workflow or a chain of Talend subjobs becomes a [DAG](</wiki/DAG_(orchestration)>) in an orchestrator, whose tasks run Spark jobs, SQL statements or `spark-pipelines run`. Within one SDP pipeline, no explicit ordering is needed between datasets, because SDP builds it from the queries.<Ref name="sdp" />
+
+## Testing for parity
+
+Parity testing checks that the migrated pipeline produces the same rows as the legacy one. Two PySpark functions can be used for it. `pyspark.testing.assertDataFrameEqual`, added in Spark 3.5.0, compares two DataFrames or lists of rows and by default ignores row order.<Ref name="utils" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/testing/utils.py" title="python/pyspark/testing/utils.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> `DataFrame.exceptAll`, added in Spark 2.4.0, returns the rows of one DataFrame that are not in another while keeping duplicates, which shows exactly which rows differ.<Ref name="df" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py" title="python/pyspark/sql/dataframe.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" />
+
+```python
+from pyspark.testing import assertDataFrameEqual
+
+legacy = spark.table("legacy_export.orders_enriched")
+migrated = spark.table("lake.orders_enriched").select(*legacy.columns)
+
+missing = legacy.exceptAll(migrated)   # rows only the legacy pipeline produced
+extra = migrated.exceptAll(legacy)     # rows only the new pipeline produced
+print(missing.count(), extra.count())
+
+assertDataFrameEqual(migrated, legacy)  # raises an error if they differ
+```
+
+Differences can come from semantics rather than logic: how each tool treats nulls in comparisons and joins, string trimming and padding, implicit type conversions, rounding of decimals, and time zones. Spark SQL's behaviour for many of these depends on [ANSI mode](/wiki/Spark_SQL_ANSI_mode). For tests during development, see [Data pipeline testing](/wiki/Data_pipeline_testing) and [Testing Spark Declarative Pipelines](/wiki/Testing_Spark_Declarative_Pipelines).
+
+## Talend specifics
+
+Talend Studio builds Jobs graphically from components, and `tMap` transforms and routes data from one or more sources to one or more destinations.<Ref name="talend-job" /><Ref name="tmap" /> A Job can be built as a standalone Job with `.sh` or `.bat` launchers, with context values kept in `.properties` files.<Ref name="talend-build" /> Talend also has Spark Batch Jobs, Big Data Batch Jobs that use the Spark framework and are configured per Job with a Spark connection,<Ref name="talend-spark" url="https://help.qlik.com/talend/en-US/studio-user-guide/8.0-R2026-08/creating-spark-job" title="Creating a Spark Job" publisher="Qlik (Talend Studio User Guide)" accessDate="2026-12-15" /> and Studio can convert a Standard Job to the Spark framework when its components exist there.<Ref name="talend-convert" url="https://help.qlik.com/talend/en-US/studio-user-guide/8.0-R2026-11/converting-jobs" title="Converting Jobs" publisher="Qlik (Talend Studio User Guide)" accessDate="2026-12-15" /> Such Jobs run on Spark but are still designed and maintained in Talend Studio; moving off Talend means rewriting them as Spark code.
+
+The open source edition, Talend Open Studio, was retired on 31 January 2024 and is no longer hosted or updated by Qlik and Talend.<Ref name="tos" url="https://www.qlik.com/us/products/talend-open-studio" title="Talend Open Studio" publisher="Qlik" accessDate="2026-12-15" /> See [Spark Declarative Pipelines vs Talend](/wiki/Spark_Declarative_Pipelines_vs_Talend).
+
+## Informatica specifics
+
+Informatica's own modernization path moves PowerCenter assets to its cloud platform, Intelligent Data Management Cloud (IDMC).<Ref name="pc" url="https://www.informatica.com/products/data-integration/powercenter.html" title="PowerCenter" publisher="Informatica" accessDate="2026-12-15" /> In December 2023 Informatica wrote that its migration service converts PowerCenter mappings, mapplets, sessions and workflows to IDMC, can repoint their targets to Databricks Delta tables, and runs mappings that qualify for its SQL ELT pushdown mode as Databricks SQL.<Ref name="infa-blog" /> That path keeps the pipelines in Informatica's tools, with Spark-based SQL as the engine for pushed-down mappings. A migration to plain Apache Spark instead rewrites the mappings as described above. See [Spark Declarative Pipelines vs Informatica](/wiki/Spark_Declarative_Pipelines_vs_Informatica).
+
+## See also
+
+- [Spark Declarative Pipelines vs Informatica](/wiki/Spark_Declarative_Pipelines_vs_Informatica)
+- [Spark Declarative Pipelines vs Talend](/wiki/Spark_Declarative_Pipelines_vs_Talend)
+- [Spark Declarative Pipelines vs SSIS](/wiki/Spark_Declarative_Pipelines_vs_SSIS)
+- [Comparison of data pipeline tools](/wiki/Comparison_of_data_pipeline_tools)
+- [MERGE INTO (Spark SQL)](</wiki/MERGE_INTO_(Spark_SQL)>)
+- [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)
+- [ELT vs ETL](/wiki/ELT_vs_ETL)
+
+## References
+
+<References />
