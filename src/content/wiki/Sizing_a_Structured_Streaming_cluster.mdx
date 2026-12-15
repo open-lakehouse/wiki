@@ -1,0 +1,82 @@
+---
+title: Sizing a Structured Streaming cluster
+description: Sizing a Structured Streaming cluster means choosing executors, cores, memory and partitions so that every micro-batch finishes within its trigger interval at peak input rate, with room for the state that stateful queries keep. The inputs are measured from the query's own progress metrics.
+categories: [Concepts, Apache Spark, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: docs/configuration.md, docs/job-scheduling.md, docs/streaming/apis-on-dataframes-and-datasets.md, docs/streaming/structured-streaming-kafka-integration.md and docs/streaming/additional-information.md at tag v4.3.0 of apache/spark, SQLConf.scala and progress.scala at the same tag, and SPARK-24815
+infobox:
+  type: concept
+  also_known_as: Streaming capacity planning
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Peak input rate, processing rate per core, source partitions, shuffle (state) partitions, state memory, trigger interval
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark)"
+  related: "[Streaming query lag](/wiki/Streaming_query_lag), [State store tuning (Structured Streaming)](</wiki/State_store_tuning_(Structured_Streaming)>), [Executor](/wiki/Executor), [Dynamic allocation](/wiki/Dynamic_allocation)"
+navbox: true
+---
+
+**Sizing a Structured Streaming cluster** is choosing the number of [executors](/wiki/Executor), cores per executor, memory and partitions for an [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming) application so that each micro-batch finishes within its trigger interval at the peak input rate, with memory for the state that stateful queries keep. There is no formula in the Spark documentation; the size follows from measurements of the query itself: its processing rate, batch duration and state size from the progress reports, compared with the expected peak input.<Ref name="progress" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/streaming/progress.scala" title="progress.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A cluster that is too small shows as [streaming query lag](/wiki/Streaming_query_lag) that keeps growing.
+
+## What determines the size of a streaming cluster?
+
+| Factor | Why it matters | Where it is set or seen |
+|---|---|---|
+| Peak input rate | The cluster must process at least as fast as data arrives, at the busiest time | `inputRowsPerSecond` in progress reports<Ref name="progress" /> |
+| Processing rate | How many rows per second the current cluster handles | `processedRowsPerSecond`<Ref name="progress" /> |
+| Source parallelism | The Kafka source maps one topic partition to one Spark partition by default; `minPartitions` and `maxRecordsPerPartition` split partitions into more tasks | Kafka source options<Ref name="kafka" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/structured-streaming-kafka-integration.md" title="Structured Streaming + Kafka Integration Guide (docs/streaming/structured-streaming-kafka-integration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Concurrent tasks | Each task uses `spark.task.cpus` cores (default 1); `spark.executor.cores` sets cores per executor (default 1 on YARN, all available cores on a standalone worker) | Spark configuration<Ref name="config" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| State partitions | State is hash-partitioned by key into `spark.sql.shuffle.partitions` partitions (default 200), a number fixed when the query first starts | `numShufflePartitions`, `numStateStoreInstances`<Ref name="progress" /><Ref name="misc" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/additional-information.md" title="Structured Streaming: Miscellaneous Notes (docs/streaming/additional-information.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| State size | State must fit in executor memory (HDFS-backed store) or in native memory and local disk (RocksDB) | `memoryUsedBytes`, `numRowsTotal`<Ref name="progress" /><Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Trigger interval | With a processing-time trigger, a batch that takes longer than the interval is followed at once by the next | Trigger setting<Ref name="guide" /> |
+| Number of queries | All queries in a `SparkSession` share the cluster's resources | Application design<Ref name="guide" /> |
+
+## How to size a streaming cluster from measurements
+
+The steps below use only metrics that Spark reports for every batch.<Ref name="progress" />
+
+1. **Measure throughput on a known cluster.** Run the query on a fixed number of cores against a backlog, for example a Kafka topic read from `earliest`, so that every batch is full. Record `processedRowsPerSecond` and `batchDuration` over many batches.
+2. **Compare with the peak input rate.** Divide the expected peak `inputRowsPerSecond` by the measured processing rate. A ratio above 1 means the cluster falls behind at peak.
+3. **Check parallelism.** If the number of tasks reading the source is below the number of cores, extra cores stay idle; raise the source parallelism (`minPartitions`) or reduce cores.<Ref name="kafka" />
+4. **Check the trigger.** At peak, `batchDuration` should stay below the trigger interval; otherwise batches run back to back and latency grows.<Ref name="guide" />
+5. **Add state memory.** For stateful queries, watch `memoryUsedBytes` and `numRowsTotal` per operator until they level off. If they do not, state is unbounded; see [State store tuning (Structured Streaming)](</wiki/State_store_tuning_(Structured_Streaming)>).
+6. **Leave headroom for recovery.** After downtime or a restart, the query must also work through the backlog that built up. `maxOffsetsPerTrigger` limits the size of those catch-up batches.<Ref name="kafka" />
+
+## Memory for stateful queries
+
+Where state lives decides which memory setting it uses.<Ref name="guide" />
+
+| State store | Holds state in | Settings to size |
+|---|---|---|
+| HDFS-backed (default) | An in-memory map in the executor JVM | Executor heap (`spark.executor.memory`); the Spark guide warns of long garbage collection pauses with millions of keys |
+| [RocksDB](/wiki/RocksDB_state_store) | Native memory and the executor's local disk | Non-heap memory, `spark.executor.memoryOverhead` (default executor memory × 0.10, with a minimum)<Ref name="config" />; local disk; `spark.sql.streaming.stateStore.rocksdb.maxMemoryUsageMB` when bounded (default 500 per node) |
+
+See [Executor memory overhead](/wiki/Executor_memory_overhead) and [Spark memory management](/wiki/Spark_memory_management).
+
+Moving state between executors costs time: when a stateful task runs on an executor other than the one that holds its state, the state is loaded again from the checkpoint. The Spark guide suggests `spark.locality.wait` (default 3 seconds) to keep state store providers on the same executors.<Ref name="guide" /><Ref name="config" />
+
+## Fixed or autoscaling clusters
+
+| | Fixed number of executors | [Dynamic allocation](/wiki/Dynamic_allocation) |
+|---|---|---|
+| How capacity changes | Manually, by restarting with a new size | Spark adds executors when tasks have been pending for `schedulerBacklogTimeout` (default 1 s) and removes executors idle for `executorIdleTimeout` (default 60 s)<Ref name="config" /> |
+| Effect on state | State stays on the same executors | A removed executor's state must be loaded from the checkpoint elsewhere<Ref name="guide" /> |
+| Project status for Structured Streaming | Not applicable | SPARK-24815, "Structured Streaming should support dynamic allocation", has been open since July 2018<Ref name="jira" url="https://issues.apache.org/jira/browse/SPARK-24815" title="SPARK-24815: Structured Streaming should support dynamic allocation" publisher="Apache Software Foundation JIRA" accessDate="2026-12-15" /> |
+
+Changing the number of executors does not change the number of state partitions, which stays fixed for the checkpoint.<Ref name="misc" /> A trigger that runs only periodically, such as `availableNow`, is another way to vary cost: the query processes what is available and stops, and the cluster can be released between runs.<Ref name="guide" /> See [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>) and [Cluster autoscaling](/wiki/Cluster_autoscaling).
+
+## The driver
+
+Each application has one [driver](</wiki/Driver_(Apache_Spark)>). Planning each micro-batch is a timed phase of the batch, reported as `queryPlanning` in `durationMs`, and the time to find the latest source offsets is reported as `latestOffset`.<Ref name="webui" url="https://github.com/apache/spark/blob/v4.3.0/docs/web-ui.md" title="Web UI: Structured Streaming Tab (docs/web-ui.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> When these phases take a large share of `batchDuration`, more executors do not shorten the batch.
+
+## See also
+
+- [Streaming query lag](/wiki/Streaming_query_lag)
+- [Monitoring Structured Streaming queries](/wiki/Monitoring_Structured_Streaming_queries)
+- [State store tuning (Structured Streaming)](</wiki/State_store_tuning_(Structured_Streaming)>)
+- [Executor](/wiki/Executor)
+- [Dynamic allocation](/wiki/Dynamic_allocation)
+- [Single-node vs cluster Spark configuration](/wiki/Single-node_vs_cluster_Spark_configuration)
+
+## References
+
+<References />
