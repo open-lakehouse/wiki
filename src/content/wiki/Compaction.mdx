@@ -3,8 +3,8 @@ title: Compaction
 description: In open table formats, compaction is a maintenance operation that rewrites a table's data files into fewer, larger and often better-ordered files, without changing the rows the table returns.
 categories: [Concepts, Glossary terms, Table formats]
 verified:
-  date: "2026-12-08"
-  against: the maintenance and Spark procedures pages of the Apache Iceberg docs at tag apache-iceberg-1.12.0, the Delta Lake optimizations and deletion vectors docs, and the Apache Hudi 1.2.1 compaction, clustering and configuration docs
+  date: "2026-12-15"
+  against: the maintenance and Spark procedures pages of the Apache Iceberg docs at tag apache-iceberg-1.12.0, the Delta Lake optimizations and deletion vectors docs, and the Apache Hudi 1.2.1 compaction, clustering and configuration docs; on 2026-12-15, the Hudi 1.2.1 clustering docs (run modes, inline clustering, target file size), the rewrite_data_files options in docs/docs/spark-procedures.md, the compaction, manifest and expiration guidance in docs/docs/maintenance.md and spark-structured-streaming.md at apache-iceberg-1.12.0, and the OPTIMIZE and auto compaction sections of docs/src/content/docs/optimizations-oss/index.mdx and the VACUUM section of delta-utility/index.mdx at tag v4.5.0 of delta-io/delta
 infobox:
   type: concept
   also_known_as: File compaction, bin-packing, OPTIMIZE (Delta Lake), clustering (Hudi)
@@ -15,13 +15,17 @@ infobox:
 navbox: true
 ---
 
-In [open table formats](/wiki/Open_table_format), **compaction** is a maintenance operation that rewrites a table's data files into fewer, larger and often better-ordered files, without changing the rows the table returns. It is the main remedy for the [small files problem](/wiki/Small_files_problem) and, when the rewrite also sorts the data, a way to make [data skipping](/wiki/Data_skipping) more effective. The rewrite is committed as a new table version that replaces the old files with the new ones, so readers of earlier versions are not affected: [Delta Lake](/wiki/Delta_Lake)'s documentation states that `OPTIMIZE` makes no data-related changes, and that a read before and after it has the same results.<Ref name="delta-opt" url="https://docs.delta.io/optimizations-oss/" title="Optimizations" publisher="Delta Lake" accessDate="2026-12-08" />
+In [open table formats](/wiki/Open_table_format), **compaction** is a maintenance operation that rewrites a table's data files into fewer, larger and often better-ordered files, without changing the rows the table returns. It is the main remedy for the [small files problem](/wiki/Small_files_problem) left by streaming and other frequent small writes and, when the rewrite also sorts the data, a way to make [data skipping](/wiki/Data_skipping) more effective. [Apache Iceberg](/wiki/Apache_Iceberg) runs it with the `rewrite_data_files` procedure, [Delta Lake](/wiki/Delta_Lake) with `OPTIMIZE` or automatic compaction after writes, and [Apache Hudi](/wiki/Apache_Hudi) with its clustering service.<Ref name="ice-proc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (Apache Iceberg 1.12.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="delta-opt" url="https://docs.delta.io/optimizations-oss/" title="Optimizations" publisher="Delta Lake" accessDate="2026-12-08" /> Compaction is one of several [table maintenance](/wiki/Table_maintenance) jobs: the files it replaces stay in storage for older table versions until snapshot expiration or `VACUUM` removes them.
+
+## How compaction works
+
+A compaction job selects files by size or by the deletes applied to them, writes their rows into new files, and commits a new table version that replaces the old files with the new ones, so readers of earlier versions are not affected. [Delta Lake](/wiki/Delta_Lake)'s documentation states that `OPTIMIZE` makes no data-related changes, and that a read before and after it has the same results.<Ref name="delta-opt" />
 
 ## Which compaction is meant?
 
 The word means different things in different projects.
 
-- In [Apache Iceberg](/wiki/Apache_Iceberg) and Delta Lake, compaction is a rewrite of data files to fix their size, and optionally their order.<Ref name="ice-proc" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (Apache Iceberg 1.12.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="delta-opt" />
+- In [Apache Iceberg](/wiki/Apache_Iceberg) and Delta Lake, compaction is a rewrite of data files to fix their size, and optionally their order.<Ref name="ice-proc" /><Ref name="delta-opt" />
 - In [Apache Hudi](/wiki/Apache_Hudi), compaction is the table service that merges the row-based log files of a merge-on-read table into a new columnar base file. It does not apply to copy-on-write tables. The operation that combines small files and sorts data is called **clustering**.<Ref name="hudi-compact" url="https://hudi.apache.org/docs/compaction" title="Compaction (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-08" /><Ref name="hudi-cluster" url="https://hudi.apache.org/docs/clustering" title="Clustering (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-08" /> See [Hudi clustering and compaction](/wiki/Hudi_clustering_and_compaction).
 
 ## Strategies compared
@@ -54,7 +58,21 @@ Under merge-on-read, updates and deletes are written as separate files that read
 - **Delta Lake** applies changes recorded in [deletion vectors](/wiki/Deletion_vector) when files are rewritten, but `OPTIMIZE` gives no guarantee to apply all of them; `REORG TABLE ... APPLY (PURGE)` rewrites every file that has one.<Ref name="delta-dv" url="https://docs.delta.io/delta-deletion-vectors/" title="What are deletion vectors?" publisher="Delta Lake" accessDate="2026-12-08" />
 - **Hudi** schedules compaction of a merge-on-read table with a trigger strategy, by default `NUM_COMMITS` with 5 delta commits since the last compaction, and runs it asynchronously by default.<Ref name="hudi-compact" /><Ref name="hudi-conf" />
 
-## Example
+## When is compaction needed?
+
+- **Many small files.** The Iceberg documentation states that small data files cause an unnecessary amount of metadata and less efficient queries from file-open costs, and points to the `files` metadata table for inspecting file sizes and deciding when to compact partitions.<Ref name="ice-maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (Apache Iceberg 1.12.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Streaming writes are a common source, because each batch is typically small.<Ref name="ice-stream" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-structured-streaming.md" title="Spark Structured Streaming (Apache Iceberg 1.12.0 docs)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+- **Accumulated row-level deletes.** Under merge-on-read, delete files or deletion vectors build up until compaction applies them; see below.
+- **A new sort or partition layout.** Rewriting applies a table's current sort order or partition spec to old data; Iceberg's `output-spec-id` option reorganizes data into a given partition spec.<Ref name="ice-proc" />
+
+## How to run compaction
+
+| | Apache Iceberg (Spark SQL) | Delta Lake | Apache Hudi |
+|---|---|---|---|
+| **Manual** | `CALL catalog.system.rewrite_data_files('db.t')`<Ref name="ice-proc" /> | `OPTIMIZE t`, from Delta Lake 1.2.0<Ref name="delta-opt" /> | Clustering table service, run asynchronously or synchronously<Ref name="hudi-cluster2" url="https://hudi.apache.org/docs/clustering" title="Clustering (version 1.2.1)" publisher="Apache Hudi" accessDate="2026-12-15" /> |
+| **Automatic after writes** | The maintenance docs describe compaction as an explicit procedure call or Spark action (`rewriteDataFiles`)<Ref name="ice-maint" /> | Auto compaction, from Delta Lake 3.1.0: `delta.autoOptimize.autoCompact` or `spark.databricks.delta.autoCompact.enabled`, 128 MB target by default<Ref name="delta-opt2" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/optimizations-oss/index.mdx" title="Optimizations (Delta Lake docs at v4.5.0)" publisher="Delta Lake" accessDate="2026-12-15" /> | Inline clustering (`hoodie.clustering.inline`), scheduled after each commit<Ref name="hudi-cluster2" /> |
+| **Target file size** | `target-file-size-bytes`, default the table's `write.target-file-size-bytes` (512 MB)<Ref name="ice-proc" /> | `spark.databricks.delta.autoCompact.maxFileSize` for auto compaction<Ref name="delta-opt2" /> | `hoodie.clustering.plan.strategy.target.file.max.bytes`<Ref name="hudi-cluster2" /> |
+
+Delta's auto compaction runs synchronously on the cluster that performed the write, only for partitions or tables with at least `spark.databricks.delta.autoCompact.minNumFiles` small files, and only on files not compacted before.<Ref name="delta-opt2" />
 
 ```sql
 -- Apache Iceberg (Spark SQL): z-order one month of data on two columns
@@ -67,7 +85,21 @@ CALL catalog.system.rewrite_data_files(
 
 -- Delta Lake: the same idea
 OPTIMIZE events WHERE event_date >= '2026-11-01' ZORDER BY (user_id, event_type);
+
+-- Delta Lake: compact automatically after each write to this table
+ALTER TABLE events SET TBLPROPERTIES ('delta.autoOptimize.autoCompact' = 'true');
 ```
+
+## Compaction and other maintenance
+
+Compaction does not free storage by itself. The old files remain referenced by earlier table versions: Iceberg deletes a data file only when no snapshot that may be used for time travel or rollback still references it, so [snapshot expiration](/wiki/Snapshot_expiration) has to run afterwards, and Delta Lake removes them with [`VACUUM`](/wiki/Delta_Lake_vacuum) once they are older than the retention period.<Ref name="ice-maint" /><Ref name="delta-util" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-utility/index.mdx" title="Table utility commands (Delta Lake docs at v4.5.0)" publisher="Delta Lake" accessDate="2026-12-15" /> Fewer data files also mean fewer manifest entries in Iceberg; manifests themselves are regrouped with `rewrite_manifests` (see [Iceberg metadata bloat](/wiki/Iceberg_metadata_bloat)).<Ref name="ice-maint" />
+
+| Job | What it does | Runs after compaction to |
+|---|---|---|
+| [Compaction](/wiki/Compaction) | Rewrites small files into larger ones | n/a |
+| [Snapshot expiration](/wiki/Snapshot_expiration) or `VACUUM` | Deletes files only old versions use | Free the space of the replaced files |
+| [Orphan file](/wiki/Orphan_files) removal | Deletes files no version references | Clean up after failed compaction jobs |
+| Manifest rewrite (Iceberg) | Regroups metadata | Keep planning fast |
 
 ## Compaction and concurrent writes
 
@@ -82,6 +114,8 @@ Compaction is a commit that removes files, so it can collide with concurrent wri
 - [Liquid clustering](/wiki/Liquid_clustering)
 - [Hudi clustering and compaction](/wiki/Hudi_clustering_and_compaction)
 - [Data skipping](/wiki/Data_skipping)
+- [Iceberg metadata bloat](/wiki/Iceberg_metadata_bloat)
+- [Iceberg partitioning best practices](/wiki/Iceberg_partitioning_best_practices)
 
 ## References
 
