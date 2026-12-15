@@ -3,8 +3,8 @@ title: AUTO CDC (Spark Declarative Pipelines)
 description: AUTO CDC is the Spark Declarative Pipelines API that applies a stream of change events to a target streaming table by key and sequence value, as slowly changing dimension type 1 or type 2.
 categories: [Concepts, Glossary terms, Pipelines and orchestration, Apache Spark]
 verified:
-  date: "2026-12-08"
-  against: the Spark 4.3.0 Declarative Pipelines programming guide, the Spark 4.2.0 and 4.3.0 release notes, SPARK-58321, and at tag v4.3.0 python/pyspark/pipelines/api.py, SqlBaseParser.g4 and the autocdc package in sql/pipelines (ChangeArgs.scala, AutoCdcReservedNames.scala, Scd2BatchProcessor.scala), plus the Databricks AUTO CDC documentation for the API's history
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide (re-checked 2026-12-15 against docs/declarative-pipelines-programming-guide.md at tag v4.3.0), the Delta Lake merge documentation, the Spark 4.2.0 and 4.3.0 release notes, SPARK-58321, and at tag v4.3.0 python/pyspark/pipelines/api.py, SqlBaseParser.g4 and the autocdc package in sql/pipelines (ChangeArgs.scala, AutoCdcReservedNames.scala, Scd2BatchProcessor.scala), plus the Databricks AUTO CDC documentation for the API's history
 infobox:
   type: concept
   also_known_as: Auto CDC, AutoCDC, create_auto_cdc_flow
@@ -16,7 +16,21 @@ infobox:
 navbox: true
 ---
 
-**AUTO CDC** is the [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) API that applies a stream of change events to a target [streaming table](/wiki/Streaming_table) by key and sequence value, as [slowly changing dimension](/wiki/Slowly_changing_dimension) type 1 or type 2.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> It replaces hand-written `MERGE` logic for [change data capture](/wiki/Change_data_capture) feeds: SDP matches events to rows, applies them in sequence order, and discards stale or duplicate events. AUTO CDC was added in Spark 4.2.0 with SCD type 1, and Spark 4.3.0 added SCD type 2.<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+**AUTO CDC** is the [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) API that applies a stream of change events to a target [streaming table](/wiki/Streaming_table) by key and sequence value, as [slowly changing dimension](/wiki/Slowly_changing_dimension) type 1 or type 2.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> It is how SDP does [change data capture](/wiki/Change_data_capture) without custom merge logic: the flow names the key columns, a sequencing expression and an optional delete condition, and SDP matches events to rows, applies them in sequence order, and discards stale or duplicate events, work that otherwise needs a hand-written `MERGE` per batch.<Ref name="sdp" /> AUTO CDC was added in Spark 4.2.0 with SCD type 1, and Spark 4.3.0 added SCD type 2.<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-08" /><Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## CDC without custom merge logic
+
+Without AUTO CDC, applying a change feed to a table means writing the merge by hand, usually as a [Structured Streaming](/wiki/Structured_Streaming) `foreachBatch` function that runs `MERGE INTO` on each micro-batch. The table format's `MERGE` does part of the work, but the code around it has to handle the rest. Delta Lake's documentation, for example, notes that a merge can fail when several source rows match the same target row, because the update is ambiguous, and suggests preprocessing the source to remove the duplicates.<Ref name="deltamerge" url="https://docs.delta.io/delta-update/" title="Table deletes, updates, and merges" publisher="Delta Lake" accessDate="2026-12-15" />
+
+| Concern | Hand-written `MERGE` per batch | AUTO CDC |
+|---|---|---|
+| Several events for one key in a batch | Reduce to one row per key before the merge, or it can fail<Ref name="deltamerge" /> | Collapsed to the highest sequence value per key<Ref name="sdp" /> |
+| Events that arrive out of order | Compare with the state already in the table in the merge condition | Discarded if older than the applied state, within a batch and across runs<Ref name="sdp" /> |
+| Redelivered events | Make the merge idempotent | Converge to the same result<Ref name="sdp" /> |
+| Deletes | A `WHEN MATCHED ... THEN DELETE` clause | `apply_as_deletes` or `APPLY AS DELETE WHEN`<Ref name="sdp" /> |
+| History (SCD type 2) | Stage each change twice to close the old row and insert the new one<Ref name="deltamerge" /> | `stored_as_scd_type=2`<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="pyspark/pipelines/api.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Checkpoint and trigger | Written in the job | Managed by the pipeline<Ref name="sdp" /> |
+| Target format | Any format whose engine supports `MERGE` | A connector with DSv2 `SupportsRowLevelOperations`<Ref name="sdp" /> |
 
 ## Keys and sequencing
 
@@ -26,7 +40,7 @@ Because events are ordered by sequence value and not by arrival, the source does
 
 ## Python API
 
-In Python, the target is declared with `dp.create_streaming_table` and the flow with `dp.create_auto_cdc_flow`. The parameters at the v4.3.0 tag are:<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="pyspark/pipelines/api.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+In Python, the target is declared with `dp.create_streaming_table` and the flow with `dp.create_auto_cdc_flow`. The parameters at the v4.3.0 tag are:<Ref name="api" />
 
 | Parameter | Required | Meaning |
 |---|---|---|
