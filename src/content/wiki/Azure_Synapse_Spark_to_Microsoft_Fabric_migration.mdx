@@ -1,0 +1,77 @@
+---
+title: Azure Synapse Spark to Microsoft Fabric migration
+description: Azure Synapse Spark to Microsoft Fabric migration is the work of moving Apache Spark pools, notebooks, Spark job definitions, libraries, configurations and Hive Metastore metadata from Azure Synapse Analytics to Fabric Data Engineering.
+categories: [Concepts, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: Microsoft Learn (Overview of migrating Azure Synapse Spark to Fabric; Compare Fabric Data Engineering and Azure Synapse Spark; the Spark Migration Assistant; the task articles for notebooks, Spark job definitions, Spark pools, configurations, libraries, Hive Metastore metadata and data and pipelines; Apache Spark runtimes in Fabric; Azure Synapse runtimes for Apache Spark)
+infobox:
+  type: concept
+  also_known_as: Synapse to Fabric migration
+  field: Managed Spark services
+  key_parts: Spark pools to environments, notebooks, Spark job definitions, libraries, Spark configurations, Hive Metastore to lakehouse, ADLS Gen2 to OneLake
+  related: "[Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services), [Hive Metastore](/wiki/Hive_Metastore), [Delta Lake](/wiki/Delta_Lake)"
+navbox: true
+---
+
+**Azure Synapse Spark to Microsoft Fabric migration** is the work of moving [Apache Spark](/wiki/Apache_Spark) workloads (Spark pools, notebooks, Spark job definitions, libraries, configurations and lake database metadata) from Azure Synapse Analytics to Fabric Data Engineering. Microsoft describes it as a copy-and-adapt process rather than an in-place move: many items can be copied quickly, but runtime behavior has to be validated and Synapse-specific integrations replaced.<Ref name="overview" url="https://learn.microsoft.com/en-us/fabric/data-engineering/migrate-synapse-overview" title="Overview of migrating Azure Synapse Spark to Fabric" publisher="Microsoft Learn" accessDate="2026-12-15" /> Microsoft has not announced the retirement of Azure Synapse Analytics or of its Spark 3.5 runtime, and there is no announced migration deadline.<Ref name="synrt" url="https://learn.microsoft.com/en-us/azure/synapse-analytics/spark/apache-spark-version-support" title="Azure Synapse runtimes" publisher="Microsoft Learn" accessDate="2026-12-15" />
+
+## What changes between Synapse Spark and Fabric Spark
+
+Microsoft's comparison lists the differences that most migrations must handle.<Ref name="compare" url="https://learn.microsoft.com/en-us/fabric/data-engineering/comparison-between-fabric-and-azure-synapse-spark" title="Compare Fabric Data Engineering and Azure Synapse Spark" publisher="Microsoft Learn" accessDate="2026-12-15" />
+
+| | Azure Synapse Spark | Fabric Spark |
+|---|---|---|
+| **Pools** | A Spark pool is a fixed compute resource with a maximum node count | Starter pools (pre-warmed) and custom pools; a pool is a template, and total compute is bounded by the capacity's vCores |
+| **Minimum nodes** | 3 | 1 |
+| **Configuration and libraries** | Pool level, workspace level (libraries) and inline | Environment level and inline; no workspace-level packages |
+| **Primary storage** | Azure Data Lake Storage (ADLS) Gen2 | OneLake |
+| **Hive Metastore** | Internal, or external on Azure SQL Database | Internal (lakehouse) only |
+| **Notebook languages** | Python, Scala, Spark SQL, R, .NET | Python, Scala, Spark SQL, R |
+| **Spark job definition languages** | Python, Scala, .NET | Python, Scala, R |
+| **Utilities library** | `mssparkutils` | `notebookutils` |
+| **Node families** | Memory optimized, GPU accelerated | Memory optimized |
+| **Autopause** | Configurable, minimum 5 minutes | Fixed 2 minutes after the session expires |
+
+Source: Compare Fabric Data Engineering and Azure Synapse Spark.<Ref name="compare" />
+
+The same page lists what Fabric does not support: an external Hive Metastore, GPU-accelerated pools, .NET for Spark (C#), managed identity for Key Vault in notebooks, and Data Movement and Transformation Services connections in notebooks or Spark job definitions. It also notes that Fabric turns on V-order and optimized write by default, while optimized write is off by default in Synapse.<Ref name="compare" />
+
+## Which Spark versions are involved?
+
+Azure Synapse lists the Azure Synapse Runtime for Apache Spark 3.5 as generally available; the 3.4 and 3.3 runtimes are deprecated, with end of support effective on 31 March 2026 and 31 March 2025.<Ref name="synrt" /> Fabric lists Runtime 2.0 (Apache Spark 4.1, Java 21, Scala 2.13.16, Python 3.13, Delta Lake 4.2) as generally available and the default for new workspaces, and Runtime 1.3 (Apache Spark 3.5.5, Java 11, Python 3.11, Delta Lake 3.2) with the release stage EOSA (end of support announced).<Ref name="fabricrt" url="https://learn.microsoft.com/en-us/fabric/data-engineering/runtime" title="Apache Spark runtimes in Fabric" publisher="Microsoft Learn" accessDate="2026-12-15" />
+
+A migration from Synapse Spark 3.5 to Fabric Runtime 2.0 is therefore also a [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration), with Scala 2.12 to 2.13 and Java changes for compiled code. Microsoft warns that when the runtime changes, JAR libraries have "a significant chance" of not working because of changed dependencies.<Ref name="fabricrt" /> [Spark Matrix](https://openlakehouse.io/spark-matrix), an open dataset that compares Apache Spark features across managed Spark platforms with each cell traced to the Apache Spark source or a vendor statement, records the Apache Spark base of each Synapse and Fabric runtime.
+
+## How are Synapse Spark items migrated?
+
+**Spark Migration Assistant.** Fabric has a guided migration workflow, in public preview, opened from a Fabric workspace with *Migrate*. It migrates Spark pools to Fabric pools and environments, notebooks and Spark job definitions with their environments, and lake databases, which become schemas in a lakehouse with managed [Delta Lake](/wiki/Delta_Lake) tables exposed through OneLake shortcuts. The workflow does not move data, and it writes a migration report for each run.<Ref name="assistant" url="https://learn.microsoft.com/en-us/fabric/data-engineering/synapse-to-fabric-spark-migration-assistant" title="Spark Synapse to Fabric Spark Migration Assistant" publisher="Microsoft Learn" accessDate="2026-12-15" />
+
+**Notebooks.** Besides the assistant, notebooks can be exported from Synapse Studio as `.ipynb` files and imported into Fabric, or moved with a script that uses the Synapse and Fabric APIs. After import, referenced notebooks, pool-specific libraries and configurations, linked services and mount points have to be checked.<Ref url="https://learn.microsoft.com/en-us/fabric/data-engineering/migrate-synapse-notebooks" title="Migrate notebooks from Azure Synapse to Fabric" publisher="Microsoft Learn" accessDate="2026-12-15" />
+
+**Spark job definitions.** A job definition can be recreated by hand from its exported settings (main file, references, parameters) or moved with the Fabric API. Fabric job definitions take `.py`, `.R` and `.jar` files, and add built-in scheduling and retry policies.<Ref url="https://learn.microsoft.com/en-us/fabric/data-engineering/migrate-synapse-spark-job-definition" title="Migrate Spark job definitions from Azure Synapse to Fabric" publisher="Microsoft Learn" accessDate="2026-12-15" /><Ref name="compare" />
+
+**Pools, configurations and libraries.** A single Synapse pool without custom settings can map to a Fabric starter pool; otherwise Microsoft suggests a custom pool and an environment for each Synapse pool. Spark properties exported from a Synapse pool are added to an environment's *Spark properties*, and libraries from `requirements.txt`, `environment.yml` or workspace packages are added to the environment's public or custom libraries.<Ref url="https://learn.microsoft.com/en-us/fabric/data-engineering/migrate-synapse-spark-pools" title="Migrate Spark pools from Azure Synapse to Fabric" publisher="Microsoft Learn" accessDate="2026-12-15" /><Ref url="https://learn.microsoft.com/en-us/fabric/data-engineering/migrate-synapse-spark-configurations" title="Migrate Spark configurations from Azure Synapse to Fabric" publisher="Microsoft Learn" accessDate="2026-12-15" /><Ref url="https://learn.microsoft.com/en-us/fabric/data-engineering/migrate-synapse-spark-libraries" title="Migrate Spark libraries from Azure Synapse to Fabric" publisher="Microsoft Learn" accessDate="2026-12-15" />
+
+## How are metadata and data migrated?
+
+**Hive Metastore.** Microsoft provides a pair of notebooks: one, run in Synapse, exports databases, tables and partitions from the [Hive Metastore](/wiki/Hive_Metastore) to OneLake with Spark's catalog API; the other, run in Fabric, imports them into a lakehouse, remapping managed-table locations through a shortcut to the Synapse warehouse directory. The scripts copy only catalog objects; the data must already be copied or reachable through shortcuts.<Ref url="https://learn.microsoft.com/en-us/fabric/data-engineering/migrate-synapse-hms-metadata" title="Migrate Hive Metastore metadata from Azure Synapse to Fabric" publisher="Microsoft Learn" accessDate="2026-12-15" />
+
+**Data.** Data can stay in ADLS Gen2 behind OneLake shortcuts, with no copy; Delta tables shortcut into a lakehouse's Tables section are registered automatically. Alternatively it can be copied into OneLake with `mssparkutils` `fastcp`, AzCopy, a copy activity or Azure Storage Explorer.<Ref name="datapipe" url="https://learn.microsoft.com/en-us/fabric/data-engineering/migrate-synapse-data-pipelines" title="Migrate data and pipelines from Azure Synapse to Fabric" publisher="Microsoft Learn" accessDate="2026-12-15" /> Pipelines with notebook or Spark job definition activities move to Data Factory pipelines in Fabric and must point at the migrated items.<Ref name="datapipe" />
+
+## Use in an open lakehouse
+
+Fabric Runtime includes Delta Lake as a core component, and Delta tables left in ADLS Gen2 can be registered in a Fabric lakehouse through shortcuts without copying them.<Ref name="fabricrt" /><Ref name="datapipe" /> Tables kept in an open format in ADLS Gen2 also stay readable by other Spark engines that can reach the storage account. Code that depends on `mssparkutils`, linked services or .NET for Spark is the part that ties a workload to one platform; plain PySpark, Scala and Spark SQL code needs fewer changes. See [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services) and [Evaluating a Spark platform](/wiki/Evaluating_a_Spark_platform) for other targets.
+
+## See also
+
+- [Spark Matrix](/wiki/Spark_Matrix)
+- [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services)
+- [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration)
+- [Hadoop migration to a lakehouse](/wiki/Hadoop_migration_to_a_lakehouse)
+- [Hive Metastore](/wiki/Hive_Metastore)
+- [Native execution engine (Spark)](</wiki/Native_execution_engine_(Spark)>)
+
+## References
+
+<References />
