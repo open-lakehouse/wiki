@@ -1,0 +1,85 @@
+---
+title: Lakehouse vs data lake
+description: A lakehouse is a data lake with a transactional metadata layer. Both keep open files on low-cost object storage; the lakehouse adds an open table format and a catalog that define which files make up each table version, which gives ACID commits, versioning and schema management.
+categories: [Concepts, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the CIDR 2021 lakehouse paper, the Apache Iceberg table spec (format/spec.md on main), the Delta Lake PROTOCOL.md on master, the Delta Lake table utility commands documentation on master, the Iceberg Spark procedures and maintenance docs on main, and the Apache ORC ACID documentation on main
+infobox:
+  type: concept
+  field: Data management, analytics
+  key_parts: Object storage, open file formats, a transactional metadata layer (open table format), a catalog
+  related: "[Data lake](/wiki/Data_lake), [Open lakehouse](/wiki/Open_lakehouse), [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse), [Open table format](/wiki/Open_table_format), [Delta Lake vs Parquet](/wiki/Delta_Lake_vs_Parquet)"
+navbox: true
+---
+
+A **lakehouse** is a [data lake](/wiki/Data_lake) with a transactional metadata layer: the same open files on low-cost object storage, plus an [open table format](/wiki/Open_table_format) and a [catalog](/wiki/Data_catalog) that define which files belong to each version of a table. A plain **data lake** stores files in open formats such as [Apache Parquet](/wiki/Apache_Parquet) that engines read directly, applies the schema when the data is read, and has no table-level transactions.<Ref name="cidr" url="https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf" title="Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics" author="Michael Armbrust, Ali Ghodsi, Reynold Xin, Matei Zaharia" publisher="CIDR 2021" date="2021-01" accessDate="2026-12-15" /> The metadata layer is what adds ACID transactions, versioning and schema evolution, while the data stays in the lake's storage and file formats.<Ref name="cidr" /> A data lake can usually become a lakehouse in place, by writing table metadata over the existing files.
+
+## What is the difference between a lakehouse and a data lake?
+
+The CIDR 2021 paper that set out the lakehouse design describes data lakes as low-cost storage systems with a file API that hold data in generic and usually open file formats. It calls the data lake a schema-on-read architecture that made it cheap to store any data but pushed the problem of data quality and governance downstream.<Ref name="cidr" /> The same paper says data lakes have traditionally managed data as "just a bunch of files", which makes it hard to offer transactions, rollback to old table versions and zero-copy cloning.<Ref name="cidr" />
+
+The paper's proposal is to keep the data in a low-cost object store in a standard file format, and to add a transactional metadata layer on top that defines which objects are part of a table version. Management features such as ACID transactions and versioning live in that layer, and clients can still read the objects directly in the standard file format.<Ref name="cidr" /> [Delta Lake](/wiki/Delta_Lake) and [Apache Iceberg](/wiki/Apache_Iceberg) are the examples the paper gives of systems that add management features to data lakes in this way.<Ref name="cidr" />
+
+## Comparison table
+
+| | Data lake | Lakehouse |
+|---|---|---|
+| **Storage** | Object storage or HDFS<Ref name="cidr" /> | The same object storage<Ref name="cidr" /> |
+| **Data files** | Open file formats such as Parquet and ORC, plus any other files<Ref name="cidr" /> | Open file formats; Delta Lake stores table data as Parquet files,<Ref name="delta" url="https://github.com/delta-io/delta/blob/master/PROTOCOL.md" title="Delta Transaction Protocol (PROTOCOL.md)" publisher="Delta Lake project" accessDate="2026-12-15" /> Iceberg as Parquet, Avro or ORC<Ref name="icespec" url="https://github.com/apache/iceberg/blob/main/format/spec.md" title="Iceberg Table Spec (format/spec.md)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **What a table is** | A directory of files, usually laid out with [Hive-style partitioning](/wiki/Hive-style_partitioning) | An explicit list of files in table metadata; Iceberg tracks individual data files, not directories<Ref name="icespec" /> |
+| **Schema** | Applied on read<Ref name="cidr" /> | Stored in table metadata and enforced on write; see [schema evolution](/wiki/Schema_evolution) |
+| **Transactions** | None at table level | ACID commits: Delta Lake through its transaction log, Iceberg through an atomic swap of the table metadata file<Ref name="delta" /><Ref name="icespec" /> |
+| **Concurrent readers and writers** | A reader can see a half-written result | Readers see one committed snapshot and take no locks<Ref name="icespec" /> |
+| **Versions** | Not tracked | Each commit creates a new table snapshot, which engines use for [time travel](</wiki/Time_travel_(SQL)>) queries<Ref name="icespec" /> |
+| **Catalog** | Optional metastore, such as the [Hive Metastore](/wiki/Hive_Metastore), for table names and partitions | Holds the pointer to each Iceberg table's current metadata and commits by check-and-put, unless the file system offers atomic rename;<Ref name="icespec" /> see [Comparison of lakehouse catalogs](/wiki/Comparison_of_lakehouse_catalogs) |
+| **Maintenance** | Files are added and removed by hand or by jobs | Old snapshots and files must be expired or vacuumed<Ref name="maint" url="https://github.com/apache/iceberg/blob/main/docs/docs/maintenance.md" title="Maintenance (Iceberg docs, main)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+## How it works
+
+In a data lake, adding or changing data means adding or removing files in a directory, and there is no single step at which the change becomes visible. The Apache ORC documentation records the problem for Hive tables: the only way to add data to a table atomically was to add a new partition, and updating or deleting data meant removing a partition and adding it back, which could not be done atomically.<Ref name="orc" url="https://github.com/apache/orc/blob/main/site/_docs/acid.md" title="ACID support (Apache ORC docs)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+In a lakehouse, the table format keeps the list of files. The Iceberg spec says the format tracks individual data files instead of directories, so writers can create data files in place and add them to the table only in an explicit commit. Every change creates a new metadata file and replaces the old one with an atomic swap.<Ref name="icespec" /> The Delta Lake protocol brings ACID properties to large collections of files in a distributed file system or object store; readers use the transaction log to choose which data files make up one consistent snapshot.<Ref name="delta" /> See [ACID](/wiki/ACID) for the commit step each format uses.
+
+## Turning a data lake into a lakehouse
+
+Because both designs use the same files, a directory of Parquet files can usually be turned into a table without copying data.
+
+- **Delta Lake.** `CONVERT TO DELTA` converts a Parquet table in place. It lists all files in the directory, creates a transaction log that tracks them, and infers the schema from the Parquet footers; partition columns must be named with their types.<Ref name="dutil" url="https://github.com/delta-io/delta/blob/master/docs/src/content/docs/delta-utility/index.mdx" title="Table utility commands (Delta Lake documentation source)" publisher="Delta Lake project" accessDate="2026-12-15" />
+- **Apache Iceberg.** The Spark `migrate` procedure replaces a Hive or Spark table with an Iceberg table that uses the source's data files; supported formats are Avro, Parquet and ORC, and bucketed tables are not supported. The `snapshot` procedure creates a test copy that shares the source files without changing the source, and `add_files` adds existing files to an Iceberg table without moving them.<Ref name="proc" url="https://github.com/apache/iceberg/blob/main/docs/docs/spark-procedures.md" title="Spark Procedures (Iceberg docs, main)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+```sql
+-- Delta Lake with Spark SQL: convert a partitioned Parquet directory in place
+CONVERT TO DELTA parquet.`s3://bucket/events` PARTITIONED BY (event_date DATE);
+
+-- Apache Iceberg with Spark SQL: replace a Hive table with an Iceberg table
+CALL catalog_name.system.migrate('spark_catalog.db.events');
+```
+
+After a Delta conversion, files that the transaction log does not track are invisible to readers and can be deleted by `VACUUM`, so the Delta documentation advises that all writes go through Delta Lake.<Ref name="dutil" /> The same applies in Iceberg: once `add_files` registers files, later `expire_snapshots` calls can delete them.<Ref name="proc" /> [Delta Lake vs Parquet](/wiki/Delta_Lake_vs_Parquet) compares a Delta table with a plain Parquet directory in more detail.
+
+## When each is used
+
+The CIDR paper describes a lakehouse that still stores raw data, as a data lake does, while also supporting the ETL or ELT processes that curate it.<Ref name="cidr" /> In practice the two often sit in the same storage: tables are managed by a table format, and files that are not tables, such as images, documents or logs, stay as plain files. A layered design such as the [Medallion architecture](/wiki/Medallion_architecture) usually keeps raw landing data and curated tables side by side.
+
+A plain data lake has fewer parts: no table format library and no catalog are needed to write a file. The paper notes that a metadata layer alone is not enough for good SQL performance, which also depends on caching, auxiliary data structures and data layout.<Ref name="cidr" />
+
+## Limitations of each
+
+- **Data lake.** No atomic commits, no consistent snapshots under concurrent writes and no table history.<Ref name="cidr" /><Ref name="orc" />
+- **Lakehouse.** The table format and catalog have to be supported by every engine that reads or writes the table. Snapshots accumulate until they are expired, and data files are not deleted while a retained snapshot refers to them.<Ref name="maint" /> In Delta Lake tables that use the `catalogManaged` table feature, the catalog decides whether a commit succeeded, and filesystem-based access is not supported.<Ref name="delta" />
+- **Both.** Small files from frequent writes slow down reads; see [Small files problem](/wiki/Small_files_problem).
+
+## See also
+
+- [Data lake](/wiki/Data_lake)
+- [Open lakehouse](/wiki/Open_lakehouse)
+- [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse)
+- [Delta Lake vs Parquet](/wiki/Delta_Lake_vs_Parquet)
+- [File format vs table format](/wiki/File_format_vs_table_format)
+- [Lakehouse lock-in](/wiki/Lakehouse_lock-in)
+- [Open table format](/wiki/Open_table_format)
+
+## References
+
+<References />

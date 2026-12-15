@@ -1,10 +1,10 @@
 ---
 title: Single-node vs distributed processing
-description: Single-node processing runs a query or job on one machine, usually with many threads; distributed processing splits it across a cluster. Distribution adds capacity but also costs, such as shuffles, coordination and failure handling, so a single machine is often faster until the work outgrows it.
+description: Single-node processing runs a job on one machine, usually with many threads; distributed processing splits it across a cluster. Data that fits in one machine's memory rarely needs distribution for its size alone, because distribution adds shuffles, coordination and failure handling.
 categories: [Concepts, Glossary terms, Query engines, Comparisons]
 verified:
-  date: "2026-12-08"
-  against: McSherry, Isard and Murray, "Scalability! But at what COST?" (HotOS 2015); Ousterhout et al. (NSDI 2015); Dean and Ghemawat, MapReduce (OSDI 2004); docs/rdd-programming-guide.md and docs/submitting-applications.md at the v4.3.0 tag of apache/spark; the DuckDB 2.0 "Why DuckDB" and "Tuning Workloads" pages
+  date: "2026-12-15"
+  against: re-checked on 2026-12-15, McSherry, Isard and Murray, "Scalability! But at what COST?" (HotOS 2015), docs/rdd-programming-guide.md, docs/submitting-applications.md and docs/configuration.md at the v4.3.0 tag of apache/spark, the DuckDB 2.0 "Why DuckDB", "Tuning Workloads", "Environment" and "Core Extensions" pages, and the pandas 3.1 "Scaling to large datasets" guide; checked on 2026-12-08, Ousterhout et al. (NSDI 2015) and Dean and Ghemawat, MapReduce (OSDI 2004)
 infobox:
   type: concept
   field: Data processing
@@ -14,15 +14,21 @@ infobox:
 navbox: true
 ---
 
-**Single-node vs distributed processing** is the choice between running a data job on one machine, usually with many threads, and splitting it across a cluster of machines. A distributed engine such as [Apache Spark](/wiki/Apache_Spark) or [Trino](/wiki/Trino) can use more memory, disk and CPU than any one machine has, but it pays for moving data over the network, coordinating many processes and surviving machine failures. A single-node engine such as [DuckDB](/wiki/DuckDB) avoids those costs. Which one is faster depends on how much work a job needs compared with what one machine can do, and on how much of the distributed system's work is overhead.<Ref name="cost" url="https://www.usenix.org/system/files/conference/hotos15/hotos15-paper-mcsherry.pdf" title="Scalability! But at what COST?" author="Frank McSherry, Michael Isard, Derek G. Murray" publisher="HotOS XV (USENIX)" date="2015" accessDate="2026-12-08" />
+**Single-node vs distributed processing** is the choice between running a data job on one machine, usually with many threads, and splitting it across a cluster of machines. Data that fits in one machine's memory rarely needs a cluster for its size alone: a distributed engine such as [Apache Spark](/wiki/Apache_Spark) or [Trino](/wiki/Trino) can use more memory, disk and CPU than any one machine has, but it pays for moving data over the network, coordinating many processes and surviving machine failures, costs that a single-node engine such as [DuckDB](/wiki/DuckDB) avoids. Which one is faster depends on how much work a job needs compared with what one machine can do, and on how much of the distributed system's work is overhead.<Ref name="cost" url="https://www.usenix.org/system/files/conference/hotos15/hotos15-paper-mcsherry.pdf" title="Scalability! But at what COST?" author="Frank McSherry, Michael Isard, Derek G. Murray" publisher="HotOS XV (USENIX)" date="2015" accessDate="2026-12-15" /> No fixed data size marks the crossover.
+
+## Does data that fits in memory need distributed processing?
+
+Data that fits in memory can be processed on one machine, and distribution then has to be justified by something other than size: CPU demand, fault tolerance on long jobs, stream processing, or a later move to a cluster. "Fits in memory" refers to the working set of the query rather than the input files. Joins and aggregations build intermediate data: the DuckDB documentation says the queries have a larger effect on memory needs than the dataset size, and approximates 1 to 2 GB of memory per thread for aggregation-heavy workloads and 3 to 4 GB per thread for join-heavy ones.<Ref name="duckenv" url="https://duckdb.org/docs/2.0/guides/performance/environment" title="Environment (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> The pandas documentation notes that even datasets that are a sizable fraction of memory become unwieldy in pandas, because some operations make intermediate copies.<Ref name="pandas" url="https://pandas.pydata.org/docs/user_guide/scale.html" title="Scaling to large datasets (pandas 3.1 documentation)" publisher="pandas via NumFOCUS" accessDate="2026-12-15" />
+
+Data that does not fit in memory does not by itself require a cluster either. Single-node engines that spill to disk can work on data larger than memory, up to the limits of the machine's disk; DuckDB does this for `GROUP BY`, joins, `ORDER BY` and window functions.<Ref name="ducktune" url="https://duckdb.org/docs/2.0/guides/performance/how_to_tune_workloads.html" title="Tuning Workloads" publisher="DuckDB Foundation" accessDate="2026-12-15" /> The factors that decide the crossover are listed in [What decides the crossover](#What_decides_the_crossover), and [When to use Apache Spark](/wiki/When_to_use_Apache_Spark) applies them to Spark.
 
 ## What distribution costs
 
 A distributed engine adds several kinds of work that a single process does not need:
 
-- **Data movement.** Operations such as joins, aggregations and repartitioning must bring rows with the same key together, which in Spark is a [shuffle](/wiki/Shuffle). The Spark programming guide calls the shuffle an expensive operation because it involves disk I/O, data serialization and network I/O.<Ref name="rddguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Data movement.** Operations such as joins, aggregations and repartitioning must bring rows with the same key together, which in Spark is a [shuffle](/wiki/Shuffle). The Spark programming guide calls the shuffle an expensive operation because it involves disk I/O, data serialization and network I/O.<Ref name="rddguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
 - **Coordination.** A driver or coordinator plans the job, sends tasks to workers and tracks them. In MapReduce, for example, the master pings every worker periodically and reschedules the tasks of a worker that stops answering.<Ref name="mapreduce" url="https://static.googleusercontent.com/media/research.google.com/en//archive/mapreduce-osdi04.pdf" title="MapReduce: Simplified Data Processing on Large Clusters" author="Jeffrey Dean, Sanjay Ghemawat" publisher="OSDI 2004" accessDate="2026-12-08" />
-- **Failures and stragglers.** The more machines a job uses, the more likely one of them fails or runs slowly. MapReduce re-executes the completed map tasks of a failed machine, because their output was on that machine's local disk, and it launches backup copies of the last in-progress tasks to work around stragglers; the paper reports that one sort job took 44% longer without backup tasks.<Ref name="mapreduce" /> Spark has a similar mechanism, [speculative execution](/wiki/Speculative_execution), which relaunches tasks that run slowly in a stage; it is off by default (`spark.speculation`).<Ref name="sparkconf" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+- **Failures and stragglers.** The more machines a job uses, the more likely one of them fails or runs slowly. MapReduce re-executes the completed map tasks of a failed machine, because their output was on that machine's local disk, and it launches backup copies of the last in-progress tasks to work around stragglers; the paper reports that one sort job took 44% longer without backup tasks.<Ref name="mapreduce" /> Spark has a similar mechanism, [speculative execution](/wiki/Speculative_execution), which relaunches tasks that run slowly in a stage; it is off by default (`spark.speculation`).<Ref name="sparkconf" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
 - **Skew.** When one key has far more rows than the others, the task that holds it runs long while the rest of the cluster waits; see [data skew](/wiki/Data_skew).
 
 ## Evidence: the COST metric
@@ -39,7 +45,7 @@ A study of Spark by Kay Ousterhout and others, published at NSDI 2015, measured 
 
 There is no fixed data size at which distribution starts to pay; published comparisons depend on the workload, the hardware and the implementations being compared.<Ref name="cost" /> The main factors are:
 
-- **Whether the working set fits one machine.** A single-node engine is limited by one machine's memory and disk. Many can spill to disk when data exceeds memory: DuckDB supports larger-than-memory processing for `GROUP BY`, joins, `ORDER BY` and window functions, though a query with several blocking operators can still run out of memory.<Ref name="ducktune" url="https://duckdb.org/docs/2.0/guides/performance/how_to_tune_workloads.html" title="Tuning Workloads" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+- **Whether the working set fits one machine.** A single-node engine is limited by one machine's memory and disk. Many can spill to disk when data exceeds memory: DuckDB supports larger-than-memory processing for `GROUP BY`, joins, `ORDER BY` and window functions, though a query with several blocking operators can still run out of memory.<Ref name="ducktune" />
 - **How much CPU the job needs.** A job whose computation takes hours on all the cores of one machine can finish sooner on many machines, even after paying for the shuffle.
 - **How much data must move between machines.** Scans, filters and per-partition work divide cleanly; joins and aggregations on keys need a shuffle.<Ref name="rddguide" /> Graph algorithms such as PageRank exchange data along edges that cross partitions, which is why GraphLab and GraphX use partitioning schemes designed to reduce communication.<Ref name="cost" />
 - **How the job must tolerate failure.** A long job on many machines needs to survive losing one of them without restarting; a short job on one machine can simply be rerun.<Ref name="mapreduce" />
@@ -47,9 +53,9 @@ There is no fixed data size at which distribution starts to pay; published compa
 
 ## One engine, both modes
 
-Some engines run in either mode. Spark can run on one machine with `--master local[*]`, which uses as many worker threads as the machine has logical cores, and the same program can then be submitted to a cluster.<Ref name="submit" url="https://github.com/apache/spark/blob/v4.3.0/docs/submitting-applications.md" title="Submitting Applications (docs/submitting-applications.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+Some engines run in either mode. Spark can run on one machine with `--master local[*]`, which uses as many worker threads as the machine has logical cores, and the same program can then be submitted to a cluster.<Ref name="submit" url="https://github.com/apache/spark/blob/v4.3.0/docs/submitting-applications.md" title="Submitting Applications (docs/submitting-applications.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
 
-In an [open lakehouse](/wiki/Open_lakehouse), the choice can be made per job rather than per platform: tables in an [open table format](/wiki/Open_table_format) are files in object storage, so a single-node engine and a distributed engine can read the same tables. DuckDB, for example, has core extensions for the Apache Iceberg and Delta Lake formats, for S3 access and for Unity Catalog connectivity.<Ref name="duckext" url="https://duckdb.org/docs/2.0/core_extensions/overview.html" title="Core Extensions" publisher="DuckDB Foundation" accessDate="2026-12-08" />
+In an [open lakehouse](/wiki/Open_lakehouse), the choice can be made per job rather than per platform: tables in an [open table format](/wiki/Open_table_format) are files in object storage, so a single-node engine and a distributed engine can read the same tables. DuckDB, for example, has core extensions for the Apache Iceberg and Delta Lake formats, for S3 access and for Unity Catalog connectivity.<Ref name="duckext" url="https://duckdb.org/docs/2.0/core_extensions/overview.html" title="Core Extensions" publisher="DuckDB Foundation" accessDate="2026-12-15" />
 
 ## Comparison
 
@@ -58,11 +64,14 @@ In an [open lakehouse](/wiki/Open_lakehouse), the choice can be made per job rat
 | **Data exchange between operators** | Shared memory between threads | Shuffle over the network, with serialization and disk I/O<Ref name="rddguide" /> |
 | **Limit on data size** | Memory and local disk of one machine, with spilling<Ref name="ducktune" /> | Total memory and disk of the cluster |
 | **Failure handling** | Rerun the job | Re-execute lost tasks; speculative or backup tasks for stragglers<Ref name="mapreduce" /> |
-| **Deployment** | A library or one process; DuckDB runs embedded in the host process by default<Ref name="whyduck" url="https://duckdb.org/why_duckdb" title="Why DuckDB" publisher="DuckDB Foundation" accessDate="2026-12-08" /> | A cluster manager, a coordinator or driver, and workers |
+| **Deployment** | A library or one process; DuckDB runs embedded in the host process by default<Ref name="whyduck" url="https://duckdb.org/why_duckdb" title="Why DuckDB" publisher="DuckDB Foundation" accessDate="2026-12-15" /> | A cluster manager, a coordinator or driver, and workers |
+| **Data that fits in memory** | Processed in place; working set includes intermediate data such as join and aggregation state<Ref name="duckenv" /> | Processed too, with shuffle and scheduling costs that do not shrink with the data<Ref name="rddguide" /> |
 | **Examples** | DuckDB | Apache Spark, Trino |
 
 ## See also
 
+- [When to use Apache Spark](/wiki/When_to_use_Apache_Spark)
+- [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data)
 - [Embedded analytics engine](/wiki/Embedded_analytics_engine)
 - [MPP database](/wiki/MPP_database)
 - [Shuffle](/wiki/Shuffle)

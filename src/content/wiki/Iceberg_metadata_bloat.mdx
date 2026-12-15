@@ -1,0 +1,94 @@
+---
+title: Iceberg metadata bloat
+description: Iceberg metadata bloat is the growth of an Apache Iceberg table's metadata (metadata JSON files, snapshots, manifest lists and manifests) faster than its data, usually from frequent small commits, which slows planning and commits until snapshots are expired and manifests rewritten.
+categories: [Concepts, Table formats]
+verified:
+  date: "2026-12-15"
+  against: "format/spec.md (Overview, Table Metadata Fields), docs/docs/maintenance.md, spark-procedures.md, spark-queries.md, spark-structured-streaming.md, configuration.md and performance.md at tag apache-iceberg-1.12.0"
+infobox:
+  type: concept
+  also_known_as: Manifest bloat, metadata growth, too many manifests
+  field: "[Apache Iceberg](/wiki/Apache_Iceberg); [table maintenance](/wiki/Table_maintenance)"
+  key_parts: "metadata.json files and the metadata-log, the snapshots list, manifest lists, manifest files and their column statistics"
+  related: "[Snapshot expiration](/wiki/Snapshot_expiration), [Iceberg manifest file](/wiki/Iceberg_manifest_file), [Small files problem](/wiki/Small_files_problem), [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)"
+navbox: true
+---
+
+**Iceberg metadata bloat** is the growth of an [Apache Iceberg](/wiki/Apache_Iceberg) table's metadata faster than its data: many metadata JSON files, a long list of snapshots, and many small manifests that each track a few data files. Every commit writes a new metadata file and a new snapshot, and old ones stay until they are removed, so tables with frequent small commits, such as streaming tables, accumulate metadata quickly.<Ref name="maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="stream" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-structured-streaming.md" title="Spark Structured Streaming (docs/docs/spark-structured-streaming.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The remedies are [snapshot expiration](/wiki/Snapshot_expiration), automatic deletion of old metadata files, manifest rewrites, [compaction](/wiki/Compaction) of small data files and a lower commit rate.
+
+## What Iceberg metadata consists of
+
+| Layer | One per | What makes it grow |
+|---|---|---|
+| Table metadata file (`*.metadata.json`) | Commit | Each change writes a new file; old files are kept by default. Each file lists every valid snapshot in `snapshots` and earlier metadata files in `metadata-log`<Ref name="maint" /><Ref name="spec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Manifest list | Snapshot | One file per snapshot, listing the snapshot's manifests with partition statistics<Ref name="spec" /> |
+| [Manifest file](/wiki/Iceberg_manifest_file) | Group of data or delete files | One entry per data file, with its partition values and column-level statistics<Ref name="perf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/performance.md" title="Performance (docs/docs/performance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+Planning first filters manifests with the partition ranges in the manifest list, then reads the remaining manifests.<Ref name="perf" /> Many small manifests, or manifests whose files span all partitions, mean more files to open for each query.
+
+## What causes metadata bloat?
+
+- **Frequent commits.** Each commit adds a snapshot, a manifest list and a metadata file. The streaming documentation states that a high commit rate produces data files, manifests and snapshots that need maintenance, and gives a trigger interval of at least 1 minute as its guideline.<Ref name="stream" />
+- **Fast appends.** To keep write latency low, a streaming write can commit with a "fast" append that does not merge manifests, which can leave many small manifest files.<Ref name="stream" />
+- **Unexpired snapshots.** Snapshots stay in the metadata until they are expired, and their manifests and data files stay with them.<Ref name="maint" />
+- **Old metadata files.** `write.metadata.delete-after-commit.enabled` defaults to `false`, so every metadata JSON file is kept. Only the newest `write.metadata.previous-versions-max` (default 100) are tracked in the `metadata-log`; older ones become untracked.<Ref name="maint" />
+- **Small data files.** More data files mean more manifest entries; small files cause an unnecessary amount of metadata.<Ref name="maint" />
+- **Wide tables.** Column statistics are stored for every data file. By default they are collected for the first 100 columns (`write.metadata.metrics.max-inferred-column-defaults`) in `truncate(16)` mode (`write.metadata.metrics.default`).<Ref name="config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+- **Write pattern unlike the read pattern.** Manifests are merged in the order they are added. That helps when writes follow query filters, such as hourly data written as it arrives, and not when they do not.<Ref name="maint" />
+
+## How to measure it
+
+The [metadata tables](/wiki/Iceberg_metadata_tables) show each layer from Spark SQL.<Ref name="queries" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+```sql
+-- Snapshots still in the metadata
+SELECT count(*) FROM prod.db.events.snapshots;
+
+-- Manifests of the current snapshot: how many, how big, how many files each tracks
+SELECT count(*) AS manifests,
+       avg(length) AS avg_bytes,
+       avg(added_data_files_count + existing_data_files_count) AS avg_files
+FROM prod.db.events.manifests;
+
+-- Metadata files in the metadata-log
+SELECT count(*) FROM prod.db.events.metadata_log_entries;
+```
+
+## How to fix it
+
+| Symptom | Operation | Notes |
+|---|---|---|
+| Many snapshots | `expire_snapshots` | Default: older than 5 days, keeping at least 1; snapshots referenced by branches or tags stay. `clean_expired_metadata => true` also removes unreferenced partition specs and schemas<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Many metadata JSON files | `write.metadata.delete-after-commit.enabled=true` | Deletes the oldest tracked file on each commit; already untracked files need orphan file removal<Ref name="maint" /> |
+| Untracked metadata files | `remove_orphan_files` | Also removes failed writes' files; see [Orphan files](/wiki/Orphan_files)<Ref name="maint" /> |
+| Many small manifests | `rewrite_manifests` | Regroups data files into manifests sorted by partition fields; `sort_by` clusters on chosen transforms<Ref name="procs" /> |
+| Many small data files | `rewrite_data_files` | Fewer files, fewer manifest entries<Ref name="maint" /> |
+| Many small position delete files | `rewrite_position_delete_files` | Also drops records that point at data files no longer live<Ref name="maint" /> |
+
+```sql
+CALL prod.system.expire_snapshots(table => 'db.events', older_than => TIMESTAMP '2026-12-08 00:00:00', retain_last => 50);
+CALL prod.system.rewrite_manifests(table => 'db.events');
+ALTER TABLE prod.db.events SET TBLPROPERTIES (
+  'write.metadata.delete-after-commit.enabled' = 'true',
+  'write.metadata.previous-versions-max' = '50');
+```
+
+Expired snapshots can no longer be used for [time travel](</wiki/Time_travel_(SQL)>), and `rewrite_manifests` invalidates cached Spark plans that refer to the table.<Ref name="maint" /><Ref name="procs" /> The table-level defaults that `expire_snapshots` falls back to are `history.expire.max-snapshot-age-ms` (5 days) and `history.expire.min-snapshots-to-keep` (1).<Ref name="config" />
+
+## How automatic manifest merging works
+
+Iceberg can merge manifests automatically when it writes. `commit.manifest-merge.enabled` (default `true`) turns this on; merging starts once at least `commit.manifest.min-count-to-merge` manifests (default 100) have accumulated, and aims at `commit.manifest.target-size-bytes` (default 8 MB).<Ref name="config" /> Merging keeps the number of manifests bounded but follows write order, which is why `rewrite_manifests` exists for tables whose writes and reads are ordered differently.<Ref name="maint" />
+
+## See also
+
+- [Snapshot expiration](/wiki/Snapshot_expiration)
+- [Iceberg manifest file](/wiki/Iceberg_manifest_file)
+- [Iceberg metadata tables](/wiki/Iceberg_metadata_tables)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+- [Table maintenance](/wiki/Table_maintenance)
+- [Iceberg partitioning best practices](/wiki/Iceberg_partitioning_best_practices)
+- [Iceberg adaptive metadata tree](/wiki/Iceberg_adaptive_metadata_tree)
+
+## References
+
+<References />

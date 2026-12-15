@@ -1,0 +1,118 @@
+---
+title: Real-time fraud detection architecture
+description: A real-time fraud detection architecture evaluates each transaction as it happens, with an event log for ingestion, a stateful stream processor for per-account rules and features, an alert output, and lakehouse tables that keep the history.
+categories: [Concepts, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: the Apache Kafka introduction page, the Apache Flink 2.2 tutorial Fraud Detection with the DataStream API, the Apache Flink 2.3 FlinkCEP documentation, docs/streaming/apis-on-dataframes-and-datasets.md, docs/streaming/structured-streaming-transform-with-state.md and docs/streaming/structured-streaming-kafka-integration.md at tag v4.3.0 of apache/spark, the Spark 4.3.0 release notes, and the Delta Lake Table streaming reads and writes page
+infobox:
+  type: concept
+  also_known_as: Streaming fraud detection, real-time transaction monitoring
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Event log, stateful stream processor, reference data, scoring, alert topic, lakehouse tables
+  implementations: "Built from open source parts such as [Apache Kafka](/wiki/Apache_Kafka), [Apache Flink](/wiki/Apache_Flink), [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming), [Delta Lake](/wiki/Delta_Lake) and [Apache Iceberg](/wiki/Apache_Iceberg)"
+  related: "[Stateful stream processing](/wiki/Stateful_stream_processing), [IoT streaming architecture](/wiki/IoT_streaming_architecture), [Feature store](/wiki/Feature_store)"
+navbox: true
+---
+
+A **real-time fraud detection architecture** is a system that evaluates each payment or account event while it happens, so that a suspicious transaction can be flagged or blocked before it completes or soon after. Built from open source parts, it usually has an event log such as [Apache Kafka](/wiki/Apache_Kafka) for ingestion, a [stateful stream processor](/wiki/Stateful_stream_processing) such as [Apache Flink](/wiki/Apache_Flink) or [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming) that keeps per-account state and applies rules, patterns and models, an output topic for alerts, and lakehouse tables in a format such as [Delta Lake](/wiki/Delta_Lake) or [Apache Iceberg](/wiki/Apache_Iceberg) that keep the full history. The Kafka documentation lists processing payments and financial transactions in real time among the uses of event streaming, and the Flink documentation uses fraud detection as its introductory DataStream tutorial.<Ref name="kafka-intro" url="https://kafka.apache.org/intro" title="Introduction" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="flink-fraud" url="https://nightlies.apache.org/flink/flink-docs-release-2.2/docs/try-flink/datastream/" title="Fraud Detection with the DataStream API (Apache Flink 2.2)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Components
+
+| Layer | Role | Open source building blocks |
+|---|---|---|
+| Event ingestion | Durable, ordered log of transactions and account events, replayable after failures | [Apache Kafka](/wiki/Apache_Kafka); also [Apache Pulsar](/wiki/Apache_Pulsar), [Redpanda](/wiki/Redpanda); [Kafka Connect](/wiki/Kafka_Connect) or [change data capture](/wiki/Change_data_capture) from operational databases |
+| Stream processing | Per-account state, time windows, pattern matching, joins with reference data | [Apache Flink](/wiki/Apache_Flink), [Structured Streaming](/wiki/Structured_Streaming) |
+| Reference data and features | Account profiles, merchant lists, aggregates used as model inputs | Lakehouse tables; a [feature store](/wiki/Feature_store) |
+| Scoring | Rules, a statistical model, or both, applied per event | Inside the stream processor, or a separate model service |
+| Alert output | Decisions for downstream systems and case management | A Kafka topic |
+| History | Every event and decision, for investigation, reporting and model training | [Delta Lake](/wiki/Delta_Lake) or [Apache Iceberg](/wiki/Apache_Iceberg) tables written by streaming sinks |
+| Monitoring | Lag and failure alerts | See [Monitoring Structured Streaming queries](/wiki/Monitoring_Structured_Streaming_queries) |
+
+## How it works
+
+### Partitioning by account
+
+Fraud is usually judged per account or per card, so all events for one key must reach the same task that holds that key's state. The Flink tutorial partitions the transaction stream with `keyBy` on the account id for this reason.<Ref name="flink-fraud" /> In Structured Streaming the same effect comes from grouping by the key before a stateful operator such as `transformWithState`.<Ref name="tws" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/structured-streaming-transform-with-state.md" title="Structured Streaming: transformWithState (docs/streaming/structured-streaming-transform-with-state.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> In Kafka, events with the same key are written to the same partition, and consumers read a partition's events in the order they were written, so using the account id as the message key keeps each account's events in order.<Ref name="kafka-intro" /> See [Hot partition](/wiki/Hot_partition) for the skew this can cause.
+
+### Rules with state and timers
+
+The Flink tutorial's example rule flags a small transaction (under $1.00) followed immediately by a large one (over $500) on the same account; its second version only counts the pair if both happen within one minute. It keeps a flag in keyed `ValueState` and sets a timer that clears the flag after a minute.<Ref name="flink-fraud" /> Spark's `transformWithState` offers the same building blocks: state variables per key, timers, and an optional time-to-live (TTL) per state variable that evicts state automatically.<Ref name="tws" />
+
+### Pattern detection
+
+FlinkCEP is Flink's complex event processing library; it detects patterns of events in an unbounded stream. A pattern can be limited to a time span with `within()`, and the documentation advises using `until()` or `within()` so that state can be cleared.<Ref name="cep" url="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/libs/cep/" title="FlinkCEP - Complex event processing for Flink (Apache Flink 2.3)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+### Enrichment and windowed features
+
+Joining each transaction with account or merchant data is a [stream-static join](/wiki/Stream-static_join); in Structured Streaming, inner and left outer stream-static joins are supported and are not stateful.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Velocity features, such as the number or total amount of transactions per card in the last few minutes, are [windowed](</wiki/Windowing_(stream_processing)>) aggregations on event time with a [watermark](/wiki/Watermark) that bounds their state.<Ref name="guide" />
+
+### Example: a velocity check in Structured Streaming
+
+The following PySpark code, for Spark 4.3, joins account data to each transaction, counts transactions per card in sliding five-minute windows, and writes cards over a threshold to an alert topic.
+
+```python
+from pyspark.sql.functions import col, count, from_json, sum as sum_, window
+
+tx = (spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "broker:9092")
+    .option("subscribe", "transactions")
+    .load()
+    .select(from_json(col("value").cast("string"),
+        "tx_id STRING, card_id STRING, account_id STRING, amount DOUBLE, event_time TIMESTAMP"
+    ).alias("t"))
+    .select("t.*"))
+
+accounts = spark.read.table("accounts").select("account_id", "risk_tier")  # static
+
+velocity = (tx
+    .join(accounts, "account_id", "left")  # stream-static join, not stateful
+    .withWatermark("event_time", "10 minutes")
+    .groupBy(window("event_time", "5 minutes", "1 minute"), "card_id", "risk_tier")
+    .agg(count("*").alias("n_tx"), sum_("amount").alias("total"))
+    .where("n_tx > 10"))
+
+(velocity
+    .selectExpr("card_id AS key", "to_json(struct(*)) AS value")
+    .writeStream.format("kafka")
+    .option("kafka.bootstrap.servers", "broker:9092")
+    .option("topic", "fraud_alerts")
+    .outputMode("update")
+    .option("checkpointLocation", "/checkpoints/velocity_alerts")
+    .start())
+```
+
+Update mode emits a window's row each time its count changes, so an alert can repeat as more transactions arrive; consumers deduplicate by card and window. The Kafka sink supports append, update and complete modes and is at-least-once.<Ref name="guide" />
+
+## Design trade-offs
+
+| Concern | Options and their effects |
+|---|---|
+| Latency | Structured Streaming micro-batches; [Real-time mode](</wiki/Real-time_mode_(Structured_Streaming)>), which in Spark 4.3 supports stateful aggregation, `dropDuplicates` and Scala/Java `transformWithState` with end-to-end latency on the order of 100 milliseconds<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Duplicate alerts | Kafka writes are at-least-once, so alert consumers need a unique key to deduplicate<Ref name="kafka-ss" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/structured-streaming-kafka-integration.md" title="Structured Streaming + Kafka Integration Guide (docs/streaming/structured-streaming-kafka-integration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Late or out-of-order events | A longer watermark delay accepts later events but keeps more state; see [Late data](/wiki/Late_data) |
+| State size | Timers, TTL and watermarks bound per-account state<Ref name="tws" /><Ref name="cep" />; see [State store tuning (Structured Streaming)](</wiki/State_store_tuning_(Structured_Streaming)>) |
+| Decision in the payment path or after it | A blocking decision needs a synchronous call within the payment's time budget; an asynchronous stream flags transactions shortly after they happen |
+| History and retraining | Streaming writes to a lakehouse table keep every event and decision; Delta's sink is exactly-once<Ref name="delta" url="https://docs.delta.io/latest/delta-streaming.html" title="Table streaming reads and writes" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />; see [Multiple sinks in Structured Streaming](/wiki/Multiple_sinks_in_Structured_Streaming) |
+
+## Engines compared
+
+Facts from each project's documentation for the operations this architecture uses.
+
+| | Apache Flink | Spark Structured Streaming |
+|---|---|---|
+| Per-key state and timers | `KeyedProcessFunction` with keyed state and timers<Ref name="flink-fraud" /> | `transformWithState` with state variables, timers and TTL<Ref name="tws" /> |
+| Pattern library | FlinkCEP Pattern API, with `within()` time limits<Ref name="cep" /> | Not part of the Structured Streaming guide; patterns are written as stateful logic in `transformWithState`<Ref name="tws" /> |
+
+## See also
+
+- [IoT streaming architecture](/wiki/IoT_streaming_architecture)
+- [Stateful stream processing](/wiki/Stateful_stream_processing)
+- [TransformWithState](/wiki/TransformWithState)
+- [Reading from Kafka with Structured Streaming](/wiki/Reading_from_Kafka_with_Structured_Streaming)
+- [Streaming lakehouse](/wiki/Streaming_lakehouse)
+- [Feature store](/wiki/Feature_store)
+
+## References
+
+<References />

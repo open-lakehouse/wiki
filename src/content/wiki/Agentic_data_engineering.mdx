@@ -1,0 +1,99 @@
+---
+title: Agentic data engineering
+description: Agentic data engineering is the practice of having AI agents write, run, test and repair data pipelines through tools, while the platform checks their output and limits what each agent may do.
+categories: [Concepts, AI agents, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; the Model Context Protocol tools specification (revision 2025-11-25) in the modelcontextprotocol GitHub repository; the dbt MCP server documentation; the BigQuery Data Engineering Agent documentation and the Google Cloud data agents blog post of 2026-06-15; the Databricks Genie Code pipeline development page (updated 2026-11-12); and Simon Willison's post of 2025-03-19 quoting Andrej Karpathy's post that named vibe coding
+infobox:
+  type: concept
+  also_known_as: AI agents building pipelines
+  field: Data engineering, AI agents
+  key_parts: Agent, tools (often MCP servers), a checkable pipeline definition, dry runs and tests, a sandbox, human approval
+  related: "[Agentic lakehouse](/wiki/Agentic_lakehouse), [Model Context Protocol](/wiki/Model_Context_Protocol), [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)"
+dyk: "the term \"vibe coding\", used for [writing software with a language model without reading its code](/wiki/Agentic_data_engineering), comes from a February 2025 post by Andrej Karpathy"
+navbox: true
+---
+
+**Agentic data engineering** is the practice of having AI agents write, run, test and repair data pipelines through tools, while the platform checks their output and limits what each agent may do. An agent in this sense is a program built on a large language model that takes a goal in natural language, calls tools such as "read a table schema", "edit a pipeline file" or "dry-run the pipeline", and uses the results to decide its next step. The practice differs from code completion because the agent also runs and inspects the pipeline; it differs from "vibe coding" because the generated pipeline is validated and reviewed before it reaches production data. The platform it runs on is described in [Agentic lakehouse](/wiki/Agentic_lakehouse).
+
+## Vibe coding and agentic data engineering
+
+The term **vibe coding** was coined by Andrej Karpathy in a February 2025 post on X. He described a way of programming with a language model in which the programmer accepts every change without reading the diffs, pastes error messages back to the model, and lets the code grow beyond their understanding, and he wrote that it was "not too bad for throwaway weekend projects".<Ref name="willison" url="https://simonwillison.net/2025/Mar/19/vibe-coding/" title="Not all AI-assisted programming is vibe coding (but vibe coding rocks)" author="Simon Willison" date="2025-03-19" accessDate="2026-12-15" />
+
+The software developer Simon Willison defines vibe coding as building software with a language model without reviewing the code it writes, and separates it from the use of a model to write code that is then reviewed, tested and understood, which he calls software development.<Ref name="willison" /> "Vibe-coding ETL" therefore names one end of a range: a pipeline generated and run without review. Agentic data engineering, in the sense used on this page, sits at the other end, where each step of the agent passes a check that does not depend on the agent's own judgment.
+
+## How it works
+
+A typical agentic pipeline task is a loop:
+
+1. **Discover.** The agent reads the catalog: which tables exist, their schemas, and what it may read and write.
+2. **Write.** The agent writes or edits the pipeline's source files, such as SQL or Python dataset definitions.
+3. **Validate.** The agent runs a check that needs no data, such as a [dry run](</wiki/Dry_run_(pipelines)>), and reads the errors.
+4. **Run and inspect.** The agent runs the pipeline on test or sandboxed data and compares the results with expectations.
+5. **Repair.** The agent changes the code in response to errors and repeats from step 3.
+6. **Hand off.** A person reviews the change before it is scheduled against production data.
+
+### Tools and MCP servers
+
+Agents reach the catalog, engines and files through tools. The [Model Context Protocol](/wiki/Model_Context_Protocol) (MCP) is a common way to expose them: an [MCP server](/wiki/MCP_server) offers named tools with typed arguments that an agent's host application can call. The MCP tools specification says that, for trust and safety, there should always be a human in the loop who can deny tool invocations, and that clients must treat a server's tool annotations as untrusted unless the server is trusted.<Ref name="mcptools" url="https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2025-11-25/server/tools.mdx" title="Tools (Model Context Protocol specification, revision 2025-11-25)" publisher="Model Context Protocol on GitHub" accessDate="2026-12-15" />
+
+Data tools publish such servers. The [dbt](/wiki/Dbt) MCP server lets AI tools read a dbt project's metadata and, when allowed, run dbt commands, call dbt platform APIs and query the Semantic Layer; the self-hosted server gives access to commands such as `dbt run`, `dbt build` and `dbt test`, while the remote server does not run CLI commands.<Ref name="dbtmcp" url="https://docs.getdbt.com/docs/dbt-ai/about-mcp" title="About dbt MCP server" publisher="dbt Labs" accessDate="2026-12-15" /> See [MCP tool safety](/wiki/MCP_tool_safety) for the risks of tools that act.
+
+### Checks that do not depend on the agent
+
+The output of an agent is only as reliable as the checks applied to it. Common checks are:
+
+| Check | What it catches | Example |
+|---|---|---|
+| Dry run | Syntax errors, missing tables or columns, dependency cycles, before any data is read | `spark-pipelines dry-run` in [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Unit and data tests | Wrong results on known input; rows that break rules | See [Data pipeline testing](/wiki/Data_pipeline_testing) and [Data quality checks](/wiki/Data_quality_checks) |
+| Sandbox | Writes outside the agent's own tables or files | See [Agent sandbox](/wiki/Agent_sandbox) |
+| Permissions | Access beyond what the user or agent identity is granted | Catalog privileges, as in [Unity Catalog](/wiki/Unity_Catalog) |
+| Human approval | Irreversible or production changes | Approval prompts in the agent's host |
+
+## Declarative pipelines as a target for agents
+
+Whether an agent writes an imperative script or a declarative definition changes what can be checked before the code runs. In a declarative pipeline, the agent states the datasets and the queries that fill them, and the framework derives the execution order; see [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines).
+
+Spark Declarative Pipelines is an example. A pipeline analyzes the dependencies of its defined objects and orders and parallelizes their execution itself, so the agent writes no orchestration code.<Ref name="sdp" /> The `spark-pipelines dry-run` command launches an execution that neither reads nor writes data but catches syntax errors, analysis errors such as a missing table or column, and graph validation errors such as cyclic dependencies.<Ref name="sdp" /> A pipeline's configuration is one YAML spec file with required `name`, `libraries` and `storage` fields, and `spark-pipelines init` creates a project skeleton with a spec file and example definitions.<Ref name="sdp" /> Each of these gives an agent a small, fixed surface to write and a command whose output says whether the write was valid.
+
+## Products that build pipelines with agents
+
+Several data platforms ship agents that generate pipelines. Their documented behavior shows the controls described above.
+
+| Product | What the agent produces | Does it run the pipeline? | Controls described in the docs |
+|---|---|---|---|
+| BigQuery Data Engineering Agent (Google Cloud) | Dataform SQLX files<Ref name="bqde" url="https://docs.cloud.google.com/bigquery/docs/data-engineering-agent-pipelines" title="Use the Data Engineering Agent to build and modify data pipelines" publisher="Google Cloud documentation" accessDate="2026-12-15" /> | No; the user must review and run or schedule the pipeline<Ref name="bqde" /> | Proposed changes are reviewed before they are applied; a `GEMINI.MD` instruction file holds team conventions<Ref name="bqde" /> |
+| Genie Code for pipeline development (Databricks) | Source files of a Lakeflow pipeline in the Lakeflow Pipelines Editor<Ref name="genie" url="https://docs.databricks.com/aws/en/ldp/de-agent" title="Use Genie Code for pipeline development" publisher="Databricks documentation" accessDate="2026-12-15" /> | Yes, after confirmation: it can run files, dry-run or run the pipeline, or do a full refresh<Ref name="genie" /> | Asks for approval before running code or updating a pipeline; actions are limited to the user's permissions<Ref name="genie" /> |
+| dbt MCP server (dbt Labs) | No code itself; exposes dbt project metadata and commands to any MCP client<Ref name="dbtmcp" /> | The self-hosted server can run `dbt run`, `dbt build` and `dbt test`<Ref name="dbtmcp" /> | Actions are taken "when allowed" by the client and configuration<Ref name="dbtmcp" /> |
+
+The BigQuery agent documentation lists limitations: the agent cannot follow web links given in prompts or instruction files, and it cannot generate write or DDL statements for Apache Iceberg tables managed by the Lakehouse runtime catalog.<Ref name="bqde" />
+
+## Risks and controls
+
+- **Unreviewed changes.** A pipeline accepted without review can write wrong data to shared tables. The control is a review step before scheduling, as both the BigQuery and Databricks agent documentation require in different forms.<Ref name="bqde" /><Ref name="genie" />
+- **Generated code runs with the user's rights.** The Databricks page warns that generated code can run in the pipeline and should be reviewed first.<Ref name="genie" /> Scoped identities and an [agent sandbox](/wiki/Agent_sandbox) limit what a mistake can reach.
+- **Untrusted tool descriptions.** MCP clients must not trust a server's description of a tool's behavior unless the server is trusted.<Ref name="mcptools" />
+- **Checks that pass for the wrong reason.** A dry run proves that a pipeline resolves, not that its logic is right; tests on known data and comparisons with trusted tables cover that gap. See [Testing Spark Declarative Pipelines](/wiki/Testing_Spark_Declarative_Pipelines).
+- **Traceability.** Recording each tool call and each write makes an agent's work auditable; see [Agent observability](/wiki/Agent_observability).
+
+## Claims about the future of ETL
+
+Statements about how agents will change ETL come mostly from vendors. Google Cloud, announcing the general availability of its Data Engineering Agent in June 2026, wrote that it "automates the heavy lifting of building and maintaining data pipelines", turning natural-language requirements into SQL or Python for BigQuery and Dataflow and identifying and fixing pipeline breaks.<Ref name="gblog" url="https://cloud.google.com/blog/products/data-analytics/new-data-agents-across-the-agentic-data-cloud" title="What's new in data agents: Supercharging your AI workflows" author="Sean Rhee, Geeta Banda" publisher="Google Cloud" date="2026-06-15" accessDate="2026-12-15" /> Databricks offers, in Beta, the use of Genie Code to migrate pipelines from other ETL frameworks.<Ref name="genie" /> The same vendors' documentation keeps a person responsible for reviewing and running what the agent produces.<Ref name="bqde" /><Ref name="genie" />
+
+## See also
+
+- [Agentic lakehouse](/wiki/Agentic_lakehouse)
+- [Agent harness](/wiki/Agent_harness)
+- [Agent sandbox](/wiki/Agent_sandbox)
+- [MCP server](/wiki/MCP_server)
+- [Dry run (pipelines)](</wiki/Dry_run_(pipelines)>)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Comparison of data pipeline tools](/wiki/Comparison_of_data_pipeline_tools)
+- [Python ETL frameworks](/wiki/Python_ETL_frameworks)
+- [Migrating from Informatica or Talend to Apache Spark](/wiki/Migrating_from_Informatica_or_Talend_to_Apache_Spark)
+
+## References
+
+<References />

@@ -1,0 +1,90 @@
+---
+title: YARN container killed for exceeding memory limits
+description: "\"Container killed by YARN for exceeding physical memory limits\" is the message Apache Spark logs when a YARN NodeManager stops an executor or driver container whose processes, as a whole, use more memory than the container was granted, usually because of memory outside the JVM heap."
+categories: [Concepts, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (YarnAllocator.scala, docs/configuration.md, docs/running-on-yarn.md), the rel/release-3.4.3 tag of apache/hadoop (ContainerExitStatus.java, yarn-default.xml) and YARN-4714
+infobox:
+  type: concept
+  also_known_as: Container killed by YARN, exit code -104, exceeding physical memory limits, Memory Overhead Exceeded
+  field: Distributed data processing
+  key_parts: "YARN container, NodeManager memory checks, `spark.executor.memoryOverhead`, `spark.executor.pyspark.memory`"
+  implementations: "[Apache Spark](/wiki/Apache_Spark) on YARN"
+  related: "[Executor memory overhead](/wiki/Executor_memory_overhead), [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>), [Spark on YARN](/wiki/Spark_on_YARN), [Executor sizing (Spark)](</wiki/Executor_sizing_(Spark)>)"
+navbox: true
+---
+
+**"Container killed by YARN for exceeding physical memory limits"** is the message [Apache Spark](/wiki/Apache_Spark) logs when a YARN NodeManager stops an executor or driver container whose processes, as a whole, use more memory than the container was granted. Spark 4.3.0 logs it, with the measured usage and a suggestion to raise `spark.executor.memoryOverhead`, when YARN reports the container's exit status as `KILLED_EXCEEDED_PMEM` (-104).<Ref name="alloc" url="https://github.com/apache/spark/blob/v4.3.0/resource-managers/yarn/src/main/scala/org/apache/spark/deploy/yarn/YarnAllocator.scala" title="YarnAllocator.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /><Ref name="ces" url="https://github.com/apache/hadoop/blob/rel/release-3.4.3/hadoop-yarn-project/hadoop-yarn/hadoop-yarn-api/src/main/java/org/apache/hadoop/yarn/api/records/ContainerExitStatus.java" title="ContainerExitStatus.java (Hadoop 3.4.3)" publisher="GitHub (apache/hadoop)" accessDate="2026-12-15" /> The container is sized as the JVM heap plus [memory overhead](/wiki/Executor_memory_overhead), so the kill usually means that memory outside the heap (Python workers, native libraries, off-heap buffers, JVM internals) outgrew the overhead; a larger heap does not fix it. The usual fixes are more overhead, a separate limit for Python memory, or fewer concurrent tasks per executor.<Ref name="config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## What the message means
+
+YARN grants each container a fixed amount of memory, and the NodeManager enforces it from outside the process: `yarn.nodemanager.pmem-check-enabled` (default true) enforces physical memory limits, and `yarn.nodemanager.vmem-check-enabled` (default true) enforces virtual memory limits, with virtual memory allowed to exceed the allocation by `yarn.nodemanager.vmem-pmem-ratio` (default 2.1).<Ref name="yarndefault" url="https://github.com/apache/hadoop/blob/rel/release-3.4.3/hadoop-yarn-project/hadoop-yarn/hadoop-yarn-common/src/main/resources/yarn-default.xml" title="yarn-default.xml (Hadoop 3.4.3)" publisher="GitHub (apache/hadoop)" accessDate="2026-12-15" /> When a container goes over, YARN terminates it and reports an exit status. Spark reads that status when the container completes and logs one of two messages:<Ref name="alloc" />
+
+| Exit status | Value | Message Spark logs | Suggested settings in the message |
+|---|---|---|---|
+| `KILLED_EXCEEDED_PMEM` | -104 | "Container killed by YARN for exceeding physical memory limits. X of Y physical memory used." | `spark.executor.memoryOverhead` |
+| `KILLED_EXCEEDED_VMEM` | -103 | "Container killed by YARN for exceeding virtual memory limits. X of Y virtual memory used." | `spark.executor.memoryOverhead`, `yarn.nodemanager.vmem-pmem-ratio`, or disabling `yarn.nodemanager.vmem-check-enabled` |
+
+The exit status values are those defined in Hadoop's `ContainerExitStatus`.<Ref name="ces" /> The virtual memory message cites YARN-4714, an open Hadoop issue titled "[Java 8] Over usage of virtual memory".<Ref name="alloc" /><Ref name="yarn4714" url="https://issues.apache.org/jira/browse/YARN-4714" title="YARN-4714: [Java 8] Over usage of virtual memory" publisher="Apache Software Foundation JIRA" accessDate="2026-12-15" /> Spark marks both kinds of kill as caused by the application, unlike a preemption, which it does not blame on the running tasks.<Ref name="alloc" />
+
+## How the container size is set
+
+For an executor, the container memory is the sum of four settings:<Ref name="config" />
+
+| Part | Setting | Default |
+|---|---|---|
+| JVM heap | `spark.executor.memory` | `1g` |
+| Overhead | `spark.executor.memoryOverhead` | `spark.executor.memory` × 0.10, at least 384 MiB |
+| Off-heap memory | `spark.memory.offHeap.size` | 0 |
+| Python memory | `spark.executor.pyspark.memory` | Not set |
+
+The overhead covers "VM overheads, interned strings, other native overheads", and, when `spark.executor.pyspark.memory` is not set, the memory of Python workers and any other non-executor processes in the container.<Ref name="config" /> The driver has matching settings, `spark.driver.memory` and `spark.driver.memoryOverhead`, used in cluster mode; in client mode the YARN Application Master has its own, `spark.yarn.am.memory` and `spark.yarn.am.memoryOverhead`.<Ref name="config" /><Ref name="yarn" url="https://spark.apache.org/docs/4.3.0/running-on-yarn.html" title="Running Spark on YARN (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Container kill compared with a JVM out-of-memory error
+
+|  | Container killed by YARN | JVM `OutOfMemoryError` |
+|---|---|---|
+| **Who stops the process** | The YARN NodeManager, from outside | The JVM, inside |
+| **Which limit** | Total memory of the container's processes | The heap (`spark.executor.memory`) |
+| **Usual cause** | Non-heap memory: Python workers, native and off-heap memory, JVM internals | A task's working set, collected results, or cached data on the heap |
+| **What appears in the Spark logs** | "Container killed by YARN for exceeding ... memory limits"<Ref name="alloc" /> | `java.lang.OutOfMemoryError`; on YARN in Spark 4.3.0 the JVM also kills itself, because `spark.yarn.executor.oomKill.enabled` (default true) adds `-XX:OnOutOfMemoryError='kill %p'`<Ref name="yarn" /> |
+| **Usual fix** | More overhead or a Python memory limit | More heap, more partitions, or less data per task |
+
+See [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>) for the heap case.
+
+## How to fix it
+
+- **Raise the overhead.** Set `spark.executor.memoryOverhead` (or `spark.executor.memoryOverheadFactor`) higher; the message itself suggests this.<Ref name="alloc" /> The configuration reference notes that the overhead tends to grow with executor size, typically 6 to 10%.<Ref name="config" />
+- **Give Python its own limit.** For PySpark jobs with Python UDFs, pandas UDFs or large Python objects, setting `spark.executor.pyspark.memory` limits Python's memory and adds that amount to the container request; without it, Spark does not limit Python's memory and it must fit in the shared overhead.<Ref name="config" /> See [Pandas UDF](/wiki/Pandas_UDF).
+- **Run fewer tasks per executor.** Lowering `spark.executor.cores` lowers the number of tasks that share one container's memory. See [Executor sizing (Spark)](</wiki/Executor_sizing_(Spark)>).
+- **Account for off-heap memory.** `spark.memory.offHeap.size` has no effect on heap use, so when the container has a hard limit, the configuration reference says to shrink the heap to make room for it.<Ref name="config" />
+- **Shift memory, not just add it.** When the cluster's largest container (`yarn.scheduler.maximum-allocation-mb`, default 8192 MB) caps the total, lowering `spark.executor.memory` and raising `spark.executor.memoryOverhead` keeps the container size fixed while moving memory to the side that ran out.<Ref name="yarndefault" />
+
+For virtual memory kills, the message's own alternatives are raising `yarn.nodemanager.vmem-pmem-ratio` or disabling `yarn.nodemanager.vmem-check-enabled`; both are NodeManager settings that cluster administrators control.<Ref name="alloc" /><Ref name="yarndefault" />
+
+## Example
+
+A PySpark job whose 8 GiB executors were killed at about 8.8 GiB of physical memory, the default container size for that heap:
+
+```text
+spark.executor.memory            8g
+spark.executor.memoryOverhead    2g
+spark.executor.pyspark.memory    2g
+spark.executor.cores             4
+```
+
+The container request becomes 12 GiB: 8 GiB heap, 2 GiB overhead and 2 GiB for Python.<Ref name="config" />
+
+## See also
+
+- [Executor memory overhead](/wiki/Executor_memory_overhead)
+- [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>)
+- [Spark on YARN](/wiki/Spark_on_YARN)
+- [Executor sizing (Spark)](</wiki/Executor_sizing_(Spark)>)
+- [FetchFailedException (Spark)](</wiki/FetchFailedException_(Spark)>)
+- [Spark memory management](/wiki/Spark_memory_management)
+
+## References
+
+<References />

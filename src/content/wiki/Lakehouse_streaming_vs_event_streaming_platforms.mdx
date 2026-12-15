@@ -1,0 +1,96 @@
+---
+title: Lakehouse streaming vs event streaming platforms
+description: Lakehouse streaming runs an engine that reads event streams and writes results to open tables in object storage; an event streaming platform processes streams next to the broker and writes results back to topics, which can later be materialized as tables.
+categories: [Concepts, Comparisons, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: the Apache Kafka 4.4 introduction and Kafka Streams introduction, the Spark 4.3.0 Structured Streaming overview, the Delta Lake streaming docs, the Apache Iceberg Structured Streaming, Flink Writes and Kafka Connect docs, the Databricks docs (Structured Streaming concepts, Connect to Apache Kafka, Spark Declarative Pipelines on Lakeflow, Real-time mode concepts), and the Confluent docs (Tableflow in Confluent Cloud, Confluent Cloud for Apache Flink, Confluent Platform for Apache Flink)
+infobox:
+  type: concept
+  also_known_as: Stream processing on the lakehouse vs on the event platform
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Event log, stream processor, open table format, catalog, topic-to-table materialization
+  related: "[Streaming lakehouse](/wiki/Streaming_lakehouse), [Structured Streaming vs Kafka Streams](/wiki/Structured_Streaming_vs_Kafka_Streams), [Kappa architecture](/wiki/Kappa_architecture), [Message queue vs event log](/wiki/Message_queue_vs_event_log)"
+navbox: true
+---
+
+**Lakehouse streaming vs event streaming platforms** compares two places where stream processing can run. In **lakehouse streaming**, a processing engine such as [Structured Streaming](/wiki/Structured_Streaming) or [Apache Flink](/wiki/Apache_Flink) reads event streams and writes its results as tables in an [open table format](/wiki/Open_table_format) such as [Delta Lake](/wiki/Delta_Lake) or [Apache Iceberg](/wiki/Apache_Iceberg) in object storage.<Ref name="delta" url="https://docs.delta.io/delta-streaming/" title="Table streaming reads and writes" publisher="Delta Lake" accessDate="2026-12-15" /><Ref name="iceflink" url="https://iceberg.apache.org/docs/latest/flink-writes/" title="Flink Writes" publisher="Apache Software Foundation (Apache Iceberg)" accessDate="2026-12-15" /> On an **event streaming platform** built around [Apache Kafka](/wiki/Apache_Kafka), processing runs next to the broker, with tools such as Kafka Streams or a managed Flink service, and writes its results back to topics.<Ref name="kafkaintro" url="https://kafka.apache.org/44/getting-started/introduction/" title="Introduction (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Databricks documents the first pattern and Confluent the second, and each also documents features on the other side: Databricks reads and writes Kafka from Structured Streaming, and Confluent's Tableflow materializes Kafka topics as Iceberg or Delta Lake tables.<Ref name="dbxkafka" url="https://docs.databricks.com/aws/en/connect/streaming/kafka" title="Connect to Apache Kafka" publisher="Databricks" accessDate="2026-12-15" /><Ref name="tableflow" url="https://docs.confluent.io/cloud/current/topics/tableflow/overview.html" title="Tableflow in Confluent Cloud" publisher="Confluent" accessDate="2026-12-15" />
+
+## What each pattern means
+
+### Stream processing on the lakehouse
+
+In this pattern, the event log is the input and a table is the output. A Structured Streaming query reads a Kafka topic and writes to a Delta Lake or Iceberg table; Delta Lake is integrated with Structured Streaming through `readStream` and `writeStream` and keeps exactly-once processing when several streams or batch jobs write to one table.<Ref name="delta" /> Iceberg accepts streaming writes from Structured Streaming in append and complete output modes, and from Flink's DataStream and Table APIs.<Ref name="icess" url="https://iceberg.apache.org/docs/latest/spark-structured-streaming/" title="Structured Streaming" publisher="Apache Software Foundation (Apache Iceberg)" accessDate="2026-12-15" /><Ref name="iceflink" />
+
+The result is a table that batch queries, BI tools and other engines read directly, and that can itself be a streaming source for the next step: a Delta table used as a stream source processes all the data already in the table and then new data as it arrives.<Ref name="delta" /> Pipelines that chain tables this way are described in [Streaming lakehouse](/wiki/Streaming_lakehouse) and [Medallion architecture](/wiki/Medallion_architecture).
+
+### Stream processing on the event streaming platform
+
+In this pattern, both input and output are topics. The Kafka documentation describes event streaming as capturing, storing, processing and routing streams of events, and lists the Kafka Streams API as the way to turn input topics into output topics with transformations, aggregations, joins and windows.<Ref name="kafkaintro" /> Kafka Streams runs inside the application and needs no separate processing cluster.<Ref name="ksintro" url="https://kafka.apache.org/44/streams/introduction/" title="Kafka Streams: Introduction (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Structured Streaming vs Kafka Streams](/wiki/Structured_Streaming_vs_Kafka_Streams), which also covers ksqlDB.
+
+Results stay in Kafka, where any number of consumers can read them, and events are not deleted when read but kept for a retention period set per topic.<Ref name="kafkaintro" /> To reach analytical tables, the topics are then copied out with [Kafka Connect](/wiki/Kafka_Connect) or a topic-to-table feature.
+
+## How data moves between the two
+
+The patterns meet where topics become tables. Each documented path commits on an interval, so table freshness is measured in commits, not in single records:
+
+| Path | How it commits | Documented interval |
+|---|---|---|
+| Structured Streaming to Delta Lake or Iceberg | One table commit per micro-batch<Ref name="icess" /> | Set by the trigger; the Iceberg docs advise a trigger interval of at least 1 minute<Ref name="icess" /> |
+| Flink to Iceberg | The Iceberg commit happens after a successful Flink checkpoint<Ref name="iceflink" /> | The Flink checkpoint interval<Ref name="iceflink" /> |
+| Iceberg Sink Connector for Kafka Connect | Centralized commit coordination through a control topic, with exactly-once delivery<Ref name="icekc" url="https://iceberg.apache.org/docs/latest/kafka-connect/" title="Kafka Connect" publisher="Apache Software Foundation (Apache Iceberg)" accessDate="2026-12-15" /> | `iceberg.control.commit.interval-ms`, default 300,000 (5 minutes)<Ref name="icekc" /> |
+| Confluent Tableflow | Publishes new data to the Iceberg or Delta Lake table, and also commits early once enough data has accumulated<Ref name="tableflow" /> | About every 5 minutes<Ref name="tableflow" /> |
+
+Frequent commits have a cost on the table side. The Iceberg documentation notes that streaming writes create many snapshots, manifests and small files, and recommends expiring snapshots, compacting data files and rewriting manifests for tables written by streaming queries.<Ref name="icess" /> Tableflow runs compaction and cleanup of small files itself.<Ref name="tableflow" />
+
+## Differences
+
+| | Lakehouse streaming | Event streaming platform |
+|---|---|---|
+| **Where results live** | Tables in object storage, in an open table format<Ref name="delta" /><Ref name="iceflink" /> | Kafka topics<Ref name="kafkaintro" /> |
+| **Who reads the results** | Any engine that reads the table format; batch and streaming readers<Ref name="delta" /> | Kafka consumers; analytical engines after the topic is copied or materialized as a table<Ref name="kafkaintro" /><Ref name="tableflow" /> |
+| **How long data is kept** | Until table snapshots are expired<Ref name="icess" /> | The topic's retention setting<Ref name="kafkaintro" /> |
+| **Typical processors** | Structured Streaming, Flink writing to table sinks<Ref name="icess" /><Ref name="iceflink" /> | Kafka Streams, ksqlDB, Flink reading and writing topics<Ref name="kafkaintro" /><Ref name="ksqlreadme" url="https://github.com/confluentinc/ksql/blob/master/README.md" title="ksqlDB README" publisher="Confluent, Inc. (GitHub)" accessDate="2026-12-15" /><Ref name="ccflink" url="https://docs.confluent.io/cloud/current/flink/overview.html" title="Stream Processing with Confluent Cloud for Apache Flink" publisher="Confluent" accessDate="2026-12-15" /> |
+| **When readers see results** | When the processor commits to the table, for example once per micro-batch<Ref name="icess" /> | Consumers can process events as they occur<Ref name="kafkaintro" /> |
+| **Catalog and governance** | The table's catalog; Databricks, for example, governs streaming workloads with [Unity Catalog](/wiki/Unity_Catalog)<Ref name="dbxss" url="https://docs.databricks.com/aws/en/structured-streaming/" title="Structured Streaming concepts" publisher="Databricks" accessDate="2026-12-15" /> | Topic schemas, such as those in Confluent Schema Registry, which Tableflow uses to define table schemas; table catalogs once topics are materialized, such as an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) or [Apache Polaris](/wiki/Apache_Polaris)<Ref name="tableflow" /> |
+
+The same engine can sit on either side. Flink can process topics and write back to Kafka, as Confluent's Flink service does, or write to Iceberg tables.<Ref name="ccflink" /><Ref name="iceflink" /> Structured Streaming can write to a Kafka sink as well as to a table.<Ref name="dbxkafka" /> The difference is where the output lands and which systems read it, more than which engine does the work.
+
+## What Databricks and Confluent document
+
+The two vendors' documentation describes these features. The lists are facts about each product, not a comparison of their quality.
+
+**Databricks** documents [Apache Spark](/wiki/Apache_Spark) Structured Streaming in two modes: micro-batch mode, the default, for analytical and ETL pipelines, and [real-time mode](</wiki/Real-time_mode_(Structured_Streaming)>), for which it states end-to-end latency as low as five milliseconds.<Ref name="dbxss" /> Kafka can be a source or a sink.<Ref name="dbxkafka" /> Lakeflow pipelines are built on [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) and ingest from cloud storage and from message buses including Kafka, Amazon Kinesis, Google Pub/Sub, Azure Event Hubs and Apache Pulsar.<Ref name="dbxldp" url="https://docs.databricks.com/aws/en/ldp/" title="Spark Declarative Pipelines on Lakeflow" publisher="Databricks" accessDate="2026-12-15" /> In real-time mode, Databricks runs long batches (five minutes by default) and schedules all stages of the query at once, which requires enough task slots for every task of every stage.<Ref name="dbxrtm" url="https://docs.databricks.com/aws/en/structured-streaming/real-time" title="Real-time mode concepts" publisher="Databricks" accessDate="2026-12-15" />
+
+**Confluent** documents Confluent Cloud for Apache Flink, a managed Flink service in which Kafka topics appear as Flink tables, programmed with Flink SQL, the Table API in Java and Python, or user-defined functions.<Ref name="ccflink" /> For self-managed deployments, Confluent Platform for Apache Flink runs Flink applications on Kubernetes, managed by Confluent Manager for Apache Flink.<Ref name="cpflink" url="https://docs.confluent.io/platform/current/flink/overview.html" title="Stream Processing with Confluent Platform for Apache Flink" publisher="Confluent" accessDate="2026-12-15" /> Tableflow, a Confluent Cloud feature, materializes Kafka topics or Flink tables as Iceberg or Delta Lake tables, writing Parquet files from Avro, JSON Schema and Protobuf data.<Ref name="tableflow" /> Its documented properties and limits include:<Ref name="tableflow" />
+
+- storage in the user's own bucket or in Confluent Managed Storage; Delta Lake tables support only the user's own storage;
+- a built-in Iceberg REST Catalog, and integrations with AWS Glue, Databricks Unity Catalog, Apache Polaris and Snowflake Open Catalog;
+- tables exposed as read-only, for example as external read-only Delta tables in Databricks;
+- not available for Confluent Platform; topics without a schema and Flink retract tables are not supported.
+
+## Choosing between them
+
+The choice follows from who consumes the results and how fresh they need to be. Neither pattern excludes the other, and many designs use both: processing on topics for operational consumers, and topic-to-table copies for analytics.
+
+- **Consumers are services that react to each event.** Results in topics reach consumers record by record, and Kafka Streams, ksqlDB or Flink can keep them there.<Ref name="kafkaintro" /><Ref name="ccflink" />
+- **Consumers are queries, dashboards or ML jobs.** Results in tables are read by any engine that supports the format, without a separate copy step.<Ref name="delta" /><Ref name="iceflink" />
+- **Freshness of tables.** Table readers see data at commit intervals, which the documented paths tie to a trigger interval, a Flink checkpoint interval or a default of about five minutes; per-record latency applies only to readers of the processor's direct output.<Ref name="iceflink" /><Ref name="icess" /><Ref name="icekc" /><Ref name="tableflow" />
+- **History and reprocessing.** Topics keep events for their retention period, while tables keep snapshots until they are expired; replaying a pipeline needs the input still available in one of them.<Ref name="kafkaintro" /><Ref name="icess" />
+- **Operations.** Lakehouse streaming adds table maintenance (snapshot expiry, compaction) for streaming-written tables; platform-side processing adds output topics, state changelog topics and a copy step into tables.<Ref name="icess" /><Ref name="ksarch" url="https://kafka.apache.org/44/streams/architecture/" title="Kafka Streams Architecture (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="tableflow" />
+
+The [Kappa architecture](/wiki/Kappa_architecture) and the [streaming lakehouse](/wiki/Streaming_lakehouse) describe designs that keep one stream processing path rather than separate batch and streaming paths. Engine-level comparisons are in [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines), [Apache Spark vs Apache Flink](/wiki/Apache_Spark_vs_Apache_Flink), [Structured Streaming vs RisingWave](/wiki/Structured_Streaming_vs_RisingWave), [Structured Streaming vs Apache Beam](/wiki/Structured_Streaming_vs_Apache_Beam) and [Structured Streaming vs Azure Stream Analytics](/wiki/Structured_Streaming_vs_Azure_Stream_Analytics); latency modes are in [Micro-batch vs continuous processing vs real-time mode](/wiki/Micro-batch_vs_continuous_processing_vs_real-time_mode).
+
+## See also
+
+- [Streaming lakehouse](/wiki/Streaming_lakehouse)
+- [Structured Streaming vs Kafka Streams](/wiki/Structured_Streaming_vs_Kafka_Streams)
+- [Kafka Connect](/wiki/Kafka_Connect)
+- [Stream table duality](/wiki/Stream_table_duality)
+- [Message queue vs event log](/wiki/Message_queue_vs_event_log)
+- [Kappa architecture](/wiki/Kappa_architecture)
+- [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines)
+
+## References
+
+<References />

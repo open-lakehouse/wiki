@@ -1,0 +1,118 @@
+---
+title: Multiple sinks in Structured Streaming
+description: "A Structured Streaming pipeline sends one stream to several sinks with one query per sink, one query whose foreachBatch function writes to every sink, or an intermediate table that other streams read. They differ in checkpoints, recomputation and failure isolation."
+categories: [Concepts, Comparisons, Apache Spark, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: docs/streaming/apis-on-dataframes-and-datasets.md (Starting and Managing Streaming Queries, Using Foreach and ForeachBatch, Recovery Semantics), docs/streaming/structured-streaming-kafka-integration.md and docs/job-scheduling.md at tag v4.3.0 of apache/spark, and the Delta Lake Table streaming reads and writes page
+infobox:
+  type: concept
+  also_known_as: Fan-out, one stream many sinks, multi-sink streaming
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Separate queries, foreachBatch with persist, intermediate table
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark)"
+  related: "[ForeachBatch](/wiki/ForeachBatch), [Streaming checkpoint](/wiki/Streaming_checkpoint), [Medallion architecture](/wiki/Medallion_architecture)"
+navbox: true
+---
+
+**Multiple sinks in Structured Streaming** means sending the output of one [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming) stream to more than one destination. A streaming query has one sink, so there are three ways to do it: start **one query per sink**, each with its own checkpoint; start **one query with a [foreachBatch](/wiki/ForeachBatch) function** that writes each micro-batch to every destination; or write the stream **once to an intermediate table** or topic and start one downstream query per sink from there.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The three differ in how often the source is read and the transformation computed, whether one sink's failure stops the others, and what delivery guarantee each sink gets.
+
+## How each approach works
+
+### One query per sink
+
+Each call to `writeStream...start()` or `toTable()` starts an independent query. The Spark guide states that any number of queries can run in one `SparkSession`, concurrently and sharing the cluster's resources; `spark.streams.active` lists them and `spark.streams.awaitAnyTermination()` waits until one ends.<Ref name="guide" /> Each query needs its own checkpoint location, and each reads its sources and runs its transformations separately. With Kafka, each query by default gets its own consumer group and reads all partitions of its topics.<Ref name="kafka" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/structured-streaming-kafka-integration.md" title="Structured Streaming + Kafka Integration Guide (docs/streaming/structured-streaming-kafka-integration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+```python
+# Spark 4.3: two queries over the same parsed stream
+from pyspark.sql.functions import col, from_json
+
+parsed = (spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "broker:9092")
+    .option("subscribe", "orders")
+    .load()
+    .select(from_json(col("value").cast("string"),
+                      "order_id STRING, region STRING, amount DOUBLE").alias("o"))
+    .select("o.*"))
+
+q1 = (parsed.writeStream
+      .option("checkpointLocation", "/checkpoints/orders_to_lake")
+      .toTable("orders_bronze"))
+
+q2 = (parsed.selectExpr("order_id AS key", "to_json(struct(*)) AS value")
+      .writeStream.format("kafka")
+      .option("kafka.bootstrap.servers", "broker:9092")
+      .option("topic", "orders_enriched")
+      .option("checkpointLocation", "/checkpoints/orders_to_kafka")
+      .start())
+
+spark.streams.awaitAnyTermination()
+```
+
+Within one application, Spark schedules jobs first-in, first-out by default; the fair scheduler (`spark.scheduler.mode=FAIR`) shares resources between concurrent jobs in a round-robin fashion and supports pools with weights and minimum shares.<Ref name="sched" url="https://github.com/apache/spark/blob/v4.3.0/docs/job-scheduling.md" title="Job Scheduling (docs/job-scheduling.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+### One query with foreachBatch
+
+`foreachBatch` passes each micro-batch's output, as a DataFrame, together with the batch id, to a function. The Spark guide's "write to multiple locations" use case writes that DataFrame several times. Each write can recompute the output, including reading the input again, so the guide advises caching the DataFrame first and uncaching it afterwards.<Ref name="guide" />
+
+```python
+# Spark 4.3: one query, two Delta tables, idempotent writes
+APP_ID = "orders-fanout"
+
+def write_both(batch_df, batch_id):
+    batch_df.persist()
+    for table in ("orders_by_region", "orders_audit"):
+        (batch_df.write.format("delta")
+            .option("txnAppId", f"{APP_ID}-{table}")
+            .option("txnVersion", batch_id)
+            .mode("append")
+            .saveAsTable(table))
+    batch_df.unpersist()
+
+(parsed.writeStream
+    .foreachBatch(write_both)
+    .option("checkpointLocation", "/checkpoints/orders_fanout")
+    .start())
+```
+
+By default `foreachBatch` gives at-least-once guarantees; the batch id can be used to deduplicate.<Ref name="guide" /> A batch that fails part way through is run again as a whole, so every write in the function has to tolerate being repeated. [Delta Lake](/wiki/Delta_Lake) tables do this with the `txnAppId` and `txnVersion` writer options.<Ref name="delta" url="https://docs.delta.io/latest/delta-streaming.html" title="Table streaming reads and writes" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> `foreachBatch` does not work in continuous processing mode.<Ref name="guide" />
+
+### Intermediate table or topic
+
+The stream is written once, to a table or a topic, and each sink is fed by its own query that reads it as a stream. A [Delta Lake](/wiki/Delta_Lake) table can be both the sink of one stream and the source of others; the Delta documentation describes exactly-once writes and streaming reads of the same table.<Ref name="delta" /> This is the layering used in the [medallion architecture](/wiki/Medallion_architecture). See [Streaming writes to Delta Lake](/wiki/Streaming_writes_to_Delta_Lake).
+
+## Differences
+
+| | One query per sink | foreachBatch to several sinks | Intermediate table |
+|---|---|---|---|
+| Checkpoints | One per sink | One | One for the writer, one per downstream query |
+| Source reads | Once per query | Once | Once from the source, then once per downstream query from the table |
+| Transformation | Computed per query | Computed once if the batch is persisted<Ref name="guide" /> | Computed once before the table |
+| One sink fails | Only that query stops | The whole batch is retried; all sinks wait | Only that downstream query stops |
+| Sinks stay in step | No; each query has its own batches | Yes; all sinks receive the same batch | No |
+| Delivery guarantee | That of each sink (for example, at-least-once for Kafka writes)<Ref name="kafka" /> | At-least-once unless each write is idempotent<Ref name="guide" /> | That of the table sink, then of each downstream sink |
+| Changing one sink later | Restart only that query | Restart the single query | Restart only that downstream query |
+| Extra latency | None | None | One more hop through the table |
+| Extra storage | None | None | The intermediate table |
+
+## Choosing between them
+
+The choice follows from which property the pipeline needs to hold:
+
+- **Independent operation:** separate queries, or downstream queries from a table, let one sink be stopped, changed or restarted without the others. A change that the checkpoint does not allow affects only the query that has the change.<Ref name="guide" />
+- **Same batches everywhere:** `foreachBatch` sends identical micro-batches to every sink, which separate queries do not.
+- **Cost of the source and transformation:** separate queries read and transform once per query; `foreachBatch` with `persist()` and the intermediate table read and transform once.<Ref name="guide" />
+- **Sinks without a streaming writer:** `foreachBatch` can use any batch writer.<Ref name="guide" />
+
+## See also
+
+- [ForeachBatch](/wiki/ForeachBatch)
+- [Streaming writes to Delta Lake](/wiki/Streaming_writes_to_Delta_Lake)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [Exactly-once sink](/wiki/Exactly-once_sink)
+- [Medallion architecture](/wiki/Medallion_architecture)
+- [Sink (Spark Declarative Pipelines)](</wiki/Sink_(Spark_Declarative_Pipelines)>)
+
+## References
+
+<References />

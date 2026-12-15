@@ -1,20 +1,20 @@
 ---
 title: Data SLA
-description: A data SLA is an agreed promise about a property of a dataset, such as its freshness or completeness, with stated consequences when the promise is missed.
+description: A data SLA is an agreed promise about a property of a dataset, such as its freshness or completeness, with stated consequences when it is missed. For a streaming pipeline it is usually a freshness promise, measured from the stream processor's lag and throughput metrics.
 categories: [Concepts, Glossary terms, Pipelines and orchestration]
 verified:
-  date: "2026-12-08"
-  against: the Google SRE book, chapter 4 (Service Level Objectives), the dbt documentation on sources and source freshness, and the Apache Airflow 3.0.0, 3.1.0 and 3.2.0 release notes in the stable documentation (checked against the release notes listing 3.4.0 as the latest release)
+  date: "2026-12-15"
+  against: the Google SRE book, chapter 4 (Service Level Objectives), the dbt documentation on sources and source freshness, the Apache Airflow 3.0.0, 3.1.0 and 3.2.0 release notes in the stable documentation (checked against the release notes listing 3.4.1 as the latest release), and progress.scala, StreamingQueryListener.scala, KafkaMicroBatchStream.scala and docs/streaming/apis-on-dataframes-and-datasets.md at tag v4.3.0 of apache/spark
 infobox:
   type: concept
   field: Data engineering and site reliability engineering
   key_parts: Indicator (SLI), target (SLO), agreement with consequences (SLA)
   implementations: "Source freshness checks in [dbt](/wiki/Dbt); Deadline Alerts in [Apache Airflow](/wiki/Apache_Airflow) 3.1.0 and later"
-  related: "[Data freshness](/wiki/Data_freshness), [Apache Airflow](/wiki/Apache_Airflow)"
+  related: "[Data freshness](/wiki/Data_freshness), [Apache Airflow](/wiki/Apache_Airflow), [Monitoring Structured Streaming queries](/wiki/Monitoring_Structured_Streaming_queries)"
 navbox: true
 ---
 
-A **data SLA** is an agreed promise about a property of a dataset, such as its [freshness](/wiki/Data_freshness) or completeness, with stated consequences when the promise is missed. The term borrows from site reliability engineering, where the Google SRE book defines three related terms for a service: the SLI, the SLO and the SLA.<Ref name="sre-slo" url="https://sre.google/sre-book/service-level-objectives/" title="Service Level Objectives (Site Reliability Engineering, chapter 4)" publisher="Google" accessDate="2026-12-08" />
+A **data SLA** is an agreed promise about a property of a dataset, such as its [freshness](/wiki/Data_freshness) or completeness, with stated consequences when the promise is missed. The term borrows from site reliability engineering, where the Google SRE book defines three related terms for a service: the SLI, the SLO and the SLA.<Ref name="sre-slo" url="https://sre.google/sre-book/service-level-objectives/" title="Service Level Objectives (Site Reliability Engineering, chapter 4)" publisher="Google" accessDate="2026-12-15" /> For a streaming pipeline, a data SLA is usually a freshness promise, such as "output is never more than five minutes behind the input", and its indicators come from the stream processor's own metrics: processing rate against input rate, offsets behind the latest, batch duration and event-time delay.<Ref name="progress" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/streaming/progress.scala" title="progress.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> For a batch pipeline, the usual indicator is the time of the last successful load.
 
 ## SLI, SLO and SLA
 
@@ -26,13 +26,38 @@ The SRE book defines the three terms as follows.<Ref name="sre-slo" />
 
 For data, the indicator is a measurement of the dataset, such as the time since its last update or the share of expected rows that arrived. The objective is the threshold for that measurement, and the agreement says who is told, and what follows, when the threshold is missed.
 
-## Freshness checks
+## Freshness checks for batch pipelines
 
-dbt source freshness is one way to check an indicator. A source declares `warn_after` and `error_after` thresholds, and dbt compares the newest load time with the current time. The dbt documentation states that a freshness configuration lets you "receive SLA alerts when sources don't update within expected timeframes".<Ref name="dbt-sources" url="https://docs.getdbt.com/docs/build/sources" title="Sources (dbt documentation)" publisher="dbt Labs" accessDate="2026-12-08" /> The check reports on the indicator. The SLA itself is the agreement that the threshold is the promise.
+dbt source freshness is one way to check an indicator. A source declares `warn_after` and `error_after` thresholds, and dbt compares the newest load time with the current time. The dbt documentation states that a freshness configuration lets you "receive SLA alerts when sources don't update within expected timeframes".<Ref name="dbt-sources" url="https://docs.getdbt.com/docs/build/sources" title="Sources (dbt documentation)" publisher="dbt Labs" accessDate="2026-12-15" /> The check reports on the indicator. The SLA itself is the agreement that the threshold is the promise.
+
+## SLAs for streaming pipelines
+
+<Main to={["Monitoring Structured Streaming queries"]} />
+
+A streaming job runs all the time, so a missed SLA rarely shows as a failed run. It shows as lag that builds up, batches that take longer than their trigger interval, or a query that stopped.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> In [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming), each micro-batch's progress report and the `StreamingQueryListener` callbacks provide the indicators.<Ref name="progress" /><Ref name="listener" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/streaming/StreamingQueryListener.scala" title="StreamingQueryListener.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+| Promise (SLA) | Indicator (SLI) | Example objective (SLO) | Source of the indicator in Structured Streaming |
+|---|---|---|---|
+| Output freshness | Event-time delay: batch time minus the newest event time processed | Below 5 minutes for 99% of batches | `timestamp` and `eventTime.max` in each progress report<Ref name="progress" /> |
+| Keeping up with input | Processing rate relative to input rate | Processing rate at or above input rate over 15 minutes | `processedRowsPerSecond`, `inputRowsPerSecond`<Ref name="progress" /> |
+| Backlog | Offsets not yet processed | Below a set number of offsets per partition | Kafka source metric `maxOffsetsBehindLatest`<Ref name="kms" url="https://github.com/apache/spark/blob/v4.3.0/connector/kafka-0-10-sql/src/main/scala/org/apache/spark/sql/kafka010/KafkaMicroBatchStream.scala" title="KafkaMicroBatchStream.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Batch latency | Duration of each micro-batch | Below the trigger interval | `batchDuration`<Ref name="progress" /> |
+| Availability | Query running and making progress | No more than a set time without a progress or idle event | Listener `onQueryProgress`, `onQueryIdle`, `onQueryTerminated`<Ref name="listener" /> |
+
+The example objectives are illustrations of the form, not recommended values. See [Streaming query lag](/wiki/Streaming_query_lag) for what causes each indicator to degrade.
+
+### Differences between batch and streaming SLAs
+
+| | Batch pipeline | Streaming pipeline |
+|---|---|---|
+| Typical promise | Data for a period is complete by a deadline | Output stays within a set delay of the input |
+| Main indicator | Time of the last successful load | Lag, processing rate and event-time delay |
+| How a miss appears | A late or failed run | Growing lag, or a stopped query |
+| Tools named on this page | dbt source freshness, Airflow Deadline Alerts | Structured Streaming progress reports and listeners |
 
 ## Airflow SLAs and Deadline Alerts
 
-Apache Airflow used to have a task-level SLA feature. The Airflow 3.0.0 release notes (2025-04-22) state that the SLA feature, including SLA callbacks and metrics, was removed. They name Deadline Alerts as a replacement planned for a future version, and advise users who relied on SLA notifications to implement custom alerting with task-level success or failure hooks or external monitoring.<Ref name="airflow-rn" url="https://airflow.apache.org/docs/apache-airflow/stable/release_notes.html" title="Release Notes (Apache Airflow stable documentation)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+Apache Airflow used to have a task-level SLA feature. The Airflow 3.0.0 release notes (2025-04-22) state that the SLA feature, including SLA callbacks and metrics, was removed. They name Deadline Alerts as a replacement planned for a future version, and advise users who relied on SLA notifications to implement custom alerting with task-level success or failure hooks or external monitoring.<Ref name="airflow-rn" url="https://airflow.apache.org/docs/apache-airflow/stable/release_notes.html" title="Release Notes (Apache Airflow stable documentation)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
 
 Deadline Alerts appear in the Airflow 3.1.0 release notes (2025-09-25), which describe them as proactive monitoring that notifies when time thresholds are exceeded.<Ref name="airflow-rn" /> The Airflow 3.2.0 release notes add synchronous callbacks and describe Deadline Alerts as experimental in that release.<Ref name="airflow-rn" /> The release notes do not describe the legacy SLA feature being restored after 3.0.0, and the 3.1.0 change list includes a migration guide from the legacy SLA functionality to Deadline Alerts.
 
@@ -41,6 +66,8 @@ Deadline Alerts appear in the Airflow 3.1.0 release notes (2025-09-25), which de
 - [Data freshness](/wiki/Data_freshness)
 - [Apache Airflow](/wiki/Apache_Airflow)
 - [Dead letter queue](/wiki/Dead_letter_queue)
+- [Monitoring Structured Streaming queries](/wiki/Monitoring_Structured_Streaming_queries)
+- [Streaming query lag](/wiki/Streaming_query_lag)
 
 ## References
 

@@ -1,0 +1,95 @@
+---
+title: Spark Connect vs Apache Livy
+description: Spark Connect and Apache Livy both let a program use an Apache Spark cluster remotely. Spark Connect sends DataFrame plans over gRPC to a Spark server; Livy is a separate REST service that runs code snippets and batch jobs in Spark applications it starts.
+categories: [Concepts, Glossary terms, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: "the Apache Livy website (home, Getting Started, REST API, Programmatic API, Downloads and release history pages), conf/livy.conf.template at tag v0.9.0-incubating, the Apache Incubator Livy status page, JIRA LIVY-1041, the apache/livy LICENSE file; docs/spark-connect-overview.md and base.proto at tag v4.3.0 of apache/spark; the sparkmagic README"
+infobox:
+  type: concept
+  also_known_as: Livy vs Spark Connect
+  field: Distributed data processing, remote access to Apache Spark
+  key_parts: "REST and JSON (Livy) vs gRPC and Protocol Buffers (Spark Connect); code snippets vs unresolved logical plans; one Spark application per Livy session vs many sessions on one Spark Connect server"
+  related: "[Spark Connect](/wiki/Spark_Connect), [Apache Livy](/wiki/Apache_Livy), [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark), [Spark Thrift Server](/wiki/Spark_Thrift_Server)"
+dyk: "[Apache Livy](/wiki/Spark_Connect_vs_Apache_Livy), a REST service for Apache Spark, became a top-level Apache project on 20 May 2026, after entering the Apache Incubator in June 2017"
+navbox: true
+---
+
+**Spark Connect vs Apache Livy** compares two ways of using an [Apache Spark](/wiki/Apache_Spark) cluster from a program that does not run Spark itself. [Spark Connect](/wiki/Spark_Connect) is part of Apache Spark: a thin client turns DataFrame calls into unresolved logical plans and sends them over gRPC to a Spark server.<Ref name="overview" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> [Apache Livy](/wiki/Apache_Livy) is a separate Apache project, a REST service that starts Spark applications on the cluster and runs code snippets, precompiled JARs or Python files in them.<Ref name="livyhome" url="https://livy.apache.org/" title="Apache Livy: A REST Service for Apache Spark" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The main difference is what crosses the network: Livy receives program code (Scala, Python, R or SQL text) and runs it inside the remote Spark driver, while Spark Connect receives a description of a query and keeps the application's own code on the client.
+
+## Differences
+
+The table compares Apache Livy 0.9.0-incubating, the latest Livy release on 15 December 2026, with Spark Connect in Apache Spark 4.3.0.<Ref name="livydl" url="https://livy.apache.org/download/" title="Apache Livy Downloads" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+| Aspect | Apache Livy | Spark Connect |
+|---|---|---|
+| **Project** | Apache Livy, a top-level Apache project since 20 May 2026 (in the Apache Incubator from 5 June 2017)<Ref name="incubator" url="https://incubator.apache.org/projects/livy.html" title="Livy Project Incubation Status" publisher="Apache Incubator" accessDate="2026-12-15" /> | Part of Apache Spark since 3.4<Ref name="overview" /> |
+| **License** | Apache License 2.0<Ref name="livylicense" url="https://github.com/apache/livy/blob/master/LICENSE" title="LICENSE (apache/livy)" publisher="GitHub" accessDate="2026-12-15" /> | Apache License 2.0 (as part of Apache Spark)<Ref name="sparklicense" url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (apache/spark, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> |
+| **Interface** | REST over HTTP with JSON bodies, plus a Java/Scala and Python client library<Ref name="livyrest" url="https://livy.apache.org/docs/latest/rest-api.html" title="Livy REST API" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="livyprog" url="https://livy.apache.org/docs/latest/programmatic-api.html" title="Livy Programmatic API" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | gRPC with Protocol Buffers messages<Ref name="overview" /> |
+| **What the client sends** | Code as text in a statement (`kind` is `spark`, `pyspark`, `sparkr` or `sql`), a JAR or Python file for a batch, or a serialized `Job` class through the client library<Ref name="livyrest" /><Ref name="livyprog" /> | Unresolved logical plans and commands; UDFs and JARs are sent as artifacts<Ref name="overview" /><Ref name="baseproto" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/base.proto" title="base.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> |
+| **Where application code runs** | Inside the remote Spark driver, in an interpreter that Livy starts for the session<Ref name="livyrest" /> | In the client process; only plans and user-defined functions run on the server<Ref name="overview" /> |
+| **Unit of isolation** | Each interactive session is its own Spark application with its own `SparkContext`, running on the cluster rather than in the Livy server<Ref name="livyhome" /> | Many client sessions share one Spark driver; session-local state is separate, but state backed by the shared `SparkContext`, such as cached data and global temporary views, is shared<Ref name="overview" /> |
+| **`SparkContext` and RDDs** | Available to submitted code; the documented `Job` example calls `ctx.sc().parallelize`<Ref name="livyprog" /> | Not available<Ref name="overview" /> |
+| **Batch applications** | `POST /batches` runs a JAR or Python file as a Spark application<Ref name="livyrest" /> | No batch-submission call; the service's RPCs are `ExecutePlan`, `AnalyzePlan`, `Config`, `AddArtifacts`, `ArtifactStatus`, `Interrupt`, `ReattachExecute`, `ReleaseExecute`, `ReleaseSession`, `FetchErrorDetails`, `CloneSession` and `GetStatus`<Ref name="baseproto" /> |
+| **Default port** | 8998 (`livy.server.port`)<Ref name="livygs" url="https://livy.apache.org/get-started/" title="Livy: Getting Started" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | 15002<Ref name="overview" /> |
+| **Authentication** | Built-in SPNEGO (Kerberos) for HTTP requests, or a custom authentication filter; optional impersonation of the requesting user (`proxyUser`, `livy.impersonation.enabled`)<Ref name="livyconf" url="https://github.com/apache/livy/blob/v0.9.0-incubating/conf/livy.conf.template" title="conf/livy.conf.template (tag v0.9.0-incubating)" publisher="Apache Livy on GitHub" accessDate="2026-12-15" /><Ref name="livyrest" /> | No built-in authentication; the gRPC interface is designed to sit behind authenticating proxies. See [Spark Connect authentication](/wiki/Spark_Connect_authentication)<Ref name="overview" /> |
+| **Spark versions** | Requires Spark 3.0 or later, Scala 2.12 builds (0.9.0)<Ref name="livygs" /> | The server is part of each Spark release from 3.4<Ref name="overview" /> |
+| **Clients** | Any HTTP client; Jupyter through sparkmagic<Ref name="sparkmagic" url="https://github.com/jupyter-incubator/sparkmagic/blob/master/README.md" title="sparkmagic README" publisher="GitHub" accessDate="2026-12-15" /> | PySpark and Scala clients in Apache Spark, and separate Go, Swift and Rust clients; see [Spark Connect client](/wiki/Spark_Connect_client) |
+
+## How each one works
+
+**Livy.** A Livy server is a long-running service next to the cluster. A client creates an interactive session with `POST /sessions`, which starts a Scala, Python or R shell in the cluster, then posts statements to `/sessions/{sessionId}/statements` and polls for their results.<Ref name="livyrest" /> The Spark applications behind sessions run on the cluster, not in the Livy server, and one session's `SparkContext` can serve many jobs and many clients, which lets them share cached RDDs and DataFrames.<Ref name="livyhome" /> Livy reads the Spark configuration under `SPARK_HOME`, and its documentation recommends YARN cluster mode so that the host running Livy is not overloaded by user sessions.<Ref name="livygs" />
+
+**Spark Connect.** A Spark Connect server is a Spark driver with a gRPC endpoint, started with `sbin/start-connect-server.sh`. The client builds plans with the normal DataFrame API, the server analyzes, optimizes and runs them like any other Spark query, and results stream back as Apache Arrow record batches.<Ref name="overview" /> Because the client is not in the driver process, it cannot reach the driver JVM, the `SparkContext` or the static Spark configuration.<Ref name="overview" /> The differences this makes for application code are on [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark).
+
+## The same task in each
+
+Running `SELECT 1` through Livy, as a SQL statement in an interactive session:
+
+```bash
+# Livy 0.9.0: create a session, then submit a statement to it
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"kind": "sql"}' http://livy-host:8998/sessions
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"code": "SELECT 1"}' http://livy-host:8998/sessions/0/statements
+curl -s http://livy-host:8998/sessions/0/statements/0
+```
+
+The same query through Spark Connect, with the Python client:
+
+```python
+# pip install pyspark-client==4.3.0
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://spark-host:15002").getOrCreate()
+spark.sql("SELECT 1").show()
+```
+
+The Livy calls follow the `POST /sessions`, `POST /sessions/{sessionId}/statements` and `GET /sessions/{sessionId}/statements/{statementId}` endpoints; session `0` and statement `0` stand for the IDs that Livy returns.<Ref name="livyrest" /> The Spark Connect example follows the standalone application steps in the Spark documentation.<Ref name="overview" />
+
+## Spark 4 support
+
+Livy 0.9.0-incubating was released on 11 February 2026. Its new features include submitting Spark applications to Kubernetes (LIVY-702), support for Spark 3.5.6 (LIVY-1010) and Java 17 (LIVY-1017).<Ref name="livyhist" url="https://livy.apache.org/history/" title="Apache Livy Releases" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Support for building and running Livy against Spark 4, with Spark 4, Scala 2.13 and JDK 17 as the default build, is tracked in LIVY-1041, resolved in September 2026 with fix version 1.0.0; as of 15 December 2026 the Livy download page still lists 0.9.0-incubating as the current release.<Ref name="livy1041" url="https://issues.apache.org/jira/browse/LIVY-1041" title="LIVY-1041: Add Spark 4 support and make it the default build" publisher="Apache Software Foundation JIRA" accessDate="2026-12-15" /><Ref name="livydl" />
+
+## When each is used
+
+The documented uses of the two projects overlap but are not the same:
+
+- **Running existing programs remotely.** Livy states that existing programs need no changes, and it accepts whole applications as batches.<Ref name="livyhome" /> Spark Connect runs DataFrame and SQL code; code that uses RDDs or the `SparkContext` has to be rewritten first.<Ref name="overview" />
+- **Notebooks.** sparkmagic, a Jupyter project, runs Spark code in notebooks against a remote cluster through a REST server such as Livy.<Ref name="sparkmagic" /> With Spark Connect, the notebook kernel itself is the client; see [Spark Connect in notebooks and IDEs](/wiki/Spark_Connect_in_notebooks_and_IDEs).
+- **Applications and services.** Both describe use from web or application servers. Livy calls this submission "from web/mobile apps" with no Spark client needed; Spark Connect describes a thin API that can be embedded in application servers, IDEs and notebooks.<Ref name="livyhome" /><Ref name="overview" /> See [Embedding Apache Spark in an application](/wiki/Embedding_Apache_Spark_in_an_application).
+- **SQL tools.** Livy 0.7.0 made its Hive-compatible JDBC and ODBC server generally available.<Ref name="livyhist" /> For SQL tools on Spark itself, see [Spark Thrift Server](/wiki/Spark_Thrift_Server).
+
+## See also
+
+- [Spark Connect](/wiki/Spark_Connect)
+- [Apache Livy](/wiki/Apache_Livy)
+- [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark)
+- [Spark Connect in notebooks and IDEs](/wiki/Spark_Connect_in_notebooks_and_IDEs)
+- [Embedding Apache Spark in an application](/wiki/Embedding_Apache_Spark_in_an_application)
+- [Spark Thrift Server](/wiki/Spark_Thrift_Server)
+- [Spark-submit](/wiki/Spark-submit)
+
+## References
+
+<References />

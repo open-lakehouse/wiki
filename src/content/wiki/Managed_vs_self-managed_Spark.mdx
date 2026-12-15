@@ -1,0 +1,90 @@
+---
+title: Managed vs self-managed Spark
+description: Self-managed Spark is Apache Spark that an organization installs, secures, upgrades and runs itself on standalone, YARN or Kubernetes clusters; managed Spark is a cloud service that does part of that work and bills for it. This page compares who does what in each.
+categories: [Concepts, Glossary terms, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Apache Spark 4.3.0 cluster overview and security docs, the Spark versioning policy, the AWS shared responsibility model, the Amazon EMR, EMR on EKS and EMR Serverless docs and pricing page, the AWS Glue versions page, the Databricks Runtime 19 release notes and architecture page, and the Google Cloud Managed Service for Apache Spark deployment comparison
+infobox:
+  type: concept
+  also_known_as: Self-hosted vs managed Spark, DIY Spark vs a Spark service
+  field: Distributed data processing, cloud operations
+  key_parts: Cluster manager, provisioning, upgrades, security, monitoring, support window, billing
+  implementations: "[Apache Spark](/wiki/Apache_Spark) on [Spark standalone](/wiki/Spark_standalone_cluster_manager), [YARN](/wiki/Spark_on_YARN) or [Kubernetes](/wiki/Spark_on_Kubernetes); managed services in [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services)"
+  related: "[Serverless vs classic Spark compute](/wiki/Serverless_vs_classic_Spark_compute), [Total cost of ownership of Spark platforms](/wiki/Total_cost_of_ownership_of_Spark_platforms), [Spark Matrix](/wiki/Spark_Matrix)"
+navbox: true
+---
+
+**Self-managed Spark** is [Apache Spark](/wiki/Apache_Spark) that an organization installs, configures, secures, upgrades and runs itself, on Spark's [standalone cluster manager](/wiki/Spark_standalone_cluster_manager), [Hadoop YARN](/wiki/Spark_on_YARN) or [Kubernetes](/wiki/Spark_on_Kubernetes); **managed Spark** is a cloud service, such as Amazon EMR, AWS Glue, [Databricks](/wiki/Databricks), Google Cloud Managed Service for Apache Spark or Microsoft Fabric, that takes over part of that work and bills for it.<Ref name="cluster" url="https://spark.apache.org/docs/4.3.0/cluster-overview.html" title="Cluster Mode Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The difference is a split of responsibilities, not of engines: both run Apache Spark, but with self-managed Spark the operator picks the release, applies patches and turns on security, which Apache Spark leaves off by default.<Ref name="security" url="https://spark.apache.org/docs/4.3.0/security.html" title="Spark Security (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Whether a managed service is worth its fee depends on what that work costs the organization in people and time, which only the organization can measure; this page lists the trade-offs without recommending either.
+
+## Who manages what?
+
+| Task | Self-managed Spark | Managed Spark service (cluster model) | Managed Spark service (serverless model) |
+|---|---|---|---|
+| **Provisioning machines** | Operator | Service creates clusters to the user's specification | Service allocates resources per job |
+| **Cluster manager** | Operator runs standalone, YARN or Kubernetes<Ref name="cluster" /> | Service runs it; for example YARN on Google Cloud clusters<Ref name="gcompare" url="https://docs.cloud.google.com/managed-spark/docs/concepts/overview" title="Compare Managed Service for Apache Spark serverless and cluster deployments" publisher="Google Cloud" accessDate="2026-12-15" /> | Hidden from the user<Ref name="gcompare" /> |
+| **Choosing the Spark version** | Any Apache release, or a custom build | One of the vendor's runtimes | The vendor's runtime; Databricks serverless compute upgrades automatically<Ref name="dbsl" url="https://docs.databricks.com/aws/en/compute/serverless/" title="Connect to serverless compute" publisher="Databricks" accessDate="2026-12-15" /> |
+| **Security patches** | Operator, from Apache maintenance releases<Ref name="versioning" url="https://spark.apache.org/versioning-policy.html" title="Versioning policy" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Vendor ships updated runtimes; on Databricks classic compute, clusters receive updates when they restart<Ref name="dbr19" url="https://docs.databricks.com/aws/en/release-notes/runtime/19" title="Databricks Runtime 19" publisher="Databricks" accessDate="2026-12-15" /> | Vendor |
+| **Authentication and encryption** | Operator; not enabled by default in Spark<Ref name="security" /> | Shared between vendor and user<Ref name="shared" url="https://aws.amazon.com/compliance/shared-responsibility-model/" title="Shared Responsibility Model" publisher="Amazon Web Services" accessDate="2026-12-15" /> | Shared between vendor and user<Ref name="shared" /> |
+| **Machine access** | Full | Often available, for example SSH on Google Cloud clusters<Ref name="gcompare" /> | None on Google Cloud serverless<Ref name="gcompare" /> |
+| **Billing** | Infrastructure only; Spark itself is under the Apache License 2.0<Ref name="license" url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (apache/spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Service fee plus, on some services, the instances<Ref name="emrprice" url="https://aws.amazon.com/emr/pricing/" title="Amazon EMR pricing" publisher="Amazon Web Services" accessDate="2026-12-15" /> | Resources used while jobs run<Ref name="emrprice" /> |
+
+Cloud providers describe the split as shared responsibility. In the AWS model, AWS is responsible for "security of the cloud" and the customer for "security in the cloud", and the customer's share grows with the amount of configuration a service leaves to them.<Ref name="shared" />
+
+## What does running Spark yourself involve?
+
+A self-managed deployment starts with a cluster manager. Apache Spark 4.3.0 supports its own standalone manager, Hadoop YARN and Kubernetes, and Spark is agnostic to which one is used as long as it can acquire executor processes.<Ref name="cluster" /> On top of that the operator builds or picks Spark images, sets up storage connectors and a [catalog](/wiki/Data_catalog), runs a [Spark History Server](/wiki/Spark_History_Server) for finished applications, and handles shuffle storage, for which [Spark on Kubernetes](/wiki/Spark_on_Kubernetes) has no external shuffle service.
+
+Security is the operator's job. The Spark documentation states that security features such as authentication are not enabled by default, that no deployment type is secure by default, and that a cluster open to the internet or an untrusted network must be secured to stop unauthorized applications from running.<Ref name="security" />
+
+Upgrades follow the Apache release calendar. Starting with Spark 4.3.0, feature releases are planned every three months; major and feature release branches are maintained for 6 months, and the last feature release in each major line is a long-term support (LTS) release maintained for 18 months.<Ref name="versioning" /> A self-managed platform that wants patches has to move to a maintained branch on that schedule; see [Spark release cadence and support policy](/wiki/Spark_release_cadence_and_support_policy).
+
+## What does a managed service take over?
+
+Managed services take over provisioning, the runtime image and, to different degrees, scaling. Amazon EMR describes itself as a managed cluster platform for frameworks such as Apache Hadoop and Apache Spark.<Ref name="emrwhat" url="https://docs.aws.amazon.com/emr/latest/ManagementGuide/emr-what-is-emr.html" title="What is Amazon EMR?" publisher="Amazon Web Services" accessDate="2026-12-15" /> EMR Serverless goes further: users do not configure, optimize, secure or operate clusters, and the service obtains and releases resources for each job.<Ref name="emrsl" url="https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/emr-serverless.html" title="What is Amazon EMR Serverless?" publisher="Amazon Web Services" accessDate="2026-12-15" /> Google Cloud contrasts its two models in the same way: in the cluster model the user provisions and manages clusters, while the serverless model is fully managed with less infrastructure control.<Ref name="gcompare" />
+
+Managed runtimes also bundle software. The Amazon EMR Spark 8.2.0 release includes Delta, Hudi, Iceberg, Livy and other applications alongside Spark.<Ref name="emr820" url="https://docs.aws.amazon.com/emr/latest/ReleaseGuide/emr-spark820-release.html" title="AWS runtime for Apache Spark (emr-spark-8.2.0)" publisher="Amazon Web Services" accessDate="2026-12-15" /> Vendors also change Spark itself, which is why a managed runtime's version label is only a starting point.
+
+## Which Spark version does a managed runtime give?
+
+A managed service decides which Apache Spark releases are available and when. On 15 December 2026, the newest Apache Spark release was 4.3.0.<Ref name="sparkdocs" url="https://spark.apache.org/docs/latest/" title="Spark Overview" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Databricks Runtime 19 was based on Apache Spark 4.3.0, Amazon EMR Spark 8.2.0 on 4.1.3, and AWS Glue 6.0 on 4.1.1.<Ref name="dbr19" /><Ref name="emr820" /><Ref name="gluever" url="https://docs.aws.amazon.com/glue/latest/dg/release-notes.html" title="AWS Glue versions" publisher="Amazon Web Services" accessDate="2026-12-15" /> A self-managed cluster can run any release the day it is published, at the cost of building and testing it.
+
+The version label also hides vendor changes: backported features, features turned off and vendor-only additions. [Spark Matrix](https://openlakehouse.io/spark-matrix) is an open dataset that compares Apache Spark features across managed Spark platforms, with each cell traced to the Apache Spark source or a vendor statement, and it can be used to check what a given managed runtime has before choosing between it and a self-managed build.
+
+## Is there a middle ground?
+
+Several options sit between the two ends:
+
+- **A managed service on a Kubernetes cluster the user runs.** Amazon EMR on EKS builds, configures and manages containers for open source applications on the user's Amazon EKS cluster.<Ref name="emreks" url="https://docs.aws.amazon.com/emr/latest/EMR-on-EKS-DevelopmentGuide/emr-eks.html" title="What is Amazon EMR on EKS?" publisher="Amazon Web Services" accessDate="2026-12-15" />
+- **Managed Kubernetes with open source Spark.** An organization can run Apache Spark itself on a cloud provider's managed Kubernetes service, with spark-submit or the [Kubernetes Operator for Apache Spark](/wiki/Kubernetes_Operator_for_Apache_Spark); the provider runs Kubernetes and the organization runs Spark.
+- **Classic compute in the customer's account.** With Databricks classic compute, the compute resources are in the customer's AWS account, while serverless compute runs in Databricks' serverless compute plane.<Ref name="dbarch" url="https://docs.databricks.com/aws/en/getting-started/high-level-architecture" title="High-level architecture" publisher="Databricks" accessDate="2026-12-15" />
+
+## When is managed Spark chosen?
+
+There is no general answer; the factors below decide it for a given organization, and each can point either way.
+
+| Factor | Points toward self-managed | Points toward managed |
+|---|---|---|
+| **Operations staff** | A team already runs Kubernetes or YARN and Spark | No team to patch, monitor and upgrade clusters |
+| **Spark version** | Need for an Apache release or custom build before a vendor ships it | The vendor's runtimes fit the workload |
+| **Control** | Need for machine access, custom images or unusual configuration | Fewer settings are acceptable; serverless models restrict configuration<Ref name="gcompare" /> |
+| **Cost structure** | Large, steady workloads where people cost less than service fees | Spiky or small workloads billed only while jobs run<Ref name="emrprice" /> |
+| **Location** | On-premises or a cloud without the desired service | A cloud where the service and the data already are; see [Data gravity](/wiki/Data_gravity) |
+| **Portability** | Same open source stack on every cloud; see [Multi-cloud Spark](/wiki/Multi-cloud_Spark) | Integration with one cloud's catalog, identity and storage |
+
+The cost side cannot be read from price lists alone, because self-managed Spark moves cost from service fees to engineering time. See [Total cost of ownership of Spark platforms](/wiki/Total_cost_of_ownership_of_Spark_platforms) and [Evaluating a Spark platform](/wiki/Evaluating_a_Spark_platform).
+
+## See also
+
+- [Spark Matrix](/wiki/Spark_Matrix)
+- [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services)
+- [Serverless vs classic Spark compute](/wiki/Serverless_vs_classic_Spark_compute)
+- [Spark on Kubernetes](/wiki/Spark_on_Kubernetes)
+- [Spark on YARN](/wiki/Spark_on_YARN)
+- [Spark release cadence and support policy](/wiki/Spark_release_cadence_and_support_policy)
+- [Total cost of ownership of Spark platforms](/wiki/Total_cost_of_ownership_of_Spark_platforms)
+- [Hadoop migration to a lakehouse](/wiki/Hadoop_migration_to_a_lakehouse)
+
+## References
+
+<References />

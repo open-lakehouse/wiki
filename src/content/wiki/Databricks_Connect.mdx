@@ -1,0 +1,104 @@
+---
+title: Databricks Connect
+description: Databricks Connect is a client library from Databricks for running Apache Spark DataFrame code from IDEs, notebooks and applications on Databricks compute. Since Databricks Runtime 13.3 LTS it is built on Spark Connect, with additions for Databricks compute and Unity Catalog.
+categories: [Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: "the Databricks Connect documentation (overview, usage requirements, Python install, limitations, troubleshooting, migration, notebooks, serverless tutorial and R pages) and release notes, the Databricks Runtime release notes index, and the databricks-connect 19.4.0 package metadata on PyPI, all on 2026-12-15"
+infobox:
+  type: software
+  developer: "[Databricks](/wiki/Databricks)"
+  latest_release: 19.4.0 (Python and Scala)
+  latest_release_date: "2026-11-20"
+  written_in: Python, Scala
+  type_of: "Client library for Databricks compute, built on [Spark Connect](/wiki/Spark_Connect)"
+  license: Proprietary (Databricks Proprietary License)
+  website: "[Databricks Connect documentation](https://docs.databricks.com/aws/en/dev-tools/databricks-connect/)"
+  related: "[Spark Connect](/wiki/Spark_Connect), [Spark Connect client](/wiki/Spark_Connect_client), [Unity Catalog](/wiki/Unity_Catalog)"
+dyk: "[Databricks Connect](/wiki/Databricks_Connect) is built on Spark Connect but does not support connecting to open source Apache Spark servers"
+navbox: true
+---
+
+**Databricks Connect** is a client library from [Databricks](/wiki/Databricks) that lets code written with the [Apache Spark](/wiki/Apache_Spark) DataFrame API run on Databricks compute from an IDE, a notebook server or another application. For Databricks Runtime 13.3 LTS and above, Databricks describes it as an extension of open source [Spark Connect](/wiki/Spark_Connect), "with additions and modifications" to support Databricks compute modes and [Unity Catalog](/wiki/Unity_Catalog).<Ref name="what" url="https://docs.databricks.com/aws/en/dev-tools/databricks-connect/" title="Databricks Connect" publisher="Databricks" accessDate="2026-12-15" /> Like a Spark Connect client, it sends unresolved logical plans over gRPC and receives results as Apache Arrow data; unlike the Apache Spark clients, it connects only to Databricks compute and does not support open source Apache Spark servers.<Ref name="what" /><Ref name="req" url="https://docs.databricks.com/aws/en/dev-tools/databricks-connect/requirements" title="Databricks Connect usage requirements" publisher="Databricks" accessDate="2026-12-15" />
+
+## How it relates to Spark Connect
+
+Databricks states that Databricks Connect is built on Spark Connect, the decoupled client-server architecture in Apache Spark, and uses the same protocol: Spark unresolved logical plans and [Apache Arrow](/wiki/Apache_Arrow) on top of gRPC.<Ref name="what" /> The division of work is the same as in any [Spark Connect client](/wiki/Spark_Connect_client):<Ref name="what" />
+
+- Ordinary Python or Scala code runs on the client, so an IDE's debugger works on it.
+- DataFrame transformations are turned into Spark plans and run on Databricks compute; results reach the client on `collect()`, `show()` or `toPandas()`.
+- UDFs, `foreach`, `foreachBatch` and `transformWithState` code is serialized and run on the compute.
+
+The relationship has limits in both directions. Databricks Connect does not support connecting to open source Apache Spark servers.<Ref name="req" /> Databricks' troubleshooting page explains that the library is built against Databricks Runtime, which has different dependencies from open source Spark, so connecting it to an open source Spark Connect server such as one at `sc://localhost` fails with errors such as class not found, API behavior mismatches or serialization failures; it names Databricks Connect 15.4 and 16.4 as incompatible with Apache Spark 3.5.x because of a different json4s library version.<Ref name="trb" url="https://docs.databricks.com/aws/en/dev-tools/databricks-connect/python/troubleshooting" title="Troubleshooting Databricks Connect for Python" publisher="Databricks" accessDate="2026-12-15" />
+
+The note "for Databricks Runtime 13.3 LTS and above" separates this library from an earlier Databricks Connect for Databricks Runtime 12.2 LTS and below. Moving from the earlier one requires uninstalling it, creating the session with the `DatabricksSession` class, and rewriting RDD and `SparkContext` code with DataFrame APIs.<Ref name="mig" url="https://docs.databricks.com/aws/en/dev-tools/databricks-connect/python/migrate" title="Migrate to Databricks Connect for Python" publisher="Databricks" accessDate="2026-12-15" />
+
+## Comparison with the Apache Spark Python client
+
+|  | Databricks Connect for Python | `pyspark-client` (Apache Spark) |
+|---|---|---|
+| **Publisher** | Databricks | Apache Spark project |
+| **License** | Databricks Proprietary License<Ref name="pypi" url="https://pypi.org/project/databricks-connect/19.4.0/" title="databricks-connect 19.4.0" publisher="Python Package Index" accessDate="2026-12-15" /> | Apache License 2.0<Ref name="pypiclient" url="https://pypi.org/project/pyspark-client/4.3.0/" title="pyspark-client 4.3.0" publisher="Python Package Index" accessDate="2026-12-15" /> |
+| **Servers it connects to** | Databricks clusters (Assigned or Shared access mode) and serverless compute; not open source Spark servers<Ref name="req" /> | Any Spark Connect server, through an `sc://` connection string<Ref name="overview" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> |
+| **Version numbers** | Follow Databricks Runtime versions; the runtime must be at least the package version<Ref name="req" /> | Follow Apache Spark versions |
+| **Session entry point** | `DatabricksSession.builder` from `databricks.connect`<Ref name="tsl" url="https://docs.databricks.com/aws/en/dev-tools/databricks-connect/python/tutorial-serverless" title="Tutorial: Run Python code on serverless compute" publisher="Databricks" accessDate="2026-12-15" /> | `SparkSession.builder.remote()`<Ref name="overview" /> |
+| **Authentication** | Databricks authentication, configured through the Databricks CLI, configuration profiles or environment variables<Ref name="req" /><Ref name="nb" url="https://docs.databricks.com/aws/en/dev-tools/databricks-connect/python/notebooks" title="Databricks Connect support in Databricks notebooks" publisher="Databricks" accessDate="2026-12-15" /> | Optional `token` in the connection string; other schemes through proxies. See [Spark Connect authentication](/wiki/Spark_Connect_authentication) |
+| **Python version (latest release)** | 3.12 (19.4.0)<Ref name="pypi" /> | 3.11 and later (4.3.0)<Ref name="pypiclient" /> |
+| **Installed alongside `pyspark`** | No; the packages conflict and `pyspark` must be uninstalled first<Ref name="install" url="https://docs.databricks.com/aws/en/dev-tools/databricks-connect/python/install" title="Install Databricks Connect for Python" publisher="Databricks" accessDate="2026-12-15" /> | No; it installs the same `pyspark` module. See [Choosing a Spark Connect client](/wiki/Choosing_a_Spark_Connect_client) |
+| **`SparkContext` and RDDs** | Not available<Ref name="lim" url="https://docs.databricks.com/aws/en/dev-tools/databricks-connect/python/limitations" title="Limitations with Databricks Connect for Python" publisher="Databricks" accessDate="2026-12-15" /> | Not available<Ref name="overview" /> |
+
+## Versions and the Spark version underneath
+
+Databricks Connect version numbers correspond to Databricks Runtime version numbers. The Databricks Runtime version of the target compute must be greater than or equal to the Databricks Connect package version, and serverless compute is supported from Databricks Connect for Python 15.4.10.<Ref name="req" /> The release notes list Python and Scala releases up to 19.4.0, published on 20 November 2026 for both languages.<Ref name="rn" url="https://docs.databricks.com/aws/en/release-notes/dbconnect/" title="Databricks Connect release notes" publisher="Databricks" accessDate="2026-12-15" />
+
+Each Databricks Runtime version is based on an Apache Spark release, which Databricks lists in its runtime release notes. The supported long-term support and current versions on 15 December 2026 were:<Ref name="dbr" url="https://docs.databricks.com/aws/en/release-notes/runtime/" title="Databricks Runtime release notes versions and compatibility" publisher="Databricks" accessDate="2026-12-15" />
+
+| Databricks Runtime | Apache Spark version | Python version required by Databricks Connect (cluster)<Ref name="req" /> |
+|---|---|---|
+| 19 | 4.3.0 | 3.12 |
+| 18 LTS | 4.1.0 | 3.12 |
+| 17.3 LTS | 4.0.0 | 3.12 |
+| 16.4 LTS | 3.5.2 | 3.12 |
+| 15.4 LTS | 3.5.0 | 3.11 |
+| 14.3 LTS | 3.5.0 | 3.10 |
+
+The Spark version tells which open source Spark APIs and behavior to expect, but a managed runtime can add or change features. [Spark Matrix](https://openlakehouse.io/spark-matrix), an open dataset that compares Apache Spark features across managed Spark platforms with each cell traced to the Apache Spark source or a vendor statement, has a [comparison table](https://openlakehouse.io/spark-matrix/table) for checking a feature against a platform.
+
+When a job uses UDFs, the local Python minor version must match the Python minor version of the Databricks Runtime of the cluster or serverless compute.<Ref name="req" />
+
+## Example
+
+Databricks' serverless tutorial connects with a configuration profile and reads a sample table. The following example follows that tutorial:<Ref name="tsl" />
+
+```python
+# pip install "databricks-connect==19.4.*"  (after: pip uninstall pyspark)
+from databricks.connect import DatabricksSession
+
+spark = DatabricksSession.builder.serverless().profile("DEFAULT").getOrCreate()
+df = spark.read.table("samples.nyctaxi.trips")
+df.show(5)
+```
+
+Without arguments, `DatabricksSession.builder.getOrCreate()` reads the connection from the `DEFAULT` profile or environment variables such as `DATABRICKS_SERVERLESS_COMPUTE_ID=auto` or `DATABRICKS_CLUSTER_ID`. Inside a Databricks notebook or job, the same call returns the notebook's existing Spark session, which is how Databricks says code can move between a local IDE and the workspace without changes.<Ref name="tsl" /><Ref name="nb" />
+
+## Languages and tools
+
+Databricks Connect is available for Python, Scala and R.<Ref name="what" /> The R support is the sparklyr integration, which Databricks states it neither provides nor directly supports; questions go to the Posit Community.<Ref name="r" url="https://docs.databricks.com/aws/en/dev-tools/databricks-connect/r/" title="Databricks Connect for R" publisher="Databricks" accessDate="2026-12-15" /> The documentation names Visual Studio Code, PyCharm, IntelliJ IDEA and notebooks as places to use it, and the Databricks Visual Studio Code extension uses it for debugging user code.<Ref name="what" /> For the open source equivalents, see [Spark Connect in notebooks and IDEs](/wiki/Spark_Connect_in_notebooks_and_IDEs).
+
+## Limitations
+
+Databricks lists features that Databricks Connect for Python does not provide, including the `SparkContext`, RDDs, libraries that need RDDs or the Spark JVM, `dataframe.display()`, some Databricks Utilities, `CREATE TABLE ... AS SELECT`, distributed ML training, and synchronizing the local environment with the cluster. Some other features depend on the Databricks Runtime version; for example, streaming `foreachBatch` is not available on Databricks Runtime 13.3 LTS and below.<Ref name="lim" /> The `SparkContext` and RDD gaps are the same as in open source Spark Connect; see [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark).
+
+## See also
+
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [Spark Connect version compatibility](/wiki/Spark_Connect_version_compatibility)
+- [Spark Connect in notebooks and IDEs](/wiki/Spark_Connect_in_notebooks_and_IDEs)
+- [Embedding Apache Spark in an application](/wiki/Embedding_Apache_Spark_in_an_application)
+- [Databricks](/wiki/Databricks)
+- [Spark Matrix](https://openlakehouse.io/spark-matrix), an open dataset comparing Apache Spark features across managed Spark platforms
+
+## References
+
+<References />

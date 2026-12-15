@@ -1,0 +1,87 @@
+---
+title: Evaluating a Spark platform
+description: Evaluating a Spark platform is the process of testing whether a managed or self-managed Apache Spark service meets a workload's needs before adopting it, usually through a proof of concept on the team's own jobs and data, including how hard it would be to leave the platform later.
+categories: [Concepts, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Amazon EMR emr-spark-8.2.0 release notes, the AWS Glue versions page, the Databricks Runtime 18 LTS release notes, the Spark news page, the Spark 4.3.0 Spark Connect overview and migration guide, the Databricks compute configuration reference, the Managed Service for Apache Spark (formerly Dataproc) and AWS Glue pricing pages, and the AWS News Blog post on free data transfer out when moving out of AWS
+infobox:
+  type: concept
+  also_known_as: Spark proof of concept, Spark PoC, Spark platform evaluation
+  field: Data platform selection
+  key_parts: Spark version, APIs, table formats, catalog, security, cost, performance on own workload, portability and exit
+  related: "[Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services), [Total cost of ownership of Spark platforms](/wiki/Total_cost_of_ownership_of_Spark_platforms), [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>)"
+navbox: true
+---
+
+**Evaluating a Spark platform** is the process of testing whether a managed or self-managed [Apache Spark](/wiki/Apache_Spark) service meets a workload's requirements before adopting it, usually through a proof of concept (PoC) that runs the team's own jobs on the team's own data. A PoC checks which Apache Spark version is under the runtime, whether the APIs, [table formats](/wiki/Open_table_format) and [catalog](/wiki/Data_catalog) the jobs use are supported, how security integrates, what the workload costs and how fast it runs, and how much work it would take to move the workload off the platform again. The same checklist applies when migrating off a platform and back, since a move in either direction tests the same dependencies.
+
+## Proof-of-concept checklist
+
+| Area | What to check | Where it is documented |
+|---|---|---|
+| **Spark version** | The Apache Spark release the runtime is based on, and how far it trails the latest Apache release | Vendor runtime release notes; [Spark Matrix](https://openlakehouse.io/spark-matrix) |
+| **Language and runtime versions** | Python, Java and Scala versions in the runtime, against what the code needs | Vendor release notes; [Python versions for PySpark](/wiki/Python_versions_for_PySpark), [Java versions for Spark](/wiki/Java_versions_for_Spark) |
+| **APIs** | DataFrame, SQL, [Structured Streaming](/wiki/Structured_Streaming), [Spark Connect](/wiki/Spark_Connect), [pandas API on Spark](/wiki/Pandas_API_on_Spark), RDD and UDF support, and any documented limits | Vendor docs; Spark Matrix |
+| **Table formats** | Which versions of [Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg) or [Apache Hudi](/wiki/Apache_Hudi) ship with the runtime, and which features of each | Vendor release notes |
+| **Catalog** | Which catalogs the platform can read and write, such as an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) or [Unity Catalog](/wiki/Unity_Catalog) | Vendor docs |
+| **Security** | Identity, network isolation, encryption, and table-, row- and column-level access control | Vendor docs |
+| **Performance** | Run time of the team's own jobs at production data sizes, cold and warm | The PoC itself; see [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>) |
+| **Cost** | Billed cost of the same jobs, including minimum charges and separately billed infrastructure | Vendor pricing pages; see [Total cost of ownership of Spark platforms](/wiki/Total_cost_of_ownership_of_Spark_platforms) |
+| **Operations** | Upgrades, monitoring, logs, the [Spark UI](/wiki/Spark_UI), job scheduling and support | Vendor docs |
+| **Portability and exit** | Which parts of the jobs and data depend on features only this platform has | The PoC itself; see the section on migrating off a platform below |
+
+## Which Apache Spark version is under the runtime?
+
+A managed runtime has its own version number, which is not the Apache Spark version. Amazon EMR release emr-spark-8.2.0 includes Apache Spark 4.1.3, listed as `4.1.3-amzn-0`.<Ref name="emr820" url="https://docs.aws.amazon.com/emr/latest/ReleaseGuide/emr-spark820-release.html" title="AWS runtime for Apache Spark (emr-spark-8.2.0)" publisher="Amazon Web Services" accessDate="2026-12-15" /> AWS Glue 6.0 runs Spark 4.1.1, with Python 3.13, Scala 2.13.17 and Java 17.<Ref name="gluever" url="https://docs.aws.amazon.com/glue/latest/dg/release-notes.html" title="AWS Glue versions" publisher="Amazon Web Services" accessDate="2026-12-15" /> Databricks Runtime 18 LTS is powered by Apache Spark 4.1.0.<Ref name="dbr18" url="https://docs.databricks.com/aws/en/release-notes/runtime/18" title="Databricks Runtime 18 LTS" publisher="Databricks" accessDate="2026-12-15" /> The latest Apache Spark feature release at the time of writing is 4.3.0, released on 30 October 2026.<Ref name="news" url="https://spark.apache.org/news/index.html" title="News" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+A version number alone does not say which features a runtime has, because vendors can add, backport or disable features. [Spark Matrix](https://openlakehouse.io/spark-matrix) is an open dataset that compares Apache Spark features across managed Spark platforms, with each cell traced to the Apache Spark source or a vendor statement; its [comparison table](https://openlakehouse.io/spark-matrix/table) shows each service's newest generally available runtime and its Apache Spark base. It is a starting point for the checklist above, and the PoC confirms the features the jobs actually use.
+
+When the PoC platform runs a different Spark version from the current one, the Apache Spark migration guide lists the behavior changes for each component between versions.<Ref name="migr" url="https://spark.apache.org/docs/4.3.0/migration-guide.html" title="Migration Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Spark 2 to Spark 3 migration](/wiki/Spark_2_to_Spark_3_migration) and [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration).
+
+## How to run a Spark proof of concept
+
+1. **Pick representative jobs.** Include the longest batch job, a streaming job if there is one, an interactive or SQL workload, and the jobs that use the most unusual APIs or libraries.
+2. **Use production-sized data.** Results on a sample do not show shuffle, spill or skew behavior at full size; see [Shuffle](/wiki/Shuffle).
+3. **Keep the code unchanged at first.** Record every change needed to make the jobs run. That list is the migration cost, and it is also the list of dependencies on the old platform.
+4. **Measure cold and warm runs** and record cluster size, configuration and data layout, so the results can be repeated; see [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>).
+5. **Read the bill, not the estimate.** Compare the billed cost of the same runs on each candidate.
+6. **Test failure and recovery.** Kill an executor, restart a streaming query from its [checkpoint](</wiki/Checkpointing_(Spark)>), and check what the logs and the Spark UI show.
+7. **Write down what would block a move back.** Note every feature used that only this platform provides.
+
+Published performance figures are measurements by whoever ran them, on their workload. For example, Google Cloud's pricing page states that its Lightning Engine runs up to 4.9 times faster than open source Spark.<Ref name="gcp" url="https://cloud.google.com/dataproc/pricing" title="Managed Service for Apache Spark (formerly Dataproc) pricing" publisher="Google Cloud" accessDate="2026-12-15" /> A PoC reruns the comparison on the team's own jobs.
+
+## Measuring cost during a proof of concept
+
+Short PoC runs can be dominated by billing minimums and start-up time. AWS Glue bills Spark jobs per second with a one-minute minimum for Glue 2.0 and later, and allocates 10 DPUs to a Spark job by default.<Ref name="glue" url="https://aws.amazon.com/glue/pricing/" title="AWS Glue pricing" publisher="Amazon Web Services" accessDate="2026-12-15" /> Google Cloud's serverless mode consumes a minimum of 12 DCUs per batch by default.<Ref name="gcp" /> Measuring full-size runs, and a full day or week of the schedule, gives a cost closer to production. The components to include are listed in [Total cost of ownership of Spark platforms](/wiki/Total_cost_of_ownership_of_Spark_platforms).
+
+## Migrating off a platform and back
+
+A workload is easier to move when its data, its code and its metadata do not depend on one platform.
+
+| Layer | Portable when | Platform-dependent when |
+|---|---|---|
+| **Data** | Stored in an [open table format](/wiki/Open_table_format) over [Apache Parquet](/wiki/Apache_Parquet) files in object storage the user controls | Stored in a format or location that only the platform can read |
+| **Metadata** | Registered in a catalog that other engines can reach through an open API | Held in a catalog with no API for other engines |
+| **Code** | Uses Apache Spark APIs and configuration | Uses vendor-only functions, libraries, configuration keys or job definitions |
+| **Clients** | Connect through a protocol that other servers also implement | Depend on a vendor client library |
+
+Vendor-specific configuration is a common hidden dependency. For example, the Databricks compute documentation shows a workaround that sets `spark.databricks.io.parquet.nativeReader.enabled`, a property with a vendor prefix.<Ref name="dbxconf" url="https://docs.databricks.com/aws/en/compute/configure" title="Compute configuration reference" publisher="Databricks" accessDate="2026-12-15" /> Searching the code base for vendor-prefixed keys, imports and APIs gives a first list of what would need to change.
+
+[Spark Connect](/wiki/Spark_Connect), added in Apache Spark 3.4, separates the client from the Spark server and uses unresolved logical plans as its protocol.<Ref name="connect" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Client code written against it can be pointed at a different Spark Connect server, subject to the version rules in [Spark Connect version compatibility](/wiki/Spark_Connect_version_compatibility) and to which servers a platform exposes.
+
+Moving data out also has a transfer cost. On 5 March 2024 AWS announced that it waives data transfer out to the internet charges for customers moving their data off AWS, by credits on request through AWS Support; the post adds that customers can come back at any time.<Ref name="awsexit" url="https://aws.amazon.com/blogs/aws/free-data-transfer-out-to-internet-when-moving-out-of-aws/" title="Free data transfer out to internet when moving out of AWS" author="Sébastien Stormacq" publisher="Amazon Web Services" date="2024-03-05" accessDate="2026-12-15" /> Ongoing reads across clouds are not covered by such waivers; see [Egress costs](/wiki/Egress_costs) and [Multi-cloud Spark](/wiki/Multi-cloud_Spark). Changing table formats as part of a move is covered in [Delta Lake to Iceberg migration](/wiki/Delta_Lake_to_Iceberg_migration).
+
+## See also
+
+- [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services)
+- [Managed vs self-managed Spark](/wiki/Managed_vs_self-managed_Spark)
+- [Serverless vs classic Spark compute](/wiki/Serverless_vs_classic_Spark_compute)
+- [Total cost of ownership of Spark platforms](/wiki/Total_cost_of_ownership_of_Spark_platforms)
+- [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>)
+- [Data gravity](/wiki/Data_gravity)
+- [Spark Matrix](/wiki/Spark_Matrix) ([openlakehouse.io/spark-matrix](https://openlakehouse.io/spark-matrix))
+
+## References
+
+<References />

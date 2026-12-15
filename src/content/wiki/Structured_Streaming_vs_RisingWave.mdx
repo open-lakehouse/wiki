@@ -1,0 +1,150 @@
+---
+title: Structured Streaming vs RisingWave
+description: Structured Streaming is the stream processing engine of Apache Spark, programmed with DataFrames and SQL and writing results to external sinks; RisingWave is a PostgreSQL-compatible streaming database that keeps SQL materialized views up to date and serves queries on them.
+categories: [Concepts, Comparisons, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Structured Streaming guides (Overview, APIs on DataFrames and Datasets, Real-time Mode) and cluster overview, the Spark 4.3.0 Declarative Pipelines guide, the RisingWave documentation (Architecture, Glossary, Data persistence, Watermarks, Emit on window close, Source/Table/MV/Sink, Kafka source, Ingestion overview, Delivery overview, User-defined functions, Premium features, llms.txt), and the risingwavelabs/risingwave GitHub repository and v3.1.2 release
+infobox:
+  type: concept
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Execution model, materialized views, state storage, delivery guarantees, query serving
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) ([Apache Spark](/wiki/Apache_Spark)), [RisingWave](/wiki/RisingWave)"
+  related: "[Real-time mode (Structured Streaming)](</wiki/Real-time_mode_(Structured_Streaming)>), [Materialized view](/wiki/Materialized_view), [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines)"
+navbox: true
+---
+
+**Structured Streaming vs RisingWave** compares two open source stream processing systems with different shapes. [Structured Streaming](/wiki/Structured_Streaming) is the stream processing engine of [Apache Spark](/wiki/Apache_Spark): a query written with DataFrames or SQL runs continuously and writes its results to an external sink.<Ref name="ssidx" url="https://spark.apache.org/docs/4.3.0/streaming/index.html" title="Structured Streaming Programming Guide: Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> [RisingWave](/wiki/RisingWave) is a PostgreSQL-compatible streaming database: a `CREATE MATERIALIZED VIEW` statement defines a query whose stored result is updated as data arrives and can be read with ordinary SQL.<Ref name="rwgloss" url="https://docs.risingwave.com/reference/key-concepts" title="Glossary" publisher="RisingWave Labs" accessDate="2026-12-15" /> For low latency, Spark offers [real-time mode](</wiki/Real-time_mode_(Structured_Streaming)>), which keeps the same APIs but processes each record as it arrives, while RisingWave processes changes incrementally and checkpoints about once a second by default.<Ref name="rtm" url="https://spark.apache.org/docs/4.3.0/streaming/real-time-mode.html" title="Real-time Mode (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="rwpersist" url="https://docs.risingwave.com/reference/data-persistence" title="Data persistence" publisher="RisingWave Labs" accessDate="2026-12-15" />
+
+## Overview
+
+| | Structured Streaming (Apache Spark) | RisingWave |
+|---|---|---|
+| **What it is** | A stream processing engine built on the Spark SQL engine<Ref name="ssidx" /> | A distributed streaming database<Ref name="rwarch" url="https://docs.risingwave.com/get-started/architecture" title="RisingWave architecture" publisher="RisingWave Labs" accessDate="2026-12-15" /> |
+| **License** | Apache License 2.0<Ref name="sparkgh" url="https://github.com/apache/spark" title="apache/spark" publisher="GitHub" accessDate="2026-12-15" /> | Apache License 2.0 for the Community Edition; some premium features need a license key on self-managed clusters<Ref name="rwgh" url="https://github.com/risingwavelabs/risingwave" title="risingwavelabs/risingwave" publisher="GitHub" accessDate="2026-12-15" /><Ref name="rwprem" url="https://docs.risingwave.com/get-started/rw-premium-edition-intro" title="RisingWave Premium features" publisher="RisingWave Labs" accessDate="2026-12-15" /> |
+| **Written in** | Scala<Ref name="sparkgh" /> | Rust<Ref name="rwgh" /> |
+| **Release checked** | 4.3.0 (documentation used on this page)<Ref name="ssidx" /> | v3.1.2, published 23 November 2026<Ref name="rwrel" url="https://github.com/risingwavelabs/risingwave/releases/tag/v3.1.2" title="Release v3.1.2" publisher="risingwavelabs/risingwave on GitHub" accessDate="2026-12-15" /> |
+| **How queries are written** | DataFrame and Dataset API in Scala, Java, Python or R, and SQL on temporary views<Ref name="ssidx" /><Ref name="ssapis" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html" title="Structured Streaming: APIs on DataFrames and Datasets (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | SQL over the PostgreSQL wire protocol, from any PostgreSQL driver<Ref name="rwllms" url="https://docs.risingwave.com/llms.txt" title="RisingWave documentation index (llms.txt)" publisher="RisingWave Labs" accessDate="2026-12-15" /> |
+| **Where results go** | To a sink such as files, Kafka, `foreach` or `foreachBatch`<Ref name="ssapis" /> | Into a materialized view stored in RisingWave, which clients query, or out through `CREATE SINK`<Ref name="rwobj" url="https://docs.risingwave.com/get-started/source-table-mv-sink" title="Source, Table, Materialized View, and Sink" publisher="RisingWave Labs" accessDate="2026-12-15" /> |
+| **Cluster** | A Spark application on a cluster manager: standalone, YARN or Kubernetes<Ref name="sparkco" url="https://spark.apache.org/docs/4.3.0/cluster-overview.html" title="Cluster Mode Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Serving, streaming, meta and compactor nodes, with persistent data in object storage<Ref name="rwarch" /> |
+
+## How each system works
+
+### Structured Streaming
+
+By default, Structured Streaming runs a query as a series of small batch jobs, the micro-batch model, and its overview gives end-to-end latencies as low as 100 milliseconds for that model.<Ref name="ssidx" /> For each micro-batch the driver plans the work and launches short-lived tasks; that fixed per-batch overhead sets a floor on latency.<Ref name="rtm" /> See [Micro-batch vs continuous processing vs real-time mode](/wiki/Micro-batch_vs_continuous_processing_vs_real-time_mode).
+
+Real-time mode, introduced in Spark 4.1.0, launches one long-running task per input partition, so records flow from source to sink without waiting for a batch boundary. The Spark 4.3.0 documentation puts its latency at roughly the time to process and ship one record, often a few milliseconds. The trigger duration (5 minutes by default) is then mainly a checkpoint interval, not a latency target.<Ref name="rtm" />
+
+Running state, such as aggregates, lives in a [state store](/wiki/State_store) on the executors. The default implementation keeps state in executor JVM memory; the [RocksDB state store](/wiki/RocksDB_state_store) provider, added in Spark 3.2, keeps it in native memory and on local disk. The range of offsets processed in each trigger and the running state are saved to the query's [checkpoint](/wiki/Streaming_checkpoint) location.<Ref name="ssapis" />
+
+### RisingWave
+
+In RisingWave, prefixing a query with `CREATE MATERIALIZED VIEW` turns it into a streaming job. The job first backfills historical data from the relations it reads, then processes upstream changes continuously and stores the updated result.<Ref name="rwarch" /><Ref name="rwmv" url="https://docs.risingwave.com/sql/commands/sql-create-mv" title="CREATE MATERIALIZED VIEW" publisher="RisingWave Labs" accessDate="2026-12-15" /> A query against the view returns the stored result, which was already computed when the data came in.<Ref name="rwgloss" />
+
+RisingWave separates four kinds of objects. A **source** connects to an external system without storing data; a **table** stores data in RisingWave; a **materialized view** stores the result of a computation; a **sink** sends results to an external system.<Ref name="rwobj" />
+
+The meta node coordinates checkpoints by sending barriers through the streaming nodes; once all barriers are collected and state is uploaded to object storage, the checkpoint is a consistent snapshot. All persistent data, including streaming state, is kept in object storage such as S3, GCS or Azure Blob, in an LSM-tree that compactor nodes maintain.<Ref name="rwarch" /> The default barrier interval is 1 second and there is one checkpoint per barrier, so the default checkpoint interval is about 1 second.<Ref name="rwpersist" /> The RisingWave documentation gives end-to-end freshness under 100 ms as a property of its incremental processing.<Ref name="rwintro" url="https://docs.risingwave.com/get-started/intro" title="What is RisingWave?" publisher="RisingWave Labs" accessDate="2026-12-15" />
+
+## Differences
+
+| | Structured Streaming | RisingWave |
+|---|---|---|
+| **Execution** | Micro-batch by default; long-running tasks per partition in real-time mode<Ref name="rtm" /> | Continuously running streaming jobs on streaming nodes<Ref name="rwarch" /> |
+| **Documented latency** | About 100 ms (micro-batch); millisecond-scale (real-time mode)<Ref name="rtm" /> | End-to-end freshness under 100 ms<Ref name="rwintro" /> |
+| **Checkpoint interval** | Every trigger in micro-batch mode<Ref name="ssapis" />; the trigger duration (default 5 minutes, minimum 5 seconds) in real-time mode<Ref name="rtm" /> | About 1 second by default<Ref name="rwpersist" /> |
+| **Where state lives** | State store on executors, checkpointed to the checkpoint location<Ref name="ssapis" /> | Object storage, with memory and optional disk cache<Ref name="rwarch" /> |
+| **Serving results** | No built-in serving; results are written to a sink<Ref name="ssapis" /> | Materialized views are queried directly with SQL<Ref name="rwgloss" /> |
+| **Late data** | `withWatermark`; records within the delay are always kept<Ref name="ssapis" /> | `WATERMARK FOR` on a source or table; records older than the watermark are not processed in their window<Ref name="rwwm" url="https://docs.risingwave.com/processing/watermarks" title="Watermarks" publisher="RisingWave Labs" accessDate="2026-12-15" /> |
+| **Window output** | Output mode: update, append or complete<Ref name="ssapis" /> | Emit on update by default; `EMIT ON WINDOW CLOSE` for final results<Ref name="rweowc" url="https://docs.risingwave.com/processing/emit-on-window-close" title="Emit on window close" publisher="RisingWave Labs" accessDate="2026-12-15" /> |
+| **Batch processing** | The same Spark SQL engine runs batch queries<Ref name="ssidx" /> | Serving nodes run batch (ad hoc) queries<Ref name="rwarch" /> |
+
+### Real-time mode and RisingWave in detail
+
+Real-time mode narrows the latency gap with continuously running systems, but it has documented limits in Spark 4.3.0:<Ref name="rtm" />
+
+- The output mode must be `update`, and a checkpoint location is required.
+- The only built-in source is Kafka. Supported sinks are Kafka, `foreach`, console and memory; other sinks, including `foreachBatch`, fail to start.
+- Stateless operations are supported, plus deduplication, streaming aggregation and the Scala and Java `transformWithState`. Stream-stream joins and `flatMapGroupsWithState` are not yet supported.
+- Each input partition holds a task for the whole batch, so a 10-partition Kafka topic needs at least 10 cores, and the documentation advises one real-time query per cluster.
+
+RisingWave reads a wider set of systems as streaming sources, including Kafka, Pulsar, Kinesis, Google Pub/Sub, NATS JetStream, MQTT, PostgreSQL, MySQL, SQL Server and MongoDB [change data capture](/wiki/Change_data_capture), files in S3, GCS and Azure Blob, and [Apache Iceberg](/wiki/Apache_Iceberg) tables.<Ref name="rwingest" url="https://docs.risingwave.com/ingestion/overview" title="Ingestion overview" publisher="RisingWave Labs" accessDate="2026-12-15" /> Its sink list includes Kafka, Iceberg, [Delta Lake](/wiki/Delta_Lake), PostgreSQL, MySQL, ClickHouse and Elasticsearch.<Ref name="rwllms" />
+
+## Delivery guarantees
+
+| | Structured Streaming | RisingWave |
+|---|---|---|
+| **Processing** | Exactly-once in micro-batch and real-time mode<Ref name="rtm" /> | Consistent snapshots from barrier checkpoints<Ref name="rwarch" /> |
+| **Kafka sink** | At-least-once<Ref name="ssapis" /><Ref name="rtm" /> | At-least-once (non-transactional writes)<Ref name="rwsink" url="https://docs.risingwave.com/delivery/overview" title="Delivery overview" publisher="RisingWave Labs" accessDate="2026-12-15" /> |
+| **Exactly-once sinks** | The file sink (micro-batch); `foreachBatch` can deduplicate by batch ID; real-time mode does not yet ship an exactly-once sink<Ref name="ssapis" /><Ref name="rtm" /> | Iceberg, when `is_exactly_once` is true (the default) and sink decoupling is on<Ref name="rwsink" /> |
+| **Sink commit frequency** | Offsets are committed at the end of each batch, after records reach the sink<Ref name="rtm" /> | Every 10 checkpoints (about 10 seconds) for decoupled sinks, every 60 for Iceberg sinks<Ref name="rwsink" /> |
+
+See [Exactly-once semantics](/wiki/Exactly-once_semantics).
+
+## Example: a running count per key
+
+This PySpark query (Spark 4.3.0; the `realTime` keyword needs 4.2.0 and streaming aggregation in real-time mode needs 4.3.0) counts records per Kafka key and writes each changed count to another topic.<Ref name="rtm" />
+
+```python
+from pyspark.sql.functions import count
+
+(spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "host1:9092")
+    .option("subscribe", "input-topic")
+    .load()
+    .selectExpr("CAST(key AS STRING) AS id")
+    .groupBy("id")
+    .agg(count("*").alias("cnt"))
+    .selectExpr("CAST(id AS STRING) AS key", "CAST(cnt AS STRING) AS value")
+    .writeStream.format("kafka")
+    .option("kafka.bootstrap.servers", "host1:9092")
+    .option("topic", "output-topic")
+    .option("checkpointLocation", "/tmp/checkpoints/rtm-count")
+    .outputMode("update")
+    .trigger(realTime="5 minutes")
+    .start())
+```
+
+The RisingWave version declares a Kafka source, which stores no data, and a materialized view that keeps the count. Clients then read the view with `SELECT`.<Ref name="rwkafka" url="https://docs.risingwave.com/ingestion/sources/kafka" title="Ingest data from Kafka" publisher="RisingWave Labs" accessDate="2026-12-15" /><Ref name="rwarch" />
+
+```sql
+CREATE SOURCE input_events (
+    id VARCHAR
+) WITH (
+    connector = 'kafka',
+    topic = 'input-topic',
+    properties.bootstrap.server = 'host1:9092'
+) FORMAT PLAIN ENCODE JSON;
+
+CREATE MATERIALIZED VIEW counts AS
+SELECT id, COUNT(*) AS cnt
+FROM input_events
+GROUP BY id;
+
+SELECT * FROM counts WHERE id = 'a';
+```
+
+## Choosing between them
+
+The two systems differ in where results live and how they are queried.
+
+- **Where the result lives.** A Structured Streaming query hands results to a sink, such as a [table format](/wiki/Open_table_format) in a [streaming lakehouse](/wiki/Streaming_lakehouse) or a Kafka topic.<Ref name="ssapis" /> RisingWave stores results in materialized views that applications query directly, and can also sink them out.<Ref name="rwobj" /> In Spark, [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) adds [materialized views](/wiki/Materialized_view) and [streaming tables](/wiki/Streaming_table) as datasets whose execution order a pipeline works out from their dependencies.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+- **Language.** Structured Streaming accepts DataFrame code in four languages as well as SQL; RisingWave is programmed in SQL, with user-defined functions in SQL, Python, Java, JavaScript and Rust; Python and Java functions can also run as external services.<Ref name="ssidx" /><Ref name="rwudf" url="https://docs.risingwave.com/sql/udfs/user-defined-functions" title="User-defined functions" publisher="RisingWave Labs" accessDate="2026-12-15" />
+- **Operations supported at the lowest latency.** Real-time mode in Spark 4.3.0 supports a subset of operators, sources and sinks; micro-batch mode supports all streaming operations.<Ref name="rtm" />
+- **Shared engine.** Structured Streaming runs on the same engine, cluster and APIs as Spark batch jobs.<Ref name="ssidx" /> RisingWave runs its own cluster of serving, streaming, meta and compactor nodes.<Ref name="rwarch" />
+
+## See also
+
+- [Real-time mode (Structured Streaming)](</wiki/Real-time_mode_(Structured_Streaming)>)
+- [Micro-batch vs continuous processing vs real-time mode](/wiki/Micro-batch_vs_continuous_processing_vs_real-time_mode)
+- [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines)
+- [Apache Spark vs Apache Flink](/wiki/Apache_Spark_vs_Apache_Flink)
+- [Structured Streaming vs Kafka Streams](/wiki/Structured_Streaming_vs_Kafka_Streams)
+- [Structured Streaming vs Apache Beam](/wiki/Structured_Streaming_vs_Apache_Beam)
+- [Structured Streaming vs Azure Stream Analytics](/wiki/Structured_Streaming_vs_Azure_Stream_Analytics)
+- [Lakehouse streaming vs event streaming platforms](/wiki/Lakehouse_streaming_vs_event_streaming_platforms)
+- [Watermark](/wiki/Watermark)
+
+## References
+
+<References />

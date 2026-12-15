@@ -1,0 +1,78 @@
+---
+title: Limitations of Apache Spark
+description: The limitations of Apache Spark are the costs that come with its design as a distributed engine on the Java virtual machine, such as fixed start-up and per-query overhead, a large configuration surface, JVM memory and garbage collection, and moving data between the JVM and Python.
+categories: [Concepts, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/configuration.md, docs/tuning.md, docs/hardware-provisioning.md, docs/rdd-programming-guide.md, docs/cluster-overview.md, docs/spark-connect-overview.md, docs/sql-performance-tuning.md); the PySpark 4.3.0 installation, Arrow and UDF guides; the Spark 4.3.0 release notes; the SPARK-56978 DISCUSS thread on dev@spark.apache.org
+infobox:
+  type: concept
+  field: Data processing
+  key_parts: Start-up and per-query overhead, configuration, JVM memory and garbage collection, Python and JVM data transfer, application isolation
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[When to use Apache Spark](/wiki/When_to_use_Apache_Spark), [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark), [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data), [Project Feather (Apache Spark)](</wiki/Project_Feather_(Apache_Spark)>)"
+navbox: true
+---
+
+The **limitations of Apache Spark** are the costs and constraints that come with the design of [Apache Spark](/wiki/Apache_Spark) as a distributed engine that runs on the Java virtual machine (JVM): a fixed start-up and per-query overhead, a large configuration surface, JVM memory and garbage-collection behaviour, and the cost of moving data between the JVM and Python. These costs matter least on large batch jobs and most on small, interactive ones. In the 2026 Spark improvement proposal for faster laptop queries, its authors wrote that Spark's distributed execution model adds noticeable overhead for small datasets, so that simple queries can take multiple seconds, and that this often pushes users toward other single-node tools.<Ref name="discuss" url="https://lists.apache.org/thread/t948bg470kcw6zwjcy9bsq213p5qdjyd" title="[DISCUSS] SPIP: Faster queries in local laptop mode for Apache Spark" author="Daniel Tenedorio" publisher="dev@spark.apache.org" date="2026-05-04" accessDate="2026-12-15" /> This page lists the limitations that the Spark documentation and project records describe, with the mitigations they document.
+
+## Summary of limitations
+
+| Limitation | Where it comes from | Documented mitigation |
+|---|---|---|
+| **Start-up time** | JVM warm-up, `SparkContext` construction and, with [Spark Connect](/wiki/Spark_Connect), server start; "can take a few seconds" per new process<Ref name="connect" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | One persistent local Spark Connect server<Ref name="connect" /> |
+| **Per-query overhead** | Planning, stages, tasks and [shuffles](/wiki/Shuffle) that do not shrink with the data; see [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark) | Opt-in shuffle-free single-task execution and Arrow cache format in Spark 4.3.0<Ref name="rel430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Configuration surface** | Hundreds of documented properties, plus separate Spark SQL properties<Ref name="config" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Defaults meant to work without tuning, such as unified memory management and Adaptive Query Execution<Ref name="tuning" url="https://github.com/apache/spark/blob/v4.3.0/docs/tuning.md" title="Tuning Spark (docs/tuning.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="sqlperf" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-performance-tuning.md" title="Performance Tuning (docs/sql-performance-tuning.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Memory and garbage collection** | A JVM heap fixed at start, shared by execution, cache and user objects; garbage-collection cost grows with the number of Java objects<Ref name="tuning" /> | Serialized caching, higher parallelism, more memory per task<Ref name="tuning" /> |
+| **Python data transfer** | Rows move between the JVM and Python worker processes; scalar Python UDFs use cloudpickle<Ref name="udf" url="https://spark.apache.org/docs/4.3.0/api/python/user_guide/udfandudtf.html" title="Chapter 5: Unleashing UDFs and UDTFs (PySpark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Apache Arrow for pandas conversion, Arrow-optimized and pandas UDFs<Ref name="arrow" url="https://spark.apache.org/docs/4.3.0/api/python/tutorial/sql/arrow_pandas.html" title="Apache Arrow in PySpark (PySpark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="udf" /> |
+| **Results on the driver** | `collect()` and `toPandas()` bring all rows to one process, limited by `spark.driver.maxResultSize` (default `1g`)<Ref name="config" /><Ref name="arrow" /> | Write results to storage instead of collecting them |
+| **No sharing between applications** | Each application has its own executors, so in-memory data is not shared without external storage<Ref name="cluster" url="https://github.com/apache/spark/blob/v4.3.0/docs/cluster-overview.md" title="Cluster Mode Overview (docs/cluster-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Shared tables in an [open table format](/wiki/Open_table_format) |
+
+## Start-up and small-query overhead
+
+Spark pays two kinds of fixed cost. Start-up is paid once per process. The Spark 4.3.0 documentation describes a PySpark script that uses `SparkSession.builder.remote("local[*]")`: each run boots a new in-process Spark Connect server, and the JVM warm-up, `SparkContext` construction and server boot "can take a few seconds and makes a quick edit/run loop feel slow".<Ref name="connect" /> The documentation's remedy is one persistent local server that every run reconnects to.<Ref name="connect" />
+
+Per-query costs are paid on every query. Each action becomes jobs, stages and tasks, and each [shuffle](/wiki/Shuffle) writes and reads intermediate files. The RDD programming guide calls the shuffle an expensive operation because it involves disk I/O, data serialization and network I/O.<Ref name="rddguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Spark SQL starts every shuffle with `spark.sql.shuffle.partitions` partitions, 200 by default, which [Adaptive Query Execution](/wiki/Adaptive_Query_Execution) (on by default) can coalesce at run time.<Ref name="sqlperf" /> These costs do not depend on data size, so they are a larger share of the run time on small data; the parts are described in [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark).
+
+Spark 4.3.0 began to address this. Its release notes describe "work toward faster queries in local laptop mode" that "reduces fixed execution overhead on small data", with opt-in shuffle-free single-task execution and an opt-in Arrow-native Dataset cache.<Ref name="rel430" /> See [Project Feather (Apache Spark)](</wiki/Project_Feather_(Apache_Spark)>).
+
+## Is Spark too complex?
+
+Whether Spark is too complex depends on how much of it a workload uses, but its configuration surface is large. The Spark 4.3.0 configuration page documents several hundred properties in its tables and includes the Spark SQL runtime and static properties as two further generated tables.<Ref name="config" /> Several settings must be chosen before the JVM starts: `spark.driver.memory` (default `1g`), for example, cannot be set through `SparkConf` in client mode, "because the driver JVM has already started at that point".<Ref name="config" /> See [Spark configuration precedence](/wiki/Spark_configuration_precedence).
+
+Running Spark on a cluster also adds parts to choose and operate: a cluster manager (standalone, YARN or Kubernetes), a deploy mode that decides where the [driver](</wiki/Driver_(Apache_Spark)>) runs, and [executors](/wiki/Executor) sized for memory and cores.<Ref name="cluster" /> PySpark adds a second runtime: it requires Java 17 or later with `JAVA_HOME` set, and the Py4J library to talk to the JVM.<Ref name="install" url="https://spark.apache.org/docs/4.3.0/api/python/getting_started/install.html" title="Installation (PySpark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+Some defaults are designed to reduce the need for tuning. The tuning guide says that unified memory management gives "reasonable out-of-the-box performance for a variety of workloads without requiring user expertise of how memory is divided internally", and that the typical user should not need to adjust its two settings.<Ref name="tuning" /> Adaptive Query Execution, which re-optimizes a query plan from run-time statistics, is enabled by default (`spark.sql.adaptive.enabled`, `true`).<Ref name="sqlperf" />
+
+## Memory and out-of-memory errors
+
+Spark runs in JVMs whose heap size is fixed when they start. Execution memory (for shuffles, joins, sorts and aggregations) and storage memory (for caching) share one region, set by `spark.memory.fraction` (default 0.6) as a fraction of the heap minus 300 MB.<Ref name="tuning" /><Ref name="config" /> On YARN and Kubernetes, memory outside the heap is added per process with `spark.executor.memoryOverhead`, by default 10% of executor memory with a minimum of 384 MB.<Ref name="config" /> See [Spark memory management](/wiki/Spark_memory_management).
+
+The tuning guide names several causes of trouble. Garbage collection "can be a problem" when cached data has high churn, and its cost "is proportional to the number of Java objects".<Ref name="tuning" /> An `OutOfMemoryError` can come not from data that does not fit in memory but from one task's working set, such as a reduce task in `groupByKey`, being too large; the guide's simplest fix is more parallelism, so that each task's input is smaller.<Ref name="tuning" /> The hardware guide adds that the JVM "does not always behave well" with more than 200 GiB of RAM, and suggests several executors per machine on larger hosts.<Ref name="hw" url="https://github.com/apache/spark/blob/v4.3.0/docs/hardware-provisioning.md" title="Hardware Provisioning (docs/hardware-provisioning.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>) and [Garbage collection in Spark](/wiki/Garbage_collection_in_Spark).
+
+Memory pressure is not limited to the cluster. `DataFrame.toPandas()` and `DataFrame.toArrow()` collect every record to the driver, and the PySpark documentation says they should be used on a small subset of the data.<Ref name="arrow" /> The total size of results of one action is capped by `spark.driver.maxResultSize` (default `1g`); the configuration page notes that a high limit may cause out-of-memory errors in the driver.<Ref name="config" />
+
+## Python and the JVM
+
+PySpark code runs against an engine in the JVM, so data that Python code touches has to cross between processes. Scalar Python UDFs take and return Python objects serialized with pickle or Arrow, one row at a time; the PySpark guide says the cloudpickle path encounters "performance bottlenecks, particularly when dealing with large data inputs and outputs".<Ref name="udf" /> The documented alternatives are [Arrow-optimized Python UDFs](/wiki/Arrow-optimized_Python_UDF), enabled per UDF with `useArrow=True` or per session with `spark.sql.execution.pythonUDF.arrow.enabled`, and [pandas UDFs](/wiki/Pandas_UDF), which exchange Arrow batches.<Ref name="udf" />
+
+Conversions between Spark and pandas use Arrow when `spark.sql.execution.arrow.pyspark.enabled` is true, which the PySpark guide says is enabled by default; not all Spark data types are supported, and an unsupported type can raise an error.<Ref name="arrow" /> Grouped aggregate pandas UDFs load all data for a group or window into memory.<Ref name="arrow" /> Code that uses only built-in DataFrame and SQL functions stays in the JVM and avoids this transfer.
+
+## Why some workloads move to other engines
+
+The Spark project's own records give one reason: overhead on small data. The SPIP authors wrote that the overhead "makes Spark less suitable for interactive and exploratory use cases on laptops, and often pushes users toward alternative single-node tools", and gave datasets under 100 MB as an example.<Ref name="discuss" /> Engines built for one machine, such as [DuckDB](/wiki/DuckDB), avoid most of the fixed costs; see [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data) and [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing).
+
+Other differences that lead to a choice of engine are covered on the comparison pages for specific systems: [Apache Spark vs Trino](/wiki/Apache_Spark_vs_Trino), [Apache Spark vs Dask](/wiki/Apache_Spark_vs_Dask), [Apache Spark vs Ray](/wiki/Apache_Spark_vs_Ray), [Apache Spark vs BigQuery](/wiki/Apache_Spark_vs_BigQuery) and [Apache Spark vs Snowflake](/wiki/Apache_Spark_vs_Snowflake). In an [open lakehouse](/wiki/Open_lakehouse), tables in an open table format can be read by several engines, so the choice can be made per job rather than once for all data.
+
+## See also
+
+- [When to use Apache Spark](/wiki/When_to_use_Apache_Spark)
+- [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark)
+- [Project Feather (Apache Spark)](</wiki/Project_Feather_(Apache_Spark)>)
+- [Spark memory management](/wiki/Spark_memory_management)
+- [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data)
+- [Criticism of the lakehouse architecture](/wiki/Criticism_of_the_lakehouse_architecture)
+
+## References
+
+<References />

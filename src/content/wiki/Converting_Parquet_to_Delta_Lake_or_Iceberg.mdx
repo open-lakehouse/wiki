@@ -1,0 +1,115 @@
+---
+title: Converting Parquet to Delta Lake or Iceberg
+description: Parquet files become a Delta Lake table in place with CONVERT TO DELTA, and an Apache Iceberg table in place with the migrate, snapshot or add_files procedures. Both formats can also copy the data with CREATE TABLE AS SELECT. In-place conversion writes only metadata.
+categories: [Table formats, Apache Parquet, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: "docs/src/content/docs/delta-utility/index.mdx (Convert a Parquet table to a Delta table, Clone Parquet or Iceberg table to Delta, Remove files no longer referenced) at tag v4.5.0 of delta-io/delta; docs/docs/table-migration.md, spark-procedures.md (snapshot, migrate, add_files), spark-ddl.md and spark-getting-started.md at tag apache-iceberg-1.12.0"
+infobox:
+  type: concept
+  also_known_as: Parquet to Delta conversion, Parquet to Iceberg migration, in-place table migration
+  field: "[Open table formats](/wiki/Open_table_format)"
+  key_parts: "CONVERT TO DELTA, SHALLOW CLONE parquet, Iceberg migrate, snapshot and add_files, CREATE TABLE AS SELECT"
+  related: "[Apache Parquet](/wiki/Apache_Parquet), [Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg), [Apache XTable](/wiki/Apache_XTable), [Delta UniForm](/wiki/Delta_UniForm)"
+navbox: true
+---
+
+**Converting Parquet to Delta Lake or Iceberg** turns a directory or table of [Apache Parquet](/wiki/Apache_Parquet) files into a table in an [open table format](/wiki/Open_table_format), either in place, by writing table metadata over the existing files, or by copying the data into a new table. In [Delta Lake](/wiki/Delta_Lake) the in-place command is `CONVERT TO DELTA`, which lists the files, writes a transaction log that tracks them and infers the schema from the Parquet footers.<Ref name="dutil" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-utility/index.mdx" title="Table utility commands (docs at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> In [Apache Iceberg](/wiki/Apache_Iceberg) the in-place options are the `snapshot`, `migrate` and `add_files` Spark procedures.<Ref name="migration" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/table-migration.md" title="Table Migration (docs/docs/table-migration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> In-place conversion is fast and needs no extra storage, but the new table shares files with the source; a full copy with `CREATE TABLE ... AS SELECT` is slower and isolates the two.<Ref name="migration" />
+
+## In-place conversion or a full copy?
+
+The Iceberg documentation describes the two approaches. A full data migration copies every data file into the new table: slower and doubling the space, but leaving the new table fully isolated. An in-place metadata migration keeps the existing data files and adds table metadata on top; it is faster and avoids duplication, but if a process deletes files from the source, the new table loses them too.<Ref name="migration" /> The same trade-off applies to Delta Lake, whose documentation warns that files not tracked by the Delta log after conversion are invisible to the table and can be deleted by `VACUUM`, and that all writes after the conversion should go through Delta Lake.<Ref name="dutil" />
+
+## Differences between the methods
+
+| Method | Format | Source | New table name? | Source left intact? | Data copied? |
+|---|---|---|---|---|---|
+| `CONVERT TO DELTA` | Delta Lake | Parquet directory | No; the directory becomes the table | No; it is the table | No<Ref name="dutil" /> |
+| `CREATE TABLE ... SHALLOW CLONE parquet.` | Delta Lake | Parquet directory | Yes | Yes, as long as its files are not changed | No (Delta Lake 2.3 and later)<Ref name="dutil" /> |
+| `snapshot` | Iceberg | Hive or Spark table | Yes | Yes | No<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| `migrate` | Iceberg | Hive or Spark table | No; replaces it | Kept as `<name>_BACKUP_` unless `drop_backup` | No<Ref name="procs" /> |
+| `add_files` | Iceberg | Hive, Spark or path-based table, into an existing Iceberg table | No | Yes, but Iceberg then owns the files | No<Ref name="procs" /> |
+| `CREATE TABLE ... AS SELECT` | Both | Anything Spark can read | Yes | Yes | Yes<Ref name="migration" /> |
+
+## How to convert Parquet to Delta Lake
+
+`CONVERT TO DELTA` works on a path, given as `parquet.` followed by the path in backticks. A partitioned directory needs its partition columns and types as a DDL string. The command collects per-file statistics, such as column minimum and maximum values, unless `NO STATISTICS` is given.<Ref name="dutil" />
+
+```sql
+-- Unpartitioned directory
+CONVERT TO DELTA parquet.`s3://bucket/raw/events`;
+
+-- Hive-style partitioned directory (.../dt=2026-12-01/...)
+CONVERT TO DELTA parquet.`s3://bucket/raw/events` PARTITIONED BY (dt DATE);
+```
+
+```python
+from delta.tables import DeltaTable
+
+DeltaTable.convertToDelta(spark, "parquet.`s3://bucket/raw/events`", "dt DATE")
+```
+
+The documentation advises against updating or appending files during the conversion. For a Parquet table written by Structured Streaming, setting `spark.databricks.delta.convert.useMetadataLog` to `true` takes the file list from the `_spark_metadata` directory instead of listing the directory.<Ref name="dutil" /> To keep the Parquet directory as it is, a shallow clone creates a separate Delta table that references the same files:<Ref name="dutil" />
+
+```sql
+CREATE OR REPLACE TABLE events_delta SHALLOW CLONE parquet.`s3://bucket/raw/events`;
+```
+
+## How to convert Parquet to Iceberg
+
+The Iceberg procedures run in Spark with Iceberg's SQL extensions (see [Iceberg Spark procedures](/wiki/Iceberg_Spark_procedures)). The examples below call them through `spark_catalog` configured as Iceberg's `SparkSessionCatalog`, as the procedure documentation's `add_files` examples do.<Ref name="procs" />
+
+- **`snapshot`** creates a new Iceberg table with the source's schema and partitioning, referencing its files. The source keeps working. Because the snapshot does not own the files, `expire_snapshots` and similar operations that delete files are not allowed on it, and deletes on the source table can break it. The documentation describes it as a temporary copy for testing.<Ref name="procs" />
+- **`migrate`** replaces a table with an Iceberg table of the same name, schema, partitioning, properties and location. It fails if a partition uses a format other than Avro, Parquet or ORC, or if the table is bucketed. The existing files are read through a name-to-ID mapping built from the original schema.<Ref name="procs" /> Writers to the source must stop before it runs.<Ref name="migration" />
+- **`add_files`** adds files from a Hive table, a Spark table or a path to an existing Iceberg table, optionally only some partitions. It does not check the files' schema against the table, and files it adds can later be physically deleted by Iceberg operations such as `expire_snapshots`. The documentation says not to use it when `migrate` or `snapshot` is possible.<Ref name="procs" />
+
+```sql
+-- Test on a copy, then replace the original
+CALL spark_catalog.system.snapshot('db.events', 'db.events_iceberg_test');
+CALL spark_catalog.system.migrate('db.events');
+
+-- Add a plain Parquet directory to an Iceberg table created beforehand with the same schema
+CALL spark_catalog.system.add_files(
+  table        => 'db.events_iceberg',
+  source_table => '`parquet`.`s3://bucket/raw/events`'
+);
+```
+
+`snapshot` and `migrate` need a source table in a catalog (Hive or Spark); a directory of Parquet files with no table definition goes through `add_files` or a copy.<Ref name="procs" />
+
+## How to copy the data instead
+
+A copy reads the Parquet files with Spark and writes them again as a new table, with the partitioning declared in the statement.
+
+```sql
+-- Delta Lake
+CREATE TABLE sales.events_delta USING delta
+AS SELECT * FROM parquet.`s3://bucket/raw/events`;
+
+-- Iceberg (in an Iceberg catalog named lake)
+CREATE TABLE lake.sales.events
+USING iceberg
+PARTITIONED BY (days(ts))
+AS SELECT * FROM parquet.`s3://bucket/raw/events`;
+```
+
+Iceberg's CTAS does not inherit the source's partitioning or properties; they are declared in the statement. CTAS is atomic with Iceberg's `SparkCatalog` and not atomic with `SparkSessionCatalog`.<Ref name="ddl" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> An Iceberg target can be partitioned with a transform such as `days(ts)`; see [hidden partitioning](/wiki/Iceberg_hidden_partitioning).
+
+## After the conversion
+
+- Point every writer at the new table. Files written next to it without going through the table format are not part of the table.<Ref name="dutil" />
+- Run [table maintenance](/wiki/Table_maintenance) as for any table; small source files can be merged with [compaction](/wiki/Compaction).
+- To make one table readable as both formats without converting again, see [Delta UniForm](/wiki/Delta_UniForm) and [Apache XTable](/wiki/Apache_XTable).
+
+## See also
+
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Hive-style partitioning](/wiki/Hive-style_partitioning)
+- [Iceberg Spark procedures](/wiki/Iceberg_Spark_procedures)
+- [Iceberg quickstart with Spark](/wiki/Iceberg_quickstart_with_Spark)
+- [Delta UniForm](/wiki/Delta_UniForm)
+- [Apache XTable](/wiki/Apache_XTable)
+
+## References
+
+<References />

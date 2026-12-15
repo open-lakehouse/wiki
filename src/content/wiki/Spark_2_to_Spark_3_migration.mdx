@@ -1,0 +1,100 @@
+---
+title: Spark 2 to Spark 3 migration
+description: Spark 2 to Spark 3 migration is the work of moving Apache Spark applications from the 2.x line (in practice 2.4) to Spark 3.0 or later. Spark 3.0.0 was released on 18 June 2020; the usual next step from 3.x is Spark 4.
+categories: [Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the v2.4.8 and v3.0.0 tags of apache/spark (docs/index.md, docs/_config.yml, docs/sql-migration-guide.md, docs/core-migration-guide.md, docs/pyspark-migration-guide.md, SQLConf.scala), the v3.5.0 SQL migration guide, the Spark 3.0.0 release notes, the Spark news page and the AWS Glue versions page
+infobox:
+  type: concept
+  also_known_as: Upgrading from Spark 2.4 to 3.0
+  field: Distributed data processing
+  key_parts: Scala 2.12 only, Proleptic Gregorian calendar, ANSI store assignment, Hive 2.3, new shuffle fetch protocol
+  implementations: "[Apache Spark](/wiki/Apache_Spark) 3.0.0 (released 2020-06-18)"
+  related: "[Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration), [Spark SQL ANSI mode](/wiki/Spark_SQL_ANSI_mode), [Scala 2.12 and 2.13 in Spark](/wiki/Scala_2.12_and_2.13_in_Spark)"
+navbox: true
+---
+
+**Spark 2 to Spark 3 migration** is the work of moving [Apache Spark](/wiki/Apache_Spark) applications from the 2.x line (in practice 2.4) to Spark 3.0 or later. Spark 3.0.0, the first release of the 3.x line, was released on 18 June 2020; the last 2.4 release, 2.4.8, followed on 17 May 2021.<Ref name="news" url="https://spark.apache.org/news/index.html" title="News" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="r300" url="https://spark.apache.org/releases/spark-release-3-0-0.html" title="Spark Release 3.0.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The changes most likely to break an upgrade are the removal of Scala 2.11, the switch to the Proleptic Gregorian calendar for dates and timestamps, and ANSI-style type coercion when inserting into tables.<Ref name="sqlmig" url="https://github.com/apache/spark/blob/v3.0.0/docs/sql-migration-guide.md" title="docs/sql-migration-guide.md at v3.0.0" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> Applications that reach Spark 3.5 can then follow [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration); this page summarizes the official 2.4 to 3.0 migration guides and does not replace them.
+
+## Platform requirements
+
+|  | Spark 2.4 | Spark 3.0 |
+|---|---|---|
+| **Java** | 8 | 8, 11 |
+| **Scala** | 2.11 deprecated as of 2.4.1; docs built for 2.12 | 2.12 only |
+| **Python** | 2.7+, 3.4+ | 2.7+, 3.4+ (Python 2 and Python 3 before 3.6 deprecated) |
+| **R (SparkR)** | 3.5+ | 3.1+ (R before 3.4 deprecated) |
+
+Sources: the "Spark runs on" lines of `docs/index.md` and the Scala version in `docs/_config.yml` at each tag.<Ref name="idx248" url="https://github.com/apache/spark/blob/v2.4.8/docs/index.md" title="docs/index.md at v2.4.8" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /><Ref name="idx300" url="https://github.com/apache/spark/blob/v3.0.0/docs/index.md" title="docs/index.md at v3.0.0" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /><Ref name="cfg248" url="https://github.com/apache/spark/blob/v2.4.8/docs/_config.yml" title="docs/_config.yml at v2.4.8" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> The Spark 2.4 documentation said Scala 2.11 support would be removed in Spark 3.0, and the 3.0.0 release notes list "GA Scala 2.12 and remove 2.11" (SPARK-26132).<Ref name="idx248" /><Ref name="r300" /> Libraries compiled for Scala 2.11 therefore have to be rebuilt or replaced; see [Scala 2.12 and 2.13 in Spark](/wiki/Scala_2.12_and_2.13_in_Spark).
+
+Spark 3.0 also added Java 11 support (SPARK-24417) and Hadoop 3 support (SPARK-23534), and deprecated Python 2 (SPARK-27884).<Ref name="r300" /> Later 3.x releases raised the minimums again; see [Java versions for Spark](/wiki/Java_versions_for_Spark) and [Python versions for PySpark](/wiki/Python_versions_for_PySpark).
+
+## What breaks when upgrading from Spark 2.4 to 3.0?
+
+### Dates and timestamps
+
+Spark 3.0 uses the Proleptic Gregorian calendar, through the Java 8 `java.time` API, for parsing, formatting and converting dates and timestamps. Spark 2.4 used a hybrid Julian and Gregorian calendar. Results differ for dates before 15 October 1582.<Ref name="sqlmig" />
+
+Parsing and formatting also changed. Spark 3.0 defines its own datetime patterns, implemented with `java.time.format.DateTimeFormatter`, and checks input strictly; Spark 2.4 used `java.text.SimpleDateFormat`. The old behavior is restored with `spark.sql.legacy.timeParserPolicy=LEGACY`.<Ref name="sqlmig" /> The setting's default in 3.0.0 is `EXCEPTION`, which throws an error when the two parsers would give different results; `CORRECTED` uses the new parser without the check.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v3.0.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala at v3.0.0" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+
+Files written by Spark 2.x or Hive can hold ancient dates in the hybrid calendar. `spark.sql.legacy.parquet.datetimeRebaseModeInRead` and `spark.sql.legacy.parquet.datetimeRebaseModeInWrite` (with Avro equivalents) control whether Spark rebases such values; both default to `EXCEPTION` in 3.0.0, which fails the read or write on dates that are ambiguous between the two calendars.<Ref name="sqlconf" />
+
+Time zones changed in the same release. Invalid time zone IDs, which Spark 2.4 silently replaced with GMT, are rejected; typed `TIMESTAMP` and `DATE` literals and the JDBC `lowerBound` and `upperBound` options use `spark.sql.session.timeZone` instead of the JVM's default time zone.<Ref name="sqlmig" />
+
+### Type coercion and SQL
+
+- **Inserting into tables.** Spark 3.0 performs type coercion on insert according to ANSI SQL, controlled by `spark.sql.storeAssignmentPolicy` (default `ANSI`). Conversions such as `string` to `int` are rejected, and out-of-range values throw an error instead of keeping the low-order bits. `LEGACY` restores the Spark 2.x behavior.<Ref name="sqlmig" /><Ref name="sqlconf" /> Full [ANSI mode](/wiki/Spark_SQL_ANSI_mode) (`spark.sql.ansi.enabled`) was still off by default in 3.0.0.<Ref name="sqlconf" />
+- **Literals.** Numbers in scientific notation such as `1E2` are parsed as `Double` instead of `Decimal`, and negative decimal scale is not allowed by default.<Ref name="sqlmig" />
+- **Self joins.** A Dataset query with an ambiguous column reference caused by a self join fails, where Spark 2.4 returned a confusing result; `spark.sql.analyzer.failAmbiguousSelfJoin=false` restores the old behavior.<Ref name="sqlmig" />
+- **Functions.** `add_months` no longer moves a month-end date to the last day of the target month, `date_add` and `date_sub` accept only integer types as the second argument, and maps with duplicate keys throw an error unless `spark.sql.mapKeyDedupPolicy` is `LAST_WIN`.<Ref name="sqlmig" />
+- **DDL.** `provider`, `location` and `owner` become reserved table and database properties, `SHOW CREATE TABLE` returns Spark DDL even for Hive SerDe tables, and `CHAR` columns are not allowed in non-Hive tables.<Ref name="sqlmig" />
+
+### Data sources and Hive
+
+Spark 3.0 upgraded its built-in Hive from 1.2 to 2.3. Connecting to an older metastore can require `spark.sql.hive.metastore.version` and `spark.sql.hive.metastore.jars`, and custom SerDes need to be migrated to Hive 2.3.<Ref name="sqlmig" /> Partition column values that do not match a user-supplied schema now fail validation instead of becoming null, and files that disappear during the initial directory listing cause an error unless `spark.sql.files.ignoreMissingFiles` is `true`.<Ref name="sqlmig" />
+
+### Core and PySpark
+
+- The `ExecutorPlugin` interface was replaced by `org.apache.spark.api.plugin.SparkPlugin`, and the deprecated accumulator v1 APIs were removed.<Ref name="coremig" url="https://github.com/apache/spark/blob/v3.0.0/docs/core-migration-guide.md" title="docs/core-migration-guide.md at v3.0.0" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> See [Spark plugin](/wiki/Spark_plugin).
+- A new shuffle fetch protocol is used. The guide recommends upgrading [external shuffle services](/wiki/External_shuffle_service) alongside Spark 3.0 applications; `spark.shuffle.useOldFetchProtocol=true` keeps old services working.<Ref name="coremig" />
+- Event logs are written in UTF-8.<Ref name="coremig" />
+- PySpark requires pandas 0.23.2 or later and PyArrow 0.12.1 or later for its pandas and Arrow features. `Row` fields built from named arguments are no longer sorted alphabetically on Python 3.6 and later.<Ref name="pymig" url="https://github.com/apache/spark/blob/v3.0.0/docs/pyspark-migration-guide.md" title="docs/pyspark-migration-guide.md at v3.0.0" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+
+## How can Spark 2.4 behavior be kept during the upgrade?
+
+Most of the changes above have a legacy setting that restores the Spark 2.4 behavior. The keys below all exist in Spark 3.0.0; the Parquet read rebase setting applies only to files whose writer is unknown.<Ref name="sqlconf" />
+
+```properties
+# spark-defaults.conf for Spark 3.0.x: keep Spark 2.4 datetime and insert behavior
+spark.sql.legacy.timeParserPolicy                  LEGACY
+spark.sql.legacy.parquet.datetimeRebaseModeInRead  LEGACY
+spark.sql.legacy.parquet.datetimeRebaseModeInWrite LEGACY
+spark.sql.storeAssignmentPolicy                    LEGACY
+spark.shuffle.useOldFetchProtocol                  true
+```
+
+Legacy settings are a migration aid. With `LEGACY` in the write rebase mode, Spark converts dates and timestamps to the hybrid calendar when writing Parquet files, as Spark 2.x did.<Ref name="sqlconf" />
+
+## What did Spark 3.0 add?
+
+The 3.0.0 release notes list, among others, [adaptive query execution](/wiki/Adaptive_query_execution) (SPARK-31412), dynamic partition pruning (SPARK-11150), a redesigned pandas UDF API with Python type hints (SPARK-28264), the Structured Streaming UI and the [catalog plugin API](</wiki/Catalog_plugin_API_(Spark)>) (SPARK-31121).<Ref name="r300" /> Adaptive query execution was off by default in 3.0 and became on by default in Spark 3.2.<Ref name="sqlconf" /><Ref url="https://github.com/apache/spark/blob/v3.5.0/docs/sql-migration-guide.md" title="docs/sql-migration-guide.md at v3.5.0" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+
+## Migrating from Spark 2 directly to Spark 3.5 or Spark 4
+
+The migration guides are written release by release, so a jump from 2.4 to a later version passes through every section in between: 2.4 to 3.0, then each 3.x step, then [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration), where ANSI mode becomes the default and Spark runs on Java 17 or 21 and Scala 2.13.<Ref url="https://github.com/apache/spark/blob/v4.0.0/docs/sql-migration-guide.md" title="docs/sql-migration-guide.md at v4.0.0" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /><Ref url="https://github.com/apache/spark/blob/v4.0.0/docs/index.md" title="docs/index.md at v4.0.0" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> The behavior flags differ by version, so a setting from the list above should be checked against the configuration reference of the target release.
+
+On managed platforms the Spark version is tied to the runtime. AWS Glue, for example, lists Glue 1.0 and 2.0, both on Spark 2.4.3, as end of life on 1 April 2026, and Glue 3.0 on Spark 3.1.1.<Ref url="https://docs.aws.amazon.com/glue/latest/dg/release-notes.html" title="AWS Glue versions" publisher="Amazon Web Services" accessDate="2026-12-15" /> [Spark Matrix](https://openlakehouse.io/spark-matrix), an open dataset that compares Apache Spark features across managed Spark platforms, with each cell traced to the Apache Spark source or a vendor statement, records which Apache Spark release each managed runtime is based on ([comparison table](https://openlakehouse.io/spark-matrix/table)). See also [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services) and [Evaluating a Spark platform](/wiki/Evaluating_a_Spark_platform).
+
+## See also
+
+- [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration)
+- [Spark release cadence and support policy](/wiki/Spark_release_cadence_and_support_policy)
+- [Spark SQL ANSI mode](/wiki/Spark_SQL_ANSI_mode)
+- [Scala 2.12 and 2.13 in Spark](/wiki/Scala_2.12_and_2.13_in_Spark)
+- [Hadoop migration to a lakehouse](/wiki/Hadoop_migration_to_a_lakehouse)
+- [Spark Matrix](/wiki/Spark_Matrix)
+
+## References
+
+<References />

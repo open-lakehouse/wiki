@@ -1,0 +1,106 @@
+---
+title: Repartition vs coalesce
+description: In Apache Spark, repartition and coalesce both change the number of partitions of a DataFrame or RDD; repartition always shuffles the data and can increase or decrease the count, while coalesce only decreases it and merges existing partitions without a shuffle.
+categories: [Concepts, Glossary terms, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (sql/api Dataset.scala, python/pyspark/sql/dataframe.py, core RDD.scala, ShuffleExchangeExec.scala, docs/rdd-programming-guide.md, docs/sql-ref-syntax-qry-select-hints.md, docs/sql-performance-tuning.md)
+infobox:
+  type: concept
+  also_known_as: "`repartition()`, `coalesce()`, `repartitionByRange()`, `REPARTITION` and `COALESCE` hints"
+  field: Distributed data processing
+  key_parts: Round-robin, hash and range partitioning, narrow dependency, shuffle, partitioning hints
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Partition](/wiki/Partition), [Shuffle](/wiki/Shuffle), [Narrow and wide transformations](/wiki/Narrow_and_wide_transformations), [Adaptive Query Execution](/wiki/Adaptive_Query_Execution)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark), **repartition** and **coalesce** are the two operations that change the number of [partitions](/wiki/Partition) of a DataFrame, Dataset or [RDD](/wiki/RDD). `repartition` always redistributes the data with a [shuffle](/wiki/Shuffle) and can produce more or fewer partitions; `coalesce` can only reduce the number of partitions, and does so by merging existing partitions through a narrow dependency, without a shuffle.<Ref name="dataset" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/Dataset.scala" title="Dataset.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="rddguide" url="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html" title="RDD Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The trade-off is cost against balance: `coalesce` avoids moving data but keeps whatever skew the input had and can reduce the parallelism of the steps before it, while `repartition` pays for a shuffle and produces evenly distributed or key-grouped partitions.
+
+## Differences
+
+| | `repartition(n)` | `repartition(cols)` / `repartition(n, cols)` | `repartitionByRange(cols)` | `coalesce(n)` |
+|---|---|---|---|---|
+| **Shuffle** | Yes | Yes | Yes | No<Ref name="dataset" /> |
+| **Can increase partitions** | Yes | Yes | Yes | No; a larger `n` keeps the current number<Ref name="dataset" /> |
+| **How rows are placed** | Round robin (`RoundRobinPartitioning` in the plan)<Ref name="hints" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-qry-select-hints.html" title="Hints (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Hash of the columns<Ref name="dataset" /> | Ranges of the sorted column values, estimated by sampling<Ref name="dataset" /> | Existing partitions are combined; rows are not moved between them<Ref name="dataset" /> |
+| **Number of partitions if `n` is omitted** | n/a | `spark.sql.shuffle.partitions`<Ref name="dataset" /> | `spark.sql.shuffle.partitions`<Ref name="dataset" /> | n/a |
+| **Dependency type** | Wide | Wide | Wide | Narrow<Ref name="dataset" /> |
+| **SQL equivalent** | `REPARTITION(n)` hint | `REPARTITION(n, c)` hint, or `DISTRIBUTE BY`<Ref name="dataset" /> | `REPARTITION_BY_RANGE` hint | `COALESCE(n)` hint<Ref name="hints" /> |
+| **Can AQE change the partition count?** | No | Yes | Yes | n/a<Ref name="shuffle" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala" title="ShuffleExchangeExec.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+## How coalesce works
+
+`coalesce(n)` returns a Dataset with exactly `n` partitions when fewer partitions are requested. The Spark API documentation's example is going from 1,000 partitions to 100: there is no shuffle, and each of the 100 new partitions claims 10 of the current ones.<Ref name="dataset" /> Because no data crosses the network, `coalesce` is described in the RDD guide as useful for running operations more efficiently after filtering a large dataset down.<Ref name="rddguide" />
+
+The narrow dependency has a side effect. A `coalesce` is pipelined into the same stage as the operations before it, so a drastic coalesce, for example to one partition, can make the whole upstream computation run on fewer nodes, or one node. The API documentation names `repartition` as the way to avoid this: it adds a shuffle, but the upstream partitions are still computed in parallel.<Ref name="dataset" /><Ref name="pydf" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py" title="dataframe.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+On an RDD, `coalesce` takes a second argument, `shuffle`. With `shuffle = true` it can also increase the number of partitions, distributing the data with a hash partitioner, and `RDD.repartition(n)` is implemented as `coalesce(n, shuffle = true)`.<Ref name="rdd" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/rdd/RDD.scala" title="RDD.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## How repartition works
+
+`repartition` always shuffles all data over the network.<Ref name="rddguide" /> The DataFrame API has several forms:
+
+- `repartition(n)` gives exactly `n` partitions.<Ref name="dataset" /> The rows are spread round robin; the physical plan shows `Exchange RoundRobinPartitioning(n)`.<Ref name="hints" />
+- `repartition(cols)` and `repartition(n, cols)` hash-partition the rows by the given columns, so all rows with the same values end up in the same partition. Without `n`, the number of partitions is `spark.sql.shuffle.partitions`. The API documentation calls this the same operation as `DISTRIBUTE BY` in SQL.<Ref name="dataset" />
+- `repartitionByRange(cols)` range-partitions the rows: each partition holds a contiguous range of values, ascending with nulls first unless a sort order is given. Rows are not sorted inside each partition. The ranges are estimated by sampling, so the output may differ between runs; `spark.sql.execution.rangeExchange.sampleSizePerPartition` sets the sample size.<Ref name="dataset" />
+- `repartitionById(n, col)`, added in Spark 4.1.0, sends each row to the partition whose ID is the value of an integer column, taken modulo `n`; nulls go to partition 0.<Ref name="pydf" />
+
+The example below uses `df.rdd`, which is available in classic Spark but not over [Spark Connect](/wiki/Spark_Connect).<Ref url="https://spark.apache.org/docs/4.3.0/app-dev-spark-connect.html" title="Application Development with Spark Connect (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+```python
+from pyspark.sql import functions as sf
+
+df = spark.range(0, 1000, 1, 8)               # 8 partitions
+
+df.coalesce(2).rdd.getNumPartitions()          # 2, no shuffle
+df.coalesce(16).rdd.getNumPartitions()         # 8: coalesce cannot increase
+df.repartition(16).rdd.getNumPartitions()      # 16, round-robin shuffle
+df.repartition(4, "id")                        # hash-partitioned by id
+df.repartitionByRange(4, sf.col("id").desc())  # range-partitioned, descending
+```
+
+## Partitioning hints in SQL
+
+Spark SQL exposes the same operations as hints. `COALESCE`, `REPARTITION` and `REPARTITION_BY_RANGE` are equivalent to the Dataset methods of the same names. `REBALANCE` and `REBALANCE_BY_SIZE` exist only as hints.<Ref name="hints" />
+
+```sql
+SELECT /*+ COALESCE(3) */ * FROM t;
+SELECT /*+ REPARTITION(3, c) */ * FROM t;
+SELECT /*+ REPARTITION_BY_RANGE(c) */ * FROM t;
+SELECT /*+ REBALANCE(c) */ * FROM t;
+```
+
+`REBALANCE` asks Spark to make every output partition a reasonable size, neither too small nor too big, optionally partitioned by the given columns; it is best effort, and skewed partitions are split. The documentation describes it as useful before writing a query's result to a table, to avoid files that are too small or too big. It is ignored when [Adaptive Query Execution](/wiki/Adaptive_Query_Execution) (AQE) is off.<Ref name="hints" /> When several partitioning hints are given, the leftmost one wins.<Ref name="hints" />
+
+## Interaction with Adaptive Query Execution
+
+AQE can merge small shuffle partitions at run time (`spark.sql.adaptive.coalescePartitions.enabled`), which is a separate mechanism from the `coalesce` method.<Ref name="perf" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Whether AQE may change a user's repartition depends on its form. Spark tags each shuffle with its origin: a shuffle from `repartition` by columns may still have its partition count changed, because the data partitioning stays the same; a shuffle from `repartition` with a fixed number of partitions cannot be optimized.<Ref name="shuffle" />
+
+## Choosing between them
+
+The choice depends on what the next step needs:
+
+| Situation | Behavior of `coalesce` | Behavior of `repartition` |
+|---|---|---|
+| Fewer, larger partitions after a selective filter | Merges partitions without a shuffle; sizes stay uneven if the input was uneven<Ref name="rddguide" /> | Shuffles once and gives balanced partitions |
+| Very few output partitions (for example one) from an expensive computation | The upstream computation runs in as many tasks as the output has partitions<Ref name="dataset" /> | Adds a shuffle, and the upstream partitions are still computed in parallel<Ref name="dataset" /> |
+| More partitions than the input has | Not possible on a DataFrame<Ref name="dataset" /> | Possible |
+| Rows with the same key in one partition (before a write, a join or `mapPartitions`) | Not provided | `repartition(cols)` hash-partitions by key<Ref name="dataset" /> |
+| Controlling the number of output files of a write | `COALESCE` hint or method<Ref name="perf" /> | `REPARTITION` hint or method, or `REBALANCE` with AQE<Ref name="hints" /> |
+
+For partitioned table writes, see [Hive-style partitioning](/wiki/Hive-style_partitioning) and the [small files problem](/wiki/Small_files_problem).
+
+## See also
+
+- [Partition](/wiki/Partition)
+- [Shuffle](/wiki/Shuffle)
+- [Narrow and wide transformations](/wiki/Narrow_and_wide_transformations)
+- [Adaptive Query Execution](/wiki/Adaptive_Query_Execution)
+- [Data skew](/wiki/Data_skew)
+- [Small files problem](/wiki/Small_files_problem)
+- [Writing partitioned data in Spark](/wiki/Writing_partitioned_data_in_Spark)
+
+## References
+
+<References />

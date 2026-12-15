@@ -1,0 +1,60 @@
+---
+title: Lineage in Spark Declarative Pipelines
+description: Lineage in Spark Declarative Pipelines is the record of which datasets each flow reads and writes. Open source SDP derives this table-level lineage from the queries to order its flows, but in Spark 4.3.0 it does not publish it; vendor runtimes and external tools such as OpenLineage fill the gap.
+categories: [Concepts, Pipelines and orchestration, Apache Spark, Governance and security]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, Flow.scala, DataflowGraph.scala, DatasetManager.scala, PipelineEvent.scala and the Spark Connect pipelines.proto; SPARK-59395; the SparkPipelinesOperator in apache-airflow-providers-apache-spark 6.4.0; and the Databricks page "Pipeline event log" (updated 2026-12-14)
+infobox:
+  type: concept
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [data lineage](/wiki/Data_lineage)"
+  key_parts: Flow inputs and outputs in the dataflow graph, pipeline events, external lineage collectors
+  related: "[Data lineage](/wiki/Data_lineage), [OpenLineage](/wiki/OpenLineage), [Dataflow graph (Spark Declarative Pipelines)](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+**Lineage in Spark Declarative Pipelines** is the record of which datasets each flow of a [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) pipeline reads and which dataset it writes. SDP needs this table-level [lineage](/wiki/Data_lineage) to run at all: it finds each flow's inputs by analyzing its query and uses them to build the [dataflow graph](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>) and order the flows.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/declarative-pipelines-programming-guide.md" title="docs/declarative-pipelines-programming-guide.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="flow" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/Flow.scala" title="Flow.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> In open source Spark 4.3.0, that graph stays inside the server: the events sent to the client carry only a timestamp and a message, and no lineage table or API is published.<Ref name="proto" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/common/src/main/protobuf/spark/connect/pipelines.proto" title="pipelines.proto (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> Lineage for an SDP pipeline therefore comes from a vendor runtime or an external collector such as [OpenLineage](/wiki/OpenLineage).
+
+## How SDP tracks inputs
+
+Each dataset in SDP is defined by a query, and a flow reads its inputs with ordinary reads such as `spark.table("orders")` or `FROM STREAM(orders)`.<Ref name="guide" /> When the graph is resolved, each flow's result records the inputs it requested, the batch inputs it read in full, the streaming inputs it read incrementally, and the external inputs, tables that no dataset in the pipeline defines.<Ref name="flow" /> From these sets SDP knows, for every dataset, its upstream datasets and the flows that write it, and it uses them to reanalyze upstream flows and to find cycles.<Ref name="graph" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DataflowGraph.scala" title="DataflowGraph.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" />
+
+| What SDP knows | Granularity | Exposed in Spark 4.3.0 |
+|---|---|---|
+| Datasets each flow reads, split into batch and streaming inputs<Ref name="flow" /> | Table | No |
+| External tables a flow reads<Ref name="flow" /> | Table | No |
+| The dataset each flow writes<Ref name="guide" /> | Table | In the flow names of progress messages |
+| Columns derived from which columns | Column | Not tracked by SDP |
+
+## What a run reports
+
+A run streams events to the `spark-pipelines` client. On the server, an event has an origin with a dataset name, a flow name and a source code location, plus details such as a flow's new status.<Ref name="event" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/logging/PipelineEvent.scala" title="PipelineEvent.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> The Spark Connect message that carries an event to the client has only a timestamp and a message string.<Ref name="proto" /> The client therefore sees lines such as "Flow spark_catalog.default.orders is RUNNING" but no list of a flow's inputs. See [Pipeline events (Spark Declarative Pipelines)](</wiki/Pipeline_events_(Spark_Declarative_Pipelines)>).
+
+SPARK-59395, open as of December 2026, proposes exposing which Spark executions each flow produces, so that tools can attribute Spark jobs to flows.<Ref name="jira59395" url="https://issues.apache.org/jira/browse/SPARK-59395" title="SPARK-59395: [SDP] Expose deterministic flow-to-Spark execution attribution" publisher="Apache Software Foundation JIRA" accessDate="2026-12-15" />
+
+## Ways to get lineage
+
+| Source | What it gives | Where it applies |
+|---|---|---|
+| The pipeline's source files | Dependencies are visible in each query's reads<Ref name="guide" /> | Any SDP pipeline |
+| OpenLineage through Airflow | The `SparkPipelinesOperator` can inject OpenLineage parent job and transport information into the Spark properties of the run<Ref name="op" url="https://github.com/apache/airflow/blob/providers-apache-spark/6.4.0/providers/apache/spark/src/airflow/providers/apache/spark/operators/spark_pipelines.py" title="operators/spark_pipelines.py (apache-airflow-providers-apache-spark 6.4.0)" publisher="Apache Airflow on GitHub" accessDate="2026-12-15" /> | Pipelines run from [Apache Airflow](/wiki/Apache_Airflow) with an OpenLineage-enabled Spark setup |
+| Lakeflow event log | `flow_definition` events whose details hold `output_dataset` and `input_datasets` for each flow<Ref name="dbxlog" url="https://docs.databricks.com/aws/en/ldp/monitor-event-logs" title="Pipeline event log" publisher="Databricks documentation" accessDate="2026-12-15" /> | Lakeflow pipelines on [Databricks](/wiki/Databricks) |
+
+The Databricks documentation gives a query over the event log that selects `details:flow_definition.output_dataset`, `input_datasets` and `flow_type` to list each flow's inputs and output.<Ref name="dbxlog" />
+
+## Lineage and the catalog
+
+SDP writes its tables through Spark's catalogs, selected by the spec's `catalog` and `database` fields.<Ref name="guide" /> A catalog that records lineage for the writes it sees, or a lineage collector attached to the Spark session, can then show the pipeline's tables next to jobs from other tools. What such a collector records for a pipeline depends on that collector; In Spark 4.3.0, the table properties SDP sets on its tables are the user's properties plus the comment and the format, with no lineage information.<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" />
+
+## See also
+
+- [Data lineage](/wiki/Data_lineage)
+- [OpenLineage](/wiki/OpenLineage)
+- [Dataflow graph (Spark Declarative Pipelines)](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>)
+- [Pipeline events (Spark Declarative Pipelines)](</wiki/Pipeline_events_(Spark_Declarative_Pipelines)>)
+- [Dependency cycles in Spark Declarative Pipelines](/wiki/Dependency_cycles_in_Spark_Declarative_Pipelines)
+- [Spark Declarative Pipelines vs Apache Airflow](/wiki/Spark_Declarative_Pipelines_vs_Apache_Airflow)
+
+## References
+
+<References />

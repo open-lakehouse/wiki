@@ -1,0 +1,92 @@
+---
+title: Broadcast join vs sort-merge join
+description: Broadcast join and sort-merge join are two of Apache Spark's join strategies; a broadcast join copies the smaller input to every executor and avoids shuffling the larger one, while a sort-merge join shuffles and sorts both inputs and then merges them.
+categories: [Concepts, Comparisons, Apache Spark]
+dyk: "in Spark 4.3.0 a [broadcast join](/wiki/Broadcast_join) fails if the collected build side has 512,000,000 rows or more, whatever [the broadcast threshold](/wiki/Broadcast_join_vs_sort-merge_join) says"
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/sql-performance-tuning.md, docs/sql-ref-syntax-qry-select-hints.md, SparkStrategies.scala, optimizer/joins.scala, BroadcastExchangeExec.scala, SQLConf.scala, error-conditions.json)
+infobox:
+  type: concept
+  also_known_as: BroadcastHashJoin vs SortMergeJoin, map-side join vs shuffle join
+  field: Distributed query processing
+  key_parts: "Build side, `BroadcastExchange`, shuffle `Exchange`, `Sort`, `spark.sql.autoBroadcastJoinThreshold`, join hints"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Broadcast join](/wiki/Broadcast_join), [Sort-merge join](/wiki/Sort-merge_join), [Shuffle hash join](/wiki/Shuffle_hash_join), [Join strategy hints](/wiki/Join_strategy_hints), [Optimizing slow joins in Spark](/wiki/Optimizing_slow_joins_in_Spark)"
+navbox: true
+---
+
+**Broadcast join** and **sort-merge join** are two of [Apache Spark](/wiki/Apache_Spark)'s strategies for an equality join. A [broadcast join](/wiki/Broadcast_join) collects the smaller input to the driver, builds a hash table from it and sends that table to every executor, so the larger input is joined where it is and is not shuffled; a [sort-merge join](/wiki/Sort-merge_join) [shuffles](/wiki/Shuffle) both inputs by the join key, sorts each partition and merges the two sorted streams.<Ref name="bex" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/BroadcastExchangeExec.scala" title="BroadcastExchangeExec.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /><Ref name="strategies" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala" title="SparkStrategies.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> Spark picks a broadcast join when one side is estimated at or below `spark.sql.autoBroadcastJoinThreshold` (default 10 MB) and the join type allows it, and otherwise a sort-merge join when the keys are sortable.<Ref name="perf" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A broadcast join that runs out of driver memory is the usual cause of the error "Not enough memory to build and broadcast the table".<Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+
+## Differences
+
+|  | Broadcast hash join | Sort-merge join |
+|---|---|---|
+| **Physical operator** | `BroadcastHashJoin` fed by a `BroadcastExchange` | `SortMergeJoin` with an `Exchange` and a `Sort` on each side |
+| **Data movement** | Build side collected to the driver, then broadcast to executors; the other side stays in place<Ref name="bex" /> | Both sides shuffled by the join keys<Ref name="strategies" /> |
+| **Local work** | Each task probes the hash table with its rows | Each task sorts its partition of both sides and merges them |
+| **Memory need** | The whole build side, in the driver while it is built and on every executor while it is used<Ref name="bex" /><Ref name="tuning" url="https://spark.apache.org/docs/4.3.0/tuning.html" title="Tuning Spark (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | One partition at a time; the buffer of rows with an equal key can spill (`spark.sql.sortMergeJoinExec.buffer.spill.threshold`)<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> |
+| **Hard limits** | Built table below `spark.sql.maxBroadcastTableSize` (8 GiB, since 4.1.0) and fewer than 512,000,000 rows; broadcast must finish within `spark.sql.broadcastTimeout` (300 s)<Ref name="sqlconf" /><Ref name="bex" /><Ref name="perf" /> | None of these; join keys must have a sortable type<Ref name="strategies" /> |
+| **Join types** | Build side must be one whose unmatched rows are not returned: right side for left outer, semi and anti joins, left side for right outer joins; no full outer join<Ref name="joins" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala" title="joins.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> | All equi-join types, including full outer |
+| **Stages** | No shuffle, and so no stage boundary, on the large side | Each shuffle is a stage boundary<Ref name="dag" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala" title="DAGScheduler.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> |
+| **Skew handling** | The large side is not shuffled | AQE splits skewed partitions (`spark.sql.adaptive.skewJoin.enabled`, default true)<Ref name="perf" /> |
+| **SQL hint** | `BROADCAST`, `BROADCASTJOIN`, `MAPJOIN`<Ref name="hints" url="https://spark.apache.org/docs/4.3.0/sql-ref-syntax-qry-select-hints.html" title="Hints (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | `MERGE`, `SHUFFLE_MERGE`, `MERGEJOIN`<Ref name="hints" /> |
+
+## How Spark chooses between them
+
+For an equality join, Spark 4.3.0 looks first at hints, in the order `BROADCAST`, `MERGE`, `SHUFFLE_HASH`, `SHUFFLE_REPLICATE_NL`. With no applicable hint, it applies these rules in turn: a broadcast hash join if one side is small enough to broadcast and the join type allows it (the smaller side if both are); a [shuffle hash join](/wiki/Shuffle_hash_join) only if `spark.sql.join.preferSortMergeJoin` is false and one side is much smaller than the other; then a sort-merge join if the keys are sortable.<Ref name="strategies" /> `spark.sql.join.preferSortMergeJoin` is an internal setting that defaults to true.<Ref name="sqlconf" />
+
+"Small enough" is a comparison of an estimated size with the threshold. When Spark has no size for a table it uses `spark.sql.defaultSizeInBytes`, which defaults to `Long.MaxValue`, so it does not broadcast a table unless it knows the table is small.<Ref name="sqlconf" /> Statistics come from the data source (such as Parquet metadata), from the catalog after `ANALYZE TABLE`, or at runtime from [Adaptive Query Execution](/wiki/Adaptive_Query_Execution) (AQE); `EXPLAIN COST` shows the estimates.<Ref name="perf" />
+
+AQE can change the choice while the query runs. When a sort-merge join's input turns out at runtime to be below `spark.sql.adaptive.autoBroadcastJoinThreshold` (by default equal to `spark.sql.autoBroadcastJoinThreshold`), AQE converts it to a broadcast hash join. The Spark documentation notes this is not as efficient as planning a broadcast join in the first place, but that it avoids sorting both sides and can read the shuffle files locally (with `spark.sql.adaptive.localShuffleReader.enabled`, default true).<Ref name="perf" />
+
+## When each is used
+
+**A broadcast join is used** when one input is small: a dimension table, a lookup list, or a side reduced to a few rows by a filter. The large side is not shuffled, so the join adds no stage boundary on that side.<Ref name="dag" />
+
+**A sort-merge join is used** when neither side is small enough to broadcast, when a broadcast would break a hard limit, or for join types that cannot broadcast the needed side, such as a full outer join.<Ref name="strategies" /><Ref name="joins" /> It is also the strategy Spark's error message suggests, through the `MERGE` hint, when a broadcast runs out of driver memory.<Ref name="errors" />
+
+## Broadcast join out-of-memory errors
+
+When the driver runs out of memory while it collects and builds the broadcast table, Spark fails the query with the message "Not enough memory to build and broadcast the table to all worker nodes". The message suggests three workarounds: disable automatic broadcasting by setting `spark.sql.autoBroadcastJoinThreshold` to -1, raise `spark.driver.memory`, or apply the shuffle sort-merge join hint.<Ref name="errors" /><Ref name="bex" /> When the build side scans file-based tables, it also suggests running `ANALYZE TABLE ... COMPUTE STATISTICS` on them.<Ref name="bex" /><Ref name="qee" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/errors/QueryExecutionErrors.scala" title="QueryExecutionErrors.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+
+Other broadcast failures are size checks rather than memory errors: the build side reaching 512,000,000 rows (a lower limit applies when the key is not a single `long` column), or the built table reaching `spark.sql.maxBroadcastTableSize`.<Ref name="bex" /><Ref name="sqlconf" /> A broadcast that does not finish within `spark.sql.broadcastTimeout` also fails.<Ref name="perf" /> A forced `BROADCAST` hint is applied regardless of `autoBroadcastJoinThreshold`, so a hint on a table that has grown can lead to these failures.<Ref name="hints" /> See [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>) and [Driver out of memory from collect](/wiki/Driver_out_of_memory_from_collect).
+
+## Example
+
+The same join, forced each way:
+
+```sql
+-- Broadcast the small table
+SELECT /*+ BROADCAST(r) */ s.order_id, r.region_name
+FROM sales s JOIN regions r ON s.region_id = r.region_id;
+
+-- Shuffle and sort both sides
+SELECT /*+ MERGE(s, r) */ s.order_id, r.region_name
+FROM sales s JOIN regions r ON s.region_id = r.region_id;
+```
+
+```python
+from pyspark.sql.functions import broadcast
+
+# Broadcast hint in the DataFrame API
+sales.join(broadcast(regions), "region_id")
+
+# Turn off automatic broadcasting for the session
+spark.conf.set("spark.sql.autoBroadcastJoinThreshold", -1)
+```
+
+The `broadcast()` function marks a DataFrame as small enough for a broadcast join;<Ref name="pyfuncs" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/functions/builtin.py" title="python/pyspark/sql/functions/builtin.py (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> the SQL hint syntax is in the Spark hints reference.<Ref name="hints" /> Spark does not guarantee that a hinted strategy is used, because a strategy may not support the join type.<Ref name="perf" />
+
+## See also
+
+- [Broadcast join](/wiki/Broadcast_join)
+- [Sort-merge join](/wiki/Sort-merge_join)
+- [Shuffle hash join](/wiki/Shuffle_hash_join)
+- [Join strategy hints](/wiki/Join_strategy_hints)
+- [Optimizing slow joins in Spark](/wiki/Optimizing_slow_joins_in_Spark)
+- [Adaptive Query Execution](/wiki/Adaptive_Query_Execution)
+
+## References
+
+<References />

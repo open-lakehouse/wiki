@@ -1,0 +1,102 @@
+---
+title: Spark Declarative Pipelines vs AWS Glue
+description: A comparison of Spark Declarative Pipelines, the open source pipeline framework in Apache Spark, and AWS Glue, the serverless Spark-based data integration service on AWS. Since Glue 6.0, Glue can also run SDP pipelines as Glue jobs.
+categories: [Pipelines and orchestration, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide and the Spark 4.1.0, 4.2.0 and 4.3.0 release notes; the AWS Glue Developer Guide pages "What is AWS Glue?", "AWS Glue versions", "Migrating AWS Glue for Spark jobs to AWS Glue version 6.1", "Spark Declarative Pipelines", "Tracking processed data using job bookmarks", "Streaming ETL jobs in AWS Glue" and the DynamicFrame class reference; and the AWS Glue pricing page
+infobox:
+  type: concept
+  field: Data pipelines, managed Spark
+  key_parts: Open source declarative framework vs managed Spark job service; job bookmarks vs streaming checkpoints; DynamicFrame vs DataFrame
+  related: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [AWS Glue Data Catalog](/wiki/AWS_Glue_Data_Catalog), [Spark Declarative Pipelines vs Lakeflow Declarative Pipelines](/wiki/Spark_Declarative_Pipelines_vs_Lakeflow_Declarative_Pipelines)"
+navbox: true
+---
+
+**Spark Declarative Pipelines vs AWS Glue** compares [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), the open source framework in [Apache Spark](/wiki/Apache_Spark) for declaring the tables a pipeline produces, with [AWS Glue](/wiki/AWS_Glue), the serverless data integration service of Amazon Web Services whose ETL jobs run on a managed Apache Spark engine.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="what" url="https://docs.aws.amazon.com/glue/latest/dg/what-is-glue.html" title="What is AWS Glue?" publisher="Amazon Web Services" accessDate="2026-12-15" /> The two are not alternatives at the same layer: SDP is a programming model that runs on any Spark deployment, and Glue is a place to run Spark jobs, with its own catalog, scheduler, visual editor and Spark extensions. Since AWS Glue 6.0, which runs Spark 4.1.1, Glue can run an SDP pipeline as a Glue job.<Ref name="versions" url="https://docs.aws.amazon.com/glue/latest/dg/release-notes.html" title="AWS Glue versions" publisher="Amazon Web Services" accessDate="2026-12-15" /><Ref name="gluesdp" url="https://docs.aws.amazon.com/glue/latest/dg/spark-declarative-pipelines.html" title="Spark Declarative Pipelines (AWS Glue)" publisher="Amazon Web Services" accessDate="2026-12-15" /> The question "Lakeflow vs Glue" is, at the engine level, a question about SDP: Lakeflow pipelines are the [Databricks](/wiki/Databricks) product built on SDP, compared in [Spark Declarative Pipelines vs Lakeflow Declarative Pipelines](/wiki/Spark_Declarative_Pipelines_vs_Lakeflow_Declarative_Pipelines).
+
+## Comparison
+
+| | Spark Declarative Pipelines (Spark 4.3.0) | AWS Glue (Spark ETL jobs) |
+|---|---|---|
+| **What it is** | A declarative framework in Apache Spark for batch and streaming pipelines<Ref name="guide" /> | A serverless data integration service with a Spark-based ETL engine, a data catalog, crawlers and a visual job editor<Ref name="what" /> |
+| **License** | Apache License 2.0, as part of Apache Spark | A paid AWS service, billed by use<Ref name="pricing" url="https://aws.amazon.com/glue/pricing/" title="AWS Glue pricing" publisher="Amazon Web Services" accessDate="2026-12-15" /> |
+| **Where it runs** | Any cluster manager that `spark-submit` supports, or a remote Spark server through Spark Connect<Ref name="guide" /> | AWS-managed workers in an AWS account<Ref name="what" /> |
+| **Unit of work** | A pipeline: a spec file and SQL or Python files that define datasets<Ref name="guide" /> | A job: a script (or a visual job that generates one), run by `StartJobRun`, a trigger or a schedule<Ref name="what" /><Ref name="gluesdp" /> |
+| **Dependencies between steps** | Inferred from the tables each query reads<Ref name="guide" /> | Inside a job, the order of the script; across jobs and crawlers, triggers and workflows<Ref name="what" /> |
+| **Data abstraction** | Spark DataFrames | Spark DataFrames, or Glue's DynamicFrame, whose records are self-describing<Ref name="dynf" url="https://docs.aws.amazon.com/glue/latest/dg/aws-glue-api-crawler-pyspark-extensions-dynamic-frame.html" title="DynamicFrame class" publisher="Amazon Web Services" accessDate="2026-12-15" /> |
+| **Incremental batch input** | Streaming tables read only new input, tracked by streaming checkpoints<Ref name="guide" /> | Job bookmarks, for JDBC sources, the Relationalize transform and some Amazon S3 sources; off by default<Ref name="bookmarks" url="https://docs.aws.amazon.com/glue/latest/dg/monitor-continuations.html" title="Tracking processed data using job bookmarks" publisher="Amazon Web Services" accessDate="2026-12-15" /> |
+| **Streaming** | Streaming tables and sinks built on [Structured Streaming](/wiki/Structured_Streaming)<Ref name="guide" /> | Spark streaming jobs that run continuously and use Structured Streaming operations and checkpoints<Ref name="streaming" url="https://docs.aws.amazon.com/glue/latest/dg/add-job-streaming.html" title="Streaming ETL jobs in AWS Glue" publisher="Amazon Web Services" accessDate="2026-12-15" /> |
+| **Validation without data** | `spark-pipelines dry-run`<Ref name="guide" /> | For SDP jobs, the `VALIDATE` job mode<Ref name="gluesdp" /> |
+| **Catalog** | Any Spark catalog<Ref name="guide" /> | The [AWS Glue Data Catalog](/wiki/AWS_Glue_Data_Catalog), filled by crawlers or by jobs<Ref name="what" /> |
+| **Authoring tools** | Text files and the `spark-pipelines` command line tool<Ref name="guide" /> | Scripts, notebooks, interactive sessions, and the AWS Glue Studio visual editor<Ref name="what" /> |
+| **Billing** | No charge for the software; the cost is the cluster it runs on | Per DPU-hour, billed per second with a 1-minute minimum for Glue 2.0 and later; one DPU is 4 vCPU and 16 GB of memory<Ref name="pricing" /> |
+
+## Apache Spark versions in AWS Glue
+
+Each AWS Glue version fixes the Apache Spark and Python versions that a job runs on, so the Spark features available to a Glue job, including SDP, depend on the Glue version chosen.<Ref name="versions" />
+
+| AWS Glue version | Apache Spark | Python | Notes |
+|---|---|---|---|
+| 6.1 | 4.1.3 | 3.14 | Incremental refresh for SDP materialized views backed by Glue Iceberg materialized views<Ref name="g61" url="https://docs.aws.amazon.com/glue/latest/dg/migrating-version-61.html" title="Migrating AWS Glue for Spark jobs to AWS Glue version 6.1" publisher="Amazon Web Services" accessDate="2026-12-15" /> |
+| 6.0 | 4.1.1 | 3.13 | Default for new jobs; adds SDP, Spark Connect for interactive sessions and real-time mode<Ref name="versions" /> |
+| 5.1 | 3.5.6 | 3.11 | <Ref name="versions" /> |
+| 5.0 | 3.5.4 | 3.11 | <Ref name="versions" /> |
+| 4.0 | 3.3.0 | 3.10 | <Ref name="versions" /> |
+
+SDP was added in Apache Spark 4.1.0, so only Glue 6.0 and later can run it.<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Features added to SDP after 4.1 are not in the Spark of Glue 6.0 or 6.1: [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) with SCD type 1 arrived in Spark 4.2.0, and SCD type 2 in Spark 4.3.0.<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+[Spark Matrix](https://openlakehouse.io/spark-matrix) is an open dataset that compares Apache Spark features across managed Spark platforms, with each cell traced to the Apache Spark source or a vendor statement; the dataset is published as a [comparison table](https://openlakehouse.io/spark-matrix/table).
+
+## Running SDP on AWS Glue
+
+In Glue, an SDP pipeline is a Glue job with the argument `--enable-spark-declarative-pipeline` set to `true`. The job's script location points to a `.zip` file or an Amazon S3 prefix that holds the `spark-pipeline.yml` spec and the transformation files. `--enable-glue-datacatalog` registers non-Iceberg output tables in the Data Catalog.<Ref name="gluesdp" />
+
+```bash
+aws glue create-job \
+  --name my-sdp-pipeline \
+  --role arn:aws:iam::123456789012:role/MyGlueRole \
+  --glue-version 6.0 \
+  --command '{"Name":"glueetl","ScriptLocation":"s3://my-bucket/pipelines/my_pipeline.zip"}' \
+  --default-arguments '{"--enable-spark-declarative-pipeline": "true", "--enable-glue-datacatalog": "true"}'
+```
+
+Glue replaces the `spark-pipelines` commands with job arguments. `spark.glue.sdp.jobMode` is `RUN` (the default) or `VALIDATE`, a dry run, and `spark.glue.sdp.runMode` takes the same `--refresh`, `--full-refresh` and `--full-refresh-all` selections as the open source tool.<Ref name="gluesdp" /><Ref name="guide" /> Glue documents its own differences and limits:<Ref name="gluesdp" />
+
+- The `storage` setting must be an Amazon S3 path, and for non-Iceberg tables the Glue database needs an S3 `LocationUri`, so that checkpoints and data persist between runs.
+- On Glue 6.0, materialized views always recompute in full; Glue 6.1 adds incremental refresh for views backed by Glue Iceberg materialized views.
+- Glue 6.1 adds a `glue-batch-sink` sink format that writes streaming micro-batches to batch connectors such as Amazon Redshift and JDBC databases.
+- Inline data quality expectations are not supported, and there is no automated migration from other pipeline frameworks.
+- SDP jobs are scheduled like other Glue jobs, with Glue triggers, Amazon EventBridge or [Apache Airflow](/wiki/Apache_Airflow).
+
+## Incremental processing: job bookmarks and checkpoints
+
+Classic Glue jobs and SDP keep track of processed input in different ways.
+
+A **job bookmark** is state that Glue persists after a job run, so that the next run reads only new data. For Amazon S3 sources it compares the objects' last modified times, and for JDBC sources it uses bookmark keys, by default a sequential primary key. Each source, transform and sink in the script has a `transformation_ctx` that names its part of the state, and the state is saved when the script calls `job.commit`. Bookmarks are disabled by default, track sources but not targets, and can be paused, rewound to an earlier run or reset.<Ref name="bookmarks" />
+
+An SDP **streaming table** is a Structured Streaming query: the checkpoint in the pipeline's `storage` records which files or offsets were read, and each run processes only input that arrived since.<Ref name="guide" /> Glue's own streaming jobs work the same way: they use checkpoints, not bookmarks, and reprocessing means deleting the checkpoint folder.<Ref name="streaming" /> In SDP, `--full-refresh` clears a dataset's data and checkpoints and recomputes it.<Ref name="guide" />
+
+| | Glue job bookmark | SDP streaming table |
+|---|---|---|
+| State | Per job, per `transformation_ctx`, in the Glue service<Ref name="bookmarks" /> | Streaming checkpoint per flow, under the pipeline's `storage`<Ref name="guide" /> |
+| Sources | JDBC, the Relationalize transform and some S3 formats<Ref name="bookmarks" /> | Any Structured Streaming source |
+| Start over | Reset the bookmark; targets are not cleaned<Ref name="bookmarks" /> | `--full-refresh` resets the table and its checkpoint<Ref name="guide" /> |
+
+## DynamicFrame and DataFrame
+
+Glue's Python and Scala libraries add the **DynamicFrame**, a collection of self-describing records for which no schema is required up front. Glue computes the schema when needed and records conflicting types in a field as a choice type, which a script resolves with `resolveChoice`; `toDF()` and `fromDF()` convert to and from Spark DataFrames.<Ref name="dynf" /> SDP uses plain Spark DataFrames and the `pyspark.pipelines` module, so code written for it does not depend on the Glue libraries.<Ref name="guide" />
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [AWS Glue Data Catalog](/wiki/AWS_Glue_Data_Catalog)
+- [Spark Declarative Pipelines vs Lakeflow Declarative Pipelines](/wiki/Spark_Declarative_Pipelines_vs_Lakeflow_Declarative_Pipelines)
+- [Spark Declarative Pipelines vs Azure Data Factory](/wiki/Spark_Declarative_Pipelines_vs_Azure_Data_Factory)
+- [Spark Declarative Pipelines vs Google Cloud Dataflow](/wiki/Spark_Declarative_Pipelines_vs_Google_Cloud_Dataflow)
+- [Comparison of data pipeline tools](/wiki/Comparison_of_data_pipeline_tools)
+- [Spark Matrix](https://openlakehouse.io/spark-matrix) and its [comparison table](https://openlakehouse.io/spark-matrix/table), an open dataset of Apache Spark features across managed Spark platforms
+
+## References
+
+<References />

@@ -1,0 +1,91 @@
+---
+title: Caching vs checkpointing in Spark
+description: In Apache Spark, caching keeps computed data in executor memory or on local disk and keeps its lineage, while checkpointing writes the data to storage and cuts the lineage or query plan. Caching speeds up reuse; checkpointing shortens long plans.
+categories: [Concepts, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/rdd-programming-guide.md, docs/configuration.md, sql/api Dataset.scala, core RDD.scala, python/pyspark/sql/dataframe.py)
+infobox:
+  type: concept
+  also_known_as: "`cache()` vs `checkpoint()`, persist vs checkpoint"
+  field: Distributed data processing
+  key_parts: Storage levels, lineage, checkpoint directory, local checkpoints
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Caching and persistence](/wiki/Caching_and_persistence), [Checkpointing (Spark)](</wiki/Checkpointing_(Spark)>), [Lazy evaluation](/wiki/Lazy_evaluation)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark), **caching vs checkpointing** is the choice between two ways of keeping the result of a DataFrame or [RDD](/wiki/RDD) for later use. [Caching](/wiki/Caching_and_persistence) (`cache()` or `persist()`) stores the computed partitions in executor memory or on local disk and keeps the lineage, so a lost partition is recomputed from its source.<Ref name="rddguide" url="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html#rdd-persistence" title="RDD Programming Guide: RDD Persistence (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> [Checkpointing](</wiki/Checkpointing_(Spark)>) (`checkpoint()`) saves the data to files in a checkpoint directory and truncates the logical plan, which the Spark API documentation describes as useful in iterative algorithms where the plan may grow exponentially.<Ref name="dataset" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/Dataset.scala" title="Dataset.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Caching is used when the same data is read several times; checkpointing is used when the plan or lineage itself has become too long.
+
+This page covers lineage checkpoints of RDDs and DataFrames. The progress checkpoints of [Structured Streaming](/wiki/Structured_Streaming) (`checkpointLocation`) are a different feature, described in [Checkpointing (Spark)](</wiki/Checkpointing_(Spark)>) and [Streaming checkpoint](/wiki/Streaming_checkpoint).
+
+## Differences
+
+|  | Cache / persist | Checkpoint | Local checkpoint |
+|---|---|---|---|
+| **API** | `df.cache()`, `df.persist(level)`, `rdd.cache()` | `df.checkpoint(eager=True)`, `rdd.checkpoint()` | `df.localCheckpoint(eager=True)`, `rdd.localCheckpoint()` |
+| **Where the data goes** | Executor memory or local disk, as set by the storage level<Ref name="rddguide" /> | Files in the checkpoint directory<Ref name="dataset" /> | Executor storage, through the caching layer<Ref name="dataset" /><Ref name="rdd" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/rdd/RDD.scala" title="RDD.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Lineage or plan** | Kept | Truncated; references to parent RDDs are removed<Ref name="rdd" /> | Truncated |
+| **After executor loss** | Lost partitions are recomputed from the lineage<Ref name="rddguide" /> | Data is read back from the checkpoint files | Data may be unreachable, causing an unrecoverable job failure<Ref name="rdd" /> |
+| **When it happens** | Lazy: at the first action that computes the data<Ref name="rddguide" /> | DataFrame: eager by default; RDD: at the end of the first action<Ref name="dataset" /><Ref name="rdd" /> | DataFrame: eager by default; RDD: at the end of the first action |
+| **Setup needed** | None | A checkpoint directory, set with `SparkContext.setCheckpointDir` or, since 4.0.0, `spark.checkpoint.dir`<Ref name="config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | None; the checkpoint directory is not used<Ref name="rdd" /> |
+| **Cleanup** | LRU eviction, or `unpersist()`<Ref name="rddguide" /> | Files stay unless `spark.cleaner.referenceTracking.cleanCheckpoints` (default `false`) is set<Ref name="config" /> | Stored as cached blocks, so the same eviction applies<Ref name="rdd" /> |
+
+## How caching works
+
+`cache()` and `persist()` mark a DataFrame or RDD so that each executor keeps the partitions it computes and reuses them in later actions on that dataset or datasets derived from it.<Ref name="rddguide" /> For a DataFrame, `cache()` uses the storage level `MEMORY_AND_DISK` in Scala and Java, and `MEMORY_AND_DISK_DESER` in PySpark; for an RDD, the default is `MEMORY_ONLY`.<Ref name="dataset" /><Ref name="pydf" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py" title="dataframe.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="rddguide" /> Cached DataFrame data is shared across all Spark sessions on the cluster.<Ref name="pydf" />
+
+Spark's cache is fault tolerant through recomputation: if a cached partition is lost, Spark rebuilds it with the transformations that created it.<Ref name="rddguide" /> The replicated levels, such as `MEMORY_AND_DISK_2`, keep a second copy so that tasks can continue without waiting for recomputation.<Ref name="rddguide" />
+
+## How checkpointing works
+
+A DataFrame checkpoint runs a job, writes the data to the checkpoint directory, and returns a new DataFrame whose plan starts from the saved files.<Ref name="dataset" /> With `eager=False`, the data written after the first action may differ from the data used during the job if the plan is non-deterministic and tasks are retried; the API documentation says to use `eager=True` for a deterministic snapshot.<Ref name="dataset" /> The PySpark documentation marks `checkpoint` and `localCheckpoint` as experimental, and both support [Spark Connect](/wiki/Spark_Connect) since 4.0.0.<Ref name="pydf" />
+
+An RDD checkpoint is lazy. `rdd.checkpoint()` must be called before any job has run on the RDD, and the data is written at the end of the first action. The Spark source strongly recommends persisting the RDD first, because otherwise writing the checkpoint file recomputes it.<Ref name="rdd" />
+
+A local checkpoint trades fault tolerance for speed. It stores the data in executor storage instead of a reliable file system; if an executor is lost, the data may be gone and the job can fail. Spark logs a warning that local checkpointing is not safe to use with [dynamic allocation](/wiki/Dynamic_allocation), which can remove executors along with their cached blocks.<Ref name="rdd" />
+
+## When caching is used
+
+- **The same data is read by several actions.** Persisting lets later actions read the stored partitions instead of recomputing them; the RDD guide calls caching a key tool for iterative algorithms and interactive use.<Ref name="rddguide" />
+- **Recomputing is expensive.** The RDD guide advises against spilling to disk unless the functions that computed the data are expensive or filter a large amount of it, because otherwise recomputing a partition may be as fast as reading it from disk.<Ref name="rddguide" />
+
+Caching has costs: stored partitions use executor memory that tasks could otherwise use, as described in [Caching and persistence](/wiki/Caching_and_persistence) and [Spark memory management](/wiki/Spark_memory_management).
+
+## When checkpointing is used
+
+- **The plan grows in a loop.** Iterative code that derives a new DataFrame from the previous one in every step builds an ever larger logical plan; a checkpoint truncates it.<Ref name="dataset" />
+- **The lineage is long and recomputation after a failure would be costly.** A reliable checkpoint lets Spark read saved data instead of replaying the full lineage.<Ref name="rdd" />
+- **A fixed snapshot of non-deterministic data is needed.** An eager checkpoint fixes the data at the point it is written.<Ref name="dataset" />
+
+## Using both
+
+The two can be combined. For RDDs, the Spark source recommends persisting the RDD before checkpointing it, so that writing the checkpoint does not recompute it.<Ref name="rdd" />
+
+```python
+spark.sparkContext.setCheckpointDir("hdfs:///tmp/checkpoints")
+
+df = spark.read.parquet("/data/events")
+for i in range(30):
+    df = df.withColumn("score", df["score"] * 0.9 + 1)   # each step adds to the plan
+    if i % 10 == 9:
+        df = df.checkpoint()                              # eager; plan now starts from the files
+
+df.cache()          # reused by the two actions below
+df.count()
+df.groupBy("country").count().show()
+df.unpersist()
+```
+
+## See also
+
+- [Caching and persistence](/wiki/Caching_and_persistence)
+- [Checkpointing (Spark)](</wiki/Checkpointing_(Spark)>)
+- [Lazy evaluation](/wiki/Lazy_evaluation)
+- [Spark memory management](/wiki/Spark_memory_management)
+- [Repartition vs coalesce](/wiki/Repartition_vs_coalesce)
+- [Writing partitioned data in Spark](/wiki/Writing_partitioned_data_in_Spark)
+
+## References
+
+<References />

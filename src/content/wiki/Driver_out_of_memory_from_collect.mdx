@@ -1,0 +1,81 @@
+---
+title: Driver out of memory from collect
+description: A driver out-of-memory error from collect happens when an Apache Spark action such as collect(), toPandas() or toArrow() brings more data into the driver process than its heap can hold, because these actions load the entire result into the driver's memory.
+categories: [Concepts, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/rdd-programming-guide.md, docs/configuration.md, docs/web-ui.md, python/pyspark/sql/dataframe.py, TaskSetManager.scala, BroadcastExchangeExec.scala)
+infobox:
+  type: concept
+  also_known_as: collect() crashes the driver, spark.driver.maxResultSize exceeded, toPandas out of memory
+  field: Distributed data processing
+  key_parts: "`collect()`, `toPandas()`, `spark.driver.memory`, `spark.driver.maxResultSize`"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Driver (Apache Spark)](</wiki/Driver_(Apache_Spark)>), [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>), [Broadcast join vs sort-merge join](/wiki/Broadcast_join_vs_sort-merge_join), [Task not serializable (Spark)](</wiki/Task_not_serializable_(Spark)>)"
+navbox: true
+---
+
+A **driver out-of-memory error from collect** happens when an [Apache Spark](/wiki/Apache_Spark) action such as `collect()`, `toPandas()` or `toArrow()` brings more data into the [driver](</wiki/Driver_(Apache_Spark)>) process than its heap can hold. The Spark programming guide warns that `collect()` "fetches the entire RDD to a single machine" and can make the driver run out of memory, and the PySpark reference says the same of `DataFrame.collect()`, `toPandas()` and `toArrow()`: all the data is loaded into the driver's memory, so they should be used only on results expected to be small.<Ref name="rddguide" url="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html" title="RDD Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="pydf" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py" title="python/pyspark/sql/dataframe.py (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> Spark guards the driver with `spark.driver.maxResultSize` (default `1g`), which aborts the job instead when the serialized results are too large; the lasting fixes are to keep the data distributed, write it to storage, or bring back only a sample, a `limit` or an aggregate.<Ref name="config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Why collect() crashes the driver
+
+The driver is one JVM process, with a heap of `spark.driver.memory` (default `1g`).<Ref name="config" /> A distributed dataset is spread over many executors, but `collect()` sends every partition's result to that single process.<Ref name="rddguide" /> The results travel in serialized form and are turned back into objects on the driver, and the configuration reference notes that the memory this needs depends on the memory overhead of objects in the JVM as well as on the result size.<Ref name="config" />
+
+Two failures are possible:
+
+| Failure | What happens | Message |
+|---|---|---|
+| Result size limit | The total serialized size of the results of one action exceeds `spark.driver.maxResultSize`; Spark aborts the job before the driver runs out of memory | "Total size of serialized results of N tasks (X) is bigger than spark.driver.maxResultSize (Y)"<Ref name="tsm" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala" title="TaskSetManager.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> |
+| Driver heap exhausted | The results fit under the limit, or the limit is 0 (unlimited), but the objects built from them do not fit in the heap | `java.lang.OutOfMemoryError` in the driver log; the application ends |
+
+The configuration reference notes that a high `spark.driver.maxResultSize` may cause out-of-memory errors in the driver, depending on `spark.driver.memory` and the memory overhead of objects in the JVM, and that a proper limit protects the driver.<Ref name="config" />
+
+## Actions that bring data to the driver
+
+| Action | Amount brought to the driver |
+|---|---|
+| `collect()`, `toPandas()`, `toArrow()` | The whole result<Ref name="pydf" /> |
+| `head(n)`, `take(n)`, `tail(n)` | `n` rows; the PySpark reference warns that `head(n)` loads the result into the driver's memory and that `tail` with a very large `n` can crash the driver with an `OutOfMemoryError`<Ref name="pydf" /> |
+| `toLocalIterator()` | One partition at a time: as much memory as the largest partition, or up to the two largest with prefetching<Ref name="pydf" /> |
+| `count()`, aggregates | One value or one row per group |
+| A [broadcast join](/wiki/Broadcast_join) | The whole build side, collected to the driver before it is broadcast<Ref name="bex" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/BroadcastExchangeExec.scala" title="BroadcastExchangeExec.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> |
+
+A broadcast join can therefore exhaust the driver even when the program never calls `collect()`; see [Broadcast join vs sort-merge join](/wiki/Broadcast_join_vs_sort-merge_join).
+
+## How to avoid it
+
+- **Keep the data distributed.** Write the result with `df.write` to a table or files instead of collecting it, and do further processing in Spark.
+- **Bring back less.** Use `take(n)` or `limit(n)` to look at a few rows; the programming guide suggests `take()` as the safer way to print some elements of an RDD.<Ref name="rddguide" /> Aggregate or `sample` first when only a summary is needed.
+- **Iterate by partition.** `toLocalIterator()` holds only one partition (two with prefetch) on the driver at a time.<Ref name="pydf" />
+- **Raise the limits, if the result is genuinely needed.** Raise `spark.driver.memory`, and `spark.driver.maxResultSize` with it. In client mode, `spark.driver.memory` must be set with `--driver-memory` or in the properties file, not in `SparkConf` inside the application, because the driver JVM has already started.<Ref name="config" /> In cluster mode on YARN and Kubernetes, `spark.driver.memoryOverhead` adds non-heap memory, which also has to cover the Python process of a PySpark driver.<Ref name="config" />
+
+## How to recognize it
+
+On the stage page of the [Spark UI](/wiki/Spark_UI), **Getting result time** is the time the driver spends fetching task results from the executors, and **Result serialization time** is the time executors spend serializing them; high values on the final stage of a `collect()` show that results are large.<Ref name="webui" url="https://spark.apache.org/docs/4.3.0/web-ui.html" title="Web UI (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The driver's own row on the Executors tab shows its memory use.<Ref name="webui" />
+
+## Example
+
+```python
+# Brings every row into the driver: risky for a large table
+rows = spark.table("events").collect()
+
+# Alternatives that keep the driver's memory bounded
+spark.table("events").write.mode("overwrite").parquet("s3://bucket/exports/events/")
+preview = spark.table("events").limit(20).toPandas()
+for row in spark.table("events").toLocalIterator():
+    pass  # handle one row at a time
+```
+
+`limit`, `toPandas`, `toLocalIterator` and the `write` API are part of the PySpark 4.3.0 DataFrame API.<Ref name="pydf" />
+
+## See also
+
+- [Driver (Apache Spark)](</wiki/Driver_(Apache_Spark)>)
+- [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>)
+- [Broadcast join vs sort-merge join](/wiki/Broadcast_join_vs_sort-merge_join)
+- [Task not serializable (Spark)](</wiki/Task_not_serializable_(Spark)>)
+- [Spark UI](/wiki/Spark_UI)
+
+## References
+
+<References />

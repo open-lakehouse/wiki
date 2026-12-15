@@ -1,0 +1,103 @@
+---
+title: PySpark vs pandas
+description: PySpark, the Python API for Apache Spark, runs lazy, distributed DataFrame queries on a cluster or one machine; pandas is a Python library whose DataFrames live in the memory of one process and run each operation as it is called.
+categories: [Concepts, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (python/docs/source/index.rst, docs/sql-programming-guide.md, Dataset.scala, python/docs/source/tutorial/sql/arrow_pandas.rst, python/docs/source/getting_started/install.rst, python/pyspark/sql/pandas/utils.py, the pandas-on-Spark FAQ and best practices pages), the pandas 3.1.2 documentation (package overview, pandas.DataFrame, scaling to large datasets, release notes), the Polars "Coming from Pandas" guide, and a run of the examples on PySpark 4.3.0 with pandas 2.3.3
+infobox:
+  type: concept
+  field: Python data processing
+  key_parts: Execution model (lazy or eager), where data lives, row index, scale, conversion with Apache Arrow
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (PySpark), pandas"
+  related: "[DataFrame](/wiki/DataFrame), [Pandas API on Spark](/wiki/Pandas_API_on_Spark), [Pandas UDF](/wiki/Pandas_UDF), [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing), [Polars](/wiki/Polars)"
+navbox: true
+---
+
+**PySpark vs pandas** compares PySpark, the Python API for [Apache Spark](/wiki/Apache_Spark), with pandas, a Python library of labeled, in-memory data structures for data analysis.<Ref name="pyov" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/index.rst" title="PySpark Overview (python/docs/source/index.rst at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="pdov" url="https://pandas.pydata.org/docs/getting_started/overview.html" title="Package overview (pandas 3.1.2)" publisher="pandas" accessDate="2026-12-15" /> Both offer a [DataFrame](/wiki/DataFrame) of named columns, but a PySpark DataFrame is a lazy plan that Spark runs in parallel across executors, while a pandas DataFrame holds its data in the memory of one Python process and runs each operation when it is called.<Ref name="dataset" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/Dataset.scala" title="Dataset.scala (tag v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="polars" url="https://docs.pola.rs/user-guide/migration/pandas/" title="Coming from Pandas" publisher="Polars" accessDate="2026-12-15" /> The pandas documentation describes datasets larger than memory as "somewhat tricky" for pandas and points to other libraries for parallel and distributed work.<Ref name="pdscale" url="https://pandas.pydata.org/docs/user_guide/scale.html" title="Scaling to large datasets (pandas 3.1.2)" publisher="pandas" accessDate="2026-12-15" /> The two are often used together: PySpark converts DataFrames to and from pandas with [Apache Arrow](/wiki/Apache_Arrow), and its [pandas API on Spark](/wiki/Pandas_API_on_Spark) runs pandas-style code on Spark.<Ref name="arrow" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/tutorial/sql/arrow_pandas.rst" title="Apache Arrow in PySpark (arrow_pandas.rst at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Differences
+
+| | PySpark 4.3 DataFrame | pandas DataFrame |
+|---|---|---|
+| **What the object is** | A logical plan; the data is produced when an action runs<Ref name="dataset" /> | Two-dimensional, size-mutable tabular data held in memory<Ref name="pdapi" url="https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.html" title="pandas.DataFrame (pandas 3.1.2)" publisher="pandas" accessDate="2026-12-15" /> |
+| **Evaluation** | Lazy: transformations build a plan, actions such as `count`, `show` or a write run it<Ref name="dataset" /> | Eager only<Ref name="polars" /> |
+| **Query optimizer** | Spark's optimizer turns the logical plan into a physical plan; `explain()` prints both<Ref name="dataset" /> | None; operations run as called<Ref name="polars" /> |
+| **Where the data lives** | Partitions processed on [executors](/wiki/Executor), on one machine or a cluster<Ref name="sqlguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-programming-guide.md" title="Spark SQL, DataFrames and Datasets Guide (docs/sql-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | The memory of one process; some operations make intermediate copies<Ref name="pdscale" /> |
+| **Row labels** | None | Labeled row and column axes; arithmetic aligns on both<Ref name="pdapi" /> |
+| **Mutability** | Each transformation returns a new DataFrame<Ref name="dataset" /> | Values can be changed in place and columns inserted, though most methods return new objects<Ref name="pdov" /> |
+| **Runtime** | A Python process plus a JVM (classic PySpark), or a pure-Python Spark Connect client<Ref name="install" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/getting_started/install.rst" title="Installation (python/docs/source/getting_started/install.rst at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | A Python library built on NumPy<Ref name="pdov" /> |
+| **Other workloads** | Spark SQL, [Structured Streaming](/wiki/Structured_Streaming), [MLlib](/wiki/MLlib)<Ref name="pyov" /> | Analysis of tabular and time-series data<Ref name="pdov" /> |
+| **License** | Apache License 2.0<Ref name="license" url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (apache/spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | BSD 3-Clause<Ref name="pdov" /> |
+
+## How the execution model differs
+
+A pandas DataFrame is data. Each method call computes its result from the rows already in memory, and the Polars documentation, comparing the two libraries, states that pandas supports only eager evaluation.<Ref name="polars" /> Performance work in pandas therefore means loading less data, choosing compact data types, or processing a large dataset in chunks that each fit in memory.<Ref name="pdscale" />
+
+A PySpark DataFrame is a description of a computation. Internally it represents a logical plan, and nothing is read or computed until an action asks for a result; then Spark's optimizer produces a physical plan that runs in parallel.<Ref name="dataset" /> The same Python code therefore runs on a laptop in [local mode](/wiki/Spark_local_mode) or on a cluster. See [lazy evaluation](/wiki/Lazy_evaluation).
+
+The same aggregation in both, tested with PySpark 4.3.0 and pandas 2.3.3:
+
+```python
+import pandas as pd
+
+# pandas: the file is read into memory and each line runs immediately
+pdf = pd.read_parquet("orders.parquet")
+totals_pd = pdf[pdf["amount"] > 0].groupby("customer_id")["amount"].sum()
+
+from pyspark.sql import SparkSession, functions as F
+
+# PySpark: each line adds to a plan; show() runs it
+spark = SparkSession.builder.getOrCreate()
+df = spark.read.parquet("orders.parquet")
+totals = (
+    df.filter(F.col("amount") > 0)
+      .groupBy("customer_id")
+      .agg(F.sum("amount").alias("amount"))
+)
+totals.show()
+```
+
+The PySpark result has no index and no guaranteed row order unless the query sorts it; the pandas result is a `Series` indexed by `customer_id`.
+
+## Moving data between them
+
+`SparkSession.createDataFrame()` accepts a pandas DataFrame, and `DataFrame.toPandas()` returns one. Both use Apache Arrow when `spark.sql.execution.arrow.pyspark.enabled` is true, which is the default in Spark 4.3, and fall back to a non-Arrow path if an error occurs before the computation starts.<Ref name="arrow" /> `toPandas()` collects every row to the [driver](</wiki/Driver_(Apache_Spark)>), so the Spark documentation advises using it only on a small subset of the data.<Ref name="arrow" />
+
+```python
+sdf = spark.createDataFrame(pdf)            # pandas -> Spark
+sample = totals.limit(1000).toPandas()      # Spark -> pandas, on the driver
+```
+
+Inside Spark, [pandas UDFs](/wiki/Pandas_UDF) and `DataFrame.groupBy().applyInPandas()` pass Arrow batches to Python functions as pandas objects. The documentation warns that, for `applyInPandas()`, all data for a group is loaded into memory before the function runs, which can cause out-of-memory errors when groups are skewed.<Ref name="arrow" />
+
+PySpark 4.3.0 requires pandas 2.2.0 or later for its pandas features; its installation page lists pandas below 3.0.0, and it emits a warning that pandas 3.0.0 and later is not yet fully supported.<Ref name="install" /><Ref name="pdutils" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/pandas/utils.py" title="python/pyspark/sql/pandas/utils.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> pandas 3.0.0 was released on 21 January 2026, and the latest release on 15 December 2026 is 3.1.2, of 30 November 2026.<Ref name="pdrel" url="https://pandas.pydata.org/docs/whatsnew/v3.0.0.html" title="What's new in 3.0.0 (pandas 3.1.2 documentation)" publisher="pandas" accessDate="2026-12-15" />
+
+## Pandas API on Spark
+
+<Main to={["Pandas API on Spark"]} />
+
+The `pyspark.pandas` module implements much of the pandas API on top of Spark DataFrames, so pandas-style code runs distributed. The Spark FAQ suggests it for users who already know pandas, and the PySpark DataFrame API for users learning Spark from the start.<Ref name="posfaq" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/tutorial/pandas_on_spark/faq.rst" title="FAQ (pandas API on Spark, v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Some pandas behavior does not translate directly: a Spark DataFrame has no index, so pandas-on-Spark attaches a default index, and its best-practices guide warns that the `sequence` index type and APIs such as `DataFrame.rank` move all data into a single partition.<Ref name="posbp" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/tutorial/pandas_on_spark/best_practices.rst" title="Best Practices (pandas API on Spark, v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Choosing between them
+
+The choice mainly follows from where the data and the computation fit:
+
+- **Data that fits in one process's memory.** pandas works directly on it, with no JVM or cluster. The pandas documentation notes that even a dataset that is a sizable fraction of memory can become unwieldy.<Ref name="pdscale" />
+- **Data or computation beyond one machine.** PySpark spreads the work over executors and reads [open table formats](/wiki/Open_table_format) such as [Apache Iceberg](/wiki/Apache_Iceberg) and [Delta Lake](/wiki/Delta_Lake) through connectors. Its fixed start-up and per-query costs are covered in [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark).
+- **Both in one job.** A common pattern is to filter and aggregate in PySpark, then call `toPandas()` on the small result for plotting or a library that expects pandas.<Ref name="arrow" />
+
+Other single-node options, such as [Polars](/wiki/Polars) and [DuckDB](/wiki/DuckDB), and distributed ones, such as [Dask](/wiki/Dask), are compared in [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing), [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data) and [Apache Spark vs Dask](/wiki/Apache_Spark_vs_Dask).
+
+## See also
+
+- [DataFrame](/wiki/DataFrame)
+- [Pandas API on Spark](/wiki/Pandas_API_on_Spark)
+- [Pandas UDF](/wiki/Pandas_UDF)
+- [Scala vs PySpark](/wiki/Scala_vs_PySpark)
+- [DataFrame API vs Spark SQL](/wiki/DataFrame_API_vs_Spark_SQL)
+- [When to use Apache Spark](/wiki/When_to_use_Apache_Spark)
+
+## References
+
+<References />

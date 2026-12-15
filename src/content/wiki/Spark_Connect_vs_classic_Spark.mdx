@@ -3,8 +3,8 @@ title: Spark Connect vs classic Spark
 description: Spark Connect and classic Spark are the two ways an Apache Spark application can run its DataFrame and SQL code; they share the same API and engine but differ in when plans are analyzed, how names and UDFs are bound, and what the application can reach.
 categories: [Concepts, Glossary terms, Apache Spark, Comparisons]
 verified:
-  date: "2026-12-10"
-  against: the v4.3.0 tag of apache/spark (docs/spark-connect-gotchas.md, docs/spark-connect-overview.md, docs/app-dev-spark-connect.md, docs/configuration.md, python/pyspark/sql/connect/session.py, python/pyspark/sql/connect/dataframe.py, python/pyspark/errors/exceptions/connect.py, python/pyspark/errors/error-conditions.json, sql/connect/server config/Connect.scala), and JIRA SPARK-55227, SPARK-55230, SPARK-55231, SPARK-55090, SPARK-56253 and SPARK-57247
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/spark-connect-gotchas.md, docs/spark-connect-overview.md, docs/app-dev-spark-connect.md, docs/configuration.md, python/pyspark/sql/connect/session.py, python/pyspark/sql/connect/dataframe.py, python/pyspark/errors/exceptions/connect.py, python/pyspark/errors/error-conditions.json, sql/connect/server config/Connect.scala), python/docs/source/getting_started/install.rst (re-checked 2026-12-15), docs/which-client.md at tag v4.3.0 of apache/spark-connect-rust, and JIRA SPARK-55227, SPARK-55230, SPARK-55231, SPARK-55090, SPARK-56253 and SPARK-57247
 infobox:
   type: concept
   also_known_as: Spark Classic vs Spark Connect
@@ -15,9 +15,27 @@ infobox:
 navbox: true
 ---
 
-**Spark Connect vs classic Spark** is the comparison between the two ways an [Apache Spark](/wiki/Apache_Spark) application can run its DataFrame and SQL code: as a classic application whose API calls run inside the Spark driver, or as a [Spark Connect](/wiki/Spark_Connect) client that sends unresolved plans to a remote server. The Spark documentation calls the first mode "Spark Classic". Both modes use the same DataFrame API and the same optimizer and execution engine, and both execute transformations lazily, but Spark Connect also defers analysis and name resolution until the plan reaches the server.<Ref name="gotchas" url="https://spark.apache.org/docs/4.3.0/spark-connect-gotchas.html" title="Eager vs Lazy: Spark Connect vs Spark Classic (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> That difference changes when errors appear, what a DataFrame sees after a temporary view is replaced, and what a Python UDF captures. A Spark Connect client also cannot reach the driver JVM, the [SparkContext](/wiki/SparkContext) or the [RDD](/wiki/RDD) API.<Ref name="overview" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
+**Spark Connect vs classic Spark** is the comparison between the two ways an [Apache Spark](/wiki/Apache_Spark) application can run its DataFrame and SQL code: as a classic application whose API calls run inside the Spark driver, or as a [Spark Connect](/wiki/Spark_Connect) client that sends unresolved plans to a remote server. In thin-client and fat-client terms, a Spark Connect client is the thin client: the Python package `pyspark-client` is pure Python with no JAR or Java runtime dependency, while classic PySpark ships Spark itself, needs Java 17 or later, and runs the driver alongside the application.<Ref name="install" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/getting_started/install.rst" title="Installation (python/docs/source/getting_started/install.rst, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="overview" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> The Spark documentation calls the first mode "Spark Classic". Both modes use the same DataFrame API and the same optimizer and execution engine, and both execute transformations lazily, but Spark Connect also defers analysis and name resolution until the plan reaches the server.<Ref name="gotchas" url="https://spark.apache.org/docs/4.3.0/spark-connect-gotchas.html" title="Eager vs Lazy: Spark Connect vs Spark Classic (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" />
 
-## Comparison
+That difference changes when errors appear, what a DataFrame sees after a temporary view is replaced, and what a Python UDF captures. A Spark Connect client also cannot reach the driver JVM, the [SparkContext](/wiki/SparkContext) or the [RDD](/wiki/RDD) API.<Ref name="overview" />
+
+## Thin client vs fat client
+
+The packaging and process differences, for Python in Spark 4.3:
+
+|  | Thin client (Spark Connect) | Fat client (classic Spark) |
+|---|---|---|
+| **Python package** | `pyspark-client`: the Spark Connect client only<Ref name="install" /> | `pyspark`: Spark Classic and the Spark Connect client<Ref name="which" url="https://github.com/apache/spark-connect-rust/blob/v4.3.0/docs/which-client.md" title="Which client am I using? (docs/which-client.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
+| **Java runtime on the application's machine** | Not needed<Ref name="install" /> | Java 17 or later<Ref name="install" /> |
+| **Where the driver runs** | In a separate server process; the client talks to it over gRPC<Ref name="overview" /> | In the application's process (with Py4J between Python and the JVM in PySpark)<Ref name="overview" /> |
+| **Effect of an application using too much memory** | Limited to the application's own process<Ref name="overview" /> | Shared with the driver<Ref name="overview" /> |
+| **Application dependencies** | Defined on the client, with no conflicts with the driver's<Ref name="overview" /> | Share the driver's process and environment<Ref name="overview" /> |
+| **Upgrading Spark** | The server can be upgraded separately, within the limits described in [Spark Connect version compatibility](/wiki/Spark_Connect_version_compatibility)<Ref name="overview" /> | The application and the driver are upgraded together<Ref name="overview" /> |
+| **API surface** | DataFrame, SQL and most streaming APIs; no `SparkContext` or RDDs<Ref name="overview" /> | The full API |
+
+The same `pyspark` package can act as either: it becomes a Spark Connect client when a session is created with `remote()` or `SPARK_REMOTE`, or through [spark.api.mode](/wiki/Spark.api.mode).<Ref name="overview" /><Ref name="appdev" url="https://spark.apache.org/docs/4.3.0/app-dev-spark-connect.html" title="Application Development with Spark Connect (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> Which Python package to install is compared on [Choosing a Spark Connect client](/wiki/Choosing_a_Spark_Connect_client). Other ways to use Spark remotely, such as a REST service, are compared on [Spark Connect vs Apache Livy](/wiki/Spark_Connect_vs_Apache_Livy) and [Embedding Apache Spark in an application](/wiki/Embedding_Apache_Spark_in_an_application).
+
+## Differences in behavior
 
 The table covers Spark 4.3. A shorter table of the process-level differences is in [Spark Connect client](/wiki/Spark_Connect_client).
 
@@ -31,7 +49,7 @@ The table covers Spark 4.3. A shorter table of the process-level differences is 
 | **Python UDF** | Created and serialized when defined | Serialized and registered when a plan that uses it runs<Ref name="gotchas" /> |
 | **Column reference** `df["c"]` | Resolved by attribute ID and name against the child plan | Tagged with the plan ID of `df` and resolved on the server<Ref name="gotchas" /> |
 | **`SparkContext`, driver JVM, Py4J** (`spark.sparkContext`, `_jvm`, `_jsc`, `df._jdf`) | Available | Not available; PySpark raises `JVM_ATTRIBUTE_NOT_SUPPORTED`<Ref name="overview" /><Ref name="session" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py" title="python/pyspark/sql/connect/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="errcond" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/errors/error-conditions.json" title="python/pyspark/errors/error-conditions.json (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> |
-| **RDD API** (`df.rdd`, `sc.parallelize`) | Available | Not supported; DataFrame alternatives are provided instead<Ref name="appdev" url="https://spark.apache.org/docs/4.3.0/app-dev-spark-connect.html" title="Application Development with Spark Connect (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
+| **RDD API** (`df.rdd`, `sc.parallelize`) | Available | Not supported; DataFrame alternatives are provided instead<Ref name="appdev" /> |
 | **Configuration** | Runtime and static Spark configuration, and the `SparkContext` configuration | Runtime SQL configuration of the client's own session; no access to the static configuration<Ref name="overview" /> |
 | **Cached data** (`cache`, `persist`) | Shared by all sessions of the application | Also shared by all sessions on the server, because caching is backed by the shared `SparkContext`; `persist` triggers analysis<Ref name="overview" /><Ref name="gotchas" /> |
 | **Errors in PySpark** | `pyspark.errors` exceptions wrapping a Py4J Java error | `pyspark.errors.exceptions.connect` exceptions built from gRPC errors; the server stack trace is included by default<Ref name="exc" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/errors/exceptions/connect.py" title="python/pyspark/errors/exceptions/connect.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /><Ref name="conf" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /> |
@@ -91,6 +109,9 @@ Since Spark 4.0, the `spark.api.mode` configuration lets an application written 
 - [AnalyzePlan (Spark Connect)](</wiki/AnalyzePlan_(Spark_Connect)>)
 - [SparkContext](/wiki/SparkContext)
 - [RDD](/wiki/RDD)
+- [Spark Connect vs Apache Livy](/wiki/Spark_Connect_vs_Apache_Livy)
+- [Spark Connect in notebooks and IDEs](/wiki/Spark_Connect_in_notebooks_and_IDEs)
+- [Embedding Apache Spark in an application](/wiki/Embedding_Apache_Spark_in_an_application)
 
 ## References
 

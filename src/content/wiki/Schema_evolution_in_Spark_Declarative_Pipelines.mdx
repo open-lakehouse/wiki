@@ -1,0 +1,76 @@
+---
+title: Schema evolution in Spark Declarative Pipelines
+description: In Spark Declarative Pipelines, a streaming table merges a changed query schema into its existing one, adding columns and keeping dropped ones, while a materialized view or a fully refreshed table takes the new schema as is. Incompatible type changes need a full refresh.
+categories: [Concepts, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, DatasetManager.scala, SchemaMergingUtils.scala and python/pyspark/pipelines/api.py; SPARK-57670 and SPARK-62029; and runs of spark-pipelines with PySpark 4.3.0 against the default session catalog
+infobox:
+  type: concept
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  key_parts: Additive merge for streaming tables, replacement for materialized views and full refreshes, partitioning checks, AUTO CDC drift errors
+  related: "[Schema evolution](/wiki/Schema_evolution), [Streaming table](/wiki/Streaming_table), [Full refresh and incremental refresh](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+**Schema evolution in Spark Declarative Pipelines** is how [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) changes a dataset's table when the schema of its query changes between runs. SDP creates each table on the first run and, on later runs, alters it to match the schema the current run computes.<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> A [streaming table](/wiki/Streaming_table) on a normal run keeps its data, so its schema is merged with the new one: new columns are added and existing ones stay. A [materialized view](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>), and any table on a full refresh, is recomputed, so it takes the new schema as is.<Ref name="dsm" />
+
+## Rules by dataset type
+
+| Change in the query | Streaming table, normal run | Materialized view, or any table on full refresh |
+|---|---|---|
+| New column | Added; existing rows have null in it<Ref name="dsm" /> | Table recreated with the new schema<Ref name="dsm" /> |
+| Column removed from the query | Kept in the table; new rows have null in it<Ref name="merge" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/util/SchemaMergingUtils.scala" title="SchemaMergingUtils.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | Removed |
+| Type changed to an incompatible type | Run fails with `CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE`<Ref name="dsm" /> | New type applied |
+| Partition or clustering columns changed | Run fails with `CANNOT_UPDATE_PARTITION_COLUMNS`<Ref name="dsm" /> | Also fails with `CANNOT_UPDATE_PARTITION_COLUMNS`<Ref name="dsm" /> |
+| Table property removed from the definition | Left on the table (SPARK-57670)<Ref name="jira57670" url="https://issues.apache.org/jira/browse/SPARK-57670" title="SPARK-57670: Spark Pipelines table properties are not dropped on subsequent run" publisher="Apache Software Foundation JIRA" accessDate="2026-12-15" /> | Left on the table |
+
+## How it works
+
+On each run, SDP computes every table's schema from its resolved query, or uses the schema given in the definition, and then, for a table that already exists, diffs the current schema against the target schema and applies the difference with `ALTER TABLE`.<Ref name="dsm" /> The source states the rule directly: a streaming table on a non-full-refresh run is maintained incrementally, so its existing data is preserved and its schema is merged with, not replaced by, the schema computed in this run; every other case is recomputed from scratch, with the data wiped and the schema taken from the current run.<Ref name="dsm" />
+
+The merge uses Spark's `StructType.merge`, which keeps every field of the existing schema and adds the new ones.<Ref name="merge" /> Whether two column names that differ only in case count as the same column follows the effective `spark.sql.caseSensitive` setting.<Ref name="dsm" /> Partitioning and clustering are checked before any refresh logic: if the declared columns differ from the existing table's, the run fails, even on a full refresh, because a full refresh truncates the table rather than dropping it.<Ref name="dsm" />
+
+## Fixing a failed schema change
+
+| Error | Cause | Fix |
+|---|---|---|
+| `CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE` | A streaming table column changed to an incompatible type | `spark-pipelines run --full-refresh table`, which clears the table and its checkpoints and recomputes it with the new schema<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/declarative-pipelines-programming-guide.md" title="docs/declarative-pipelines-programming-guide.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="dsm" /> |
+| `CANNOT_UPDATE_PARTITION_COLUMNS` | Partition or clustering columns changed | A full refresh is not enough; the existing table must be dropped first<Ref name="dsm" /> |
+| `AUTOCDC_INVALID_STATE.KEY_SCHEMA_DRIFT` | The keys of an [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) flow changed | Full refresh of the target<Ref name="guide" /> |
+| `AUTOCDC_INVALID_STATE.SEQUENCING_TYPE_DRIFT` | The type of the AUTO CDC sequencing expression changed | Full refresh of the target<Ref name="guide" /> |
+
+A full refresh rebuilds a streaming table only from the data its source still holds. Where that matters, the table property `pipelines.reset.allowed` set to `false` protects the table from full refreshes; see [Full refresh and incremental refresh (Spark Declarative Pipelines)](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>).
+
+## Declaring the schema
+
+Python `@dp.table`, `@dp.materialized_view` and `dp.create_streaming_table` accept a `schema` argument, as a `StructType` or a DDL string such as `"a INT, b STRING"`; SDP then creates the table with that schema instead of the inferred one.<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="dsm" /> For streaming file sources, the guide's examples give the read an explicit schema so that the stream does not infer one.<Ref name="guide" />
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+
+@dp.table(schema="id INT, name STRING, email STRING")
+def users() -> DataFrame:
+    return (
+        spark.readStream
+        .schema("id INT, name STRING, email STRING")
+        .json("/data/users")
+    )
+```
+
+## Table formats
+
+How a change is stored depends on the table format behind the catalog. SPARK-62029, open as of December 2026, reports that a column type change on an SDP table stored as [Apache Iceberg](/wiki/Apache_Iceberg) is rejected, and that a full refresh of Iceberg tables can fail.<Ref name="jira62029" url="https://issues.apache.org/jira/browse/SPARK-62029" title="SPARK-62029: Full refresh of Iceberg tables fails with 'Cannot process delete snapshot' and column type changes are rejected" publisher="Apache Software Foundation JIRA" accessDate="2026-12-15" /> General schema evolution rules of the formats are in [Schema evolution](/wiki/Schema_evolution) and [Iceberg schema evolution](/wiki/Iceberg_schema_evolution).
+
+## See also
+
+- [Schema evolution](/wiki/Schema_evolution)
+- [Schema enforcement](/wiki/Schema_enforcement)
+- [Streaming table vs materialized view](/wiki/Streaming_table_vs_materialized_view)
+- [Full refresh and incremental refresh (Spark Declarative Pipelines)](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>)
+- [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)
+
+## References
+
+<References />

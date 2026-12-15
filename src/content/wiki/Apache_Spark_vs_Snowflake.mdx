@@ -1,0 +1,81 @@
+---
+title: Apache Spark vs Snowflake
+description: Apache Spark is an open source distributed engine run on clusters its users deploy or rent; Snowflake is a managed cloud data platform with its own storage, virtual warehouses and SQL engine, which can also run Spark DataFrame code through Snowpark Connect for Spark.
+categories: [Concepts, Query engines, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Apache Spark 4.3.0 documentation (overview, cluster overview, Spark Connect overview) and LICENSE at the v4.3.0 tag; the Snowflake documentation (key concepts and architecture, Snowpark API, Snowpark Connect for Apache Spark and its known differences from Apache Spark, Snowflake Connector for Spark, understanding compute cost, Apache Iceberg tables)
+infobox:
+  type: concept
+  field: Query engines, data warehousing
+  key_parts: Software vs managed service, architecture, languages, pricing model, table formats, Spark compatibility
+  implementations: "[Apache Spark](/wiki/Apache_Spark), [Snowflake](/wiki/Snowflake)"
+  related: "[Apache Spark vs BigQuery](/wiki/Apache_Spark_vs_BigQuery), [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse), [Spark Connect](/wiki/Spark_Connect), [Apache Polaris](/wiki/Apache_Polaris)"
+navbox: true
+---
+
+**Apache Spark vs Snowflake** compares [Apache Spark](/wiki/Apache_Spark), an open source engine for large-scale data processing, with [Snowflake](/wiki/Snowflake), a managed cloud data platform. Spark is software under the Apache License 2.0 that runs on one machine or on a cluster its users deploy or rent; Snowflake is a service hosted on public cloud infrastructure, which cannot be installed locally or on private infrastructure, and runs SQL and Snowpark code on its own virtual warehouses.<Ref name="sparkidx" url="https://spark.apache.org/docs/4.3.0/" title="Spark Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="sfarch" url="https://docs.snowflake.com/en/user-guide/intro-key-concepts" title="Key concepts and architecture" publisher="Snowflake" accessDate="2026-12-15" /> The two meet in three places: the Snowflake Connector for Spark, Snowpark Connect for Spark (which runs Spark DataFrame code on Snowflake's engine) and [Apache Iceberg](/wiki/Apache_Iceberg) tables that both can read.<Ref name="spc" url="https://docs.snowflake.com/en/developer-guide/snowpark-connect/snowpark-connect-overview" title="Snowpark Connect for Apache Spark" publisher="Snowflake" accessDate="2026-12-15" /><Ref name="sfconn" url="https://docs.snowflake.com/en/user-guide/spark-connector" title="Snowflake Connector for Spark" publisher="Snowflake" accessDate="2026-12-15" />
+
+## Differences
+
+| | Apache Spark 4.3 | Snowflake |
+|---|---|---|
+| **What it is** | A "unified analytics engine for large-scale data processing"<Ref name="sparkidx" /> | A cloud data platform delivered as a service, whose maintenance, upgrades and tuning Snowflake handles<Ref name="sfarch" /> |
+| **License** | Apache License 2.0<Ref name="slicense" url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (apache/spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | A commercial service; it cannot be installed and run locally or on private cloud infrastructure<Ref name="sfarch" /> |
+| **Where it runs** | One machine, or a cluster under Spark's standalone manager, Hadoop YARN or Kubernetes<Ref name="cluster" url="https://spark.apache.org/docs/4.3.0/cluster-overview.html" title="Cluster Mode Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />; also offered as managed services by cloud vendors | Public cloud infrastructure, with persisted data in cloud storage such as Amazon S3, Google Cloud Storage or Microsoft Azure Storage<Ref name="sfarch" /> |
+| **Architecture** | A driver plans the work and sends tasks to executor processes obtained from the cluster manager<Ref name="cluster" /> | Three layers: database storage, compute (virtual warehouses, which are massively parallel processing clusters) and cloud services<Ref name="sfarch" /> |
+| **Storage** | None of its own; reads and writes files and tables in external storage | Snowflake tables in an internal compressed columnar format divided into micro-partitions, Iceberg tables in external storage, and hybrid tables for row-level reads and writes<Ref name="sfarch" /> |
+| **Languages** | SQL and DataFrames in Python, Scala and Java (R is deprecated)<Ref name="sparkidx" /> | SQL; Snowpark libraries for Java, Python and Scala; Spark DataFrame and Spark SQL code through Snowpark Connect<Ref name="snowpark" url="https://docs.snowflake.com/en/developer-guide/snowpark/index" title="Snowpark API" publisher="Snowflake" accessDate="2026-12-15" /><Ref name="spc" /> |
+| **Workload isolation** | Each application has its own executors for its lifetime<Ref name="cluster" /> | Each virtual warehouse is an independent compute cluster that shares no compute resources with other warehouses<Ref name="sfarch" /> |
+| **Cost model** | Software at no charge; cost is the infrastructure or managed service it runs on | Credits for virtual warehouses while they run, billed per second with a 60-second minimum each time a warehouse starts or resumes, plus serverless features billed per compute-hour<Ref name="sfcost" url="https://docs.snowflake.com/en/user-guide/cost-understanding-compute" title="Understanding compute cost" publisher="Snowflake" accessDate="2026-12-15" /> |
+| **Open table formats** | Iceberg, [Delta Lake](/wiki/Delta_Lake) and others through connectors | Iceberg tables with Parquet data files, catalogued by Snowflake or by an external catalog such as a remote Iceberg REST catalog<Ref name="sfice" url="https://docs.snowflake.com/en/user-guide/tables-iceberg" title="Apache Iceberg tables" publisher="Snowflake" accessDate="2026-12-15" /> |
+
+## How they differ in architecture
+
+Spark leaves storage and infrastructure to its user. A Spark application is a driver plus executor processes that a cluster manager allocates, and the user chooses the machines, the storage and the catalog.<Ref name="cluster" /> The same program can run on a laptop or on a cluster; see [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing).
+
+Snowflake describes its architecture as a hybrid of shared-disk and shared-nothing designs: persisted data sits in a central repository that all compute nodes can reach, while queries run on [massively parallel processing](/wiki/MPP_database) clusters whose nodes each hold part of the data locally.<Ref name="sfarch" /> A cloud services layer handles authentication and access control, metadata management, query dispatch and the Snowflake Horizon Catalog.<Ref name="sfarch" /> When data is loaded into a Snowflake table, Snowflake reorganizes it into its internal format and manages its file size, structure, compression and statistics.<Ref name="sfarch" />
+
+## Running Spark code on Snowflake
+
+Snowflake offers two ways to use Spark with its platform, and they work in opposite directions.
+
+**Snowflake Connector for Spark.** A Spark package (`spark-snowflake`) that lets a Spark cluster read from and write to Snowflake, as it would any other data source. Connector 3.x supports Spark 3.2, 3.3, 3.4, 3.5, 4.0 and 4.1; connector 2.x supports Spark 3.2 to 3.4, with a separate build for each Spark version.<Ref name="sfconn" /> Here Spark does the computation.
+
+**Snowpark Connect for Spark.** A server that implements the [Spark Connect](/wiki/Spark_Connect) protocol, introduced in Apache Spark 3.4, so that PySpark, Java and Scala DataFrame code and Spark SQL run on a Snowflake warehouse instead of a Spark cluster.<Ref name="spc" /><Ref name="sconnect" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Here Snowflake does the computation, and batch jobs are submitted with the Snowpark Submit command-line tool.<Ref name="spc" />
+
+Snowflake documents these differences from Apache Spark for Snowpark Connect:<Ref name="spclim" url="https://docs.snowflake.com/en/developer-guide/snowpark-connect/snowpark-connect-limitations" title="Snowpark Connect for Spark known differences from Apache Spark" publisher="Snowflake" accessDate="2026-12-15" />
+
+| Area | Behavior on Snowpark Connect |
+|---|---|
+| **Spark version** | Apache Spark 3.5 clients only; 3.4 and earlier, and 4.0 and later, are not supported |
+| **Protocol** | Spark Connect semantics (deferred analysis, temporary views resolved by name); see [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark) |
+| **Types** | Byte, short and integer types often come back as long, and float as double, because Snowflake stores integers as `NUMBER(p,0)` and treats `FLOAT` and `DOUBLE` as synonyms |
+| **Caching** | Each action is a separate Snowflake query; `cache()` materializes a temporary table, and there is no in-memory caching |
+| **Partitioning hints** | `repartition(N)` does not change query parallelism; `broadcast()`, `bucketBy()` and `sortBy()` are ignored |
+| **SQL** | Spark SQL is translated to Snowflake SQL; some correlated subqueries are not supported, and regular expressions follow POSIX ERE instead of Java syntax |
+| **Functions** | Some built-in functions run as automatically registered Python or Java UDFs, which are slower than native functions |
+| **Plans and metrics** | `explain()` shows Snowflake plans; `observe()` is a no-op |
+| **Java and Scala** | Java 11 and 17, Scala 2.12 and 2.13 only; Java and Scala UDTFs and UDAFs are not supported |
+
+## Sharing tables between them
+
+Iceberg tables are where both systems read the same data. A Snowflake Iceberg table keeps its data and metadata files in external cloud storage that the customer manages, in Parquet format.<Ref name="sfice" /> Snowflake can be the catalog, or it can read tables from an external catalog, including a remote Iceberg REST catalog, AWS Glue or Snowflake Open Catalog, which Snowflake describes as a managed service for [Apache Polaris](/wiki/Apache_Polaris).<Ref name="sfice" /><Ref name="sfoc" url="https://docs.snowflake.com/user-guide/opencatalog/overview" title="Snowflake Open Catalog overview" publisher="Snowflake" accessDate="2026-12-15" /> Third-party clients cannot append, delete or upsert data in Iceberg tables that use Snowflake as the catalog.<Ref name="sfice" /> Snowflake bills for warehouse use, automated refresh and access by external query engines through Horizon Catalog.<Ref name="sfice" /> See [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse) for how per-table formats affect which engines can use a table.
+
+## Managed Spark platforms and Spark versions
+
+Where Spark code runs on a vendor platform, the supported Spark version and features are the vendor's, not those of the latest Apache Spark release. Snowpark Connect, for example, supports Spark 3.5 clients, while the latest Apache Spark release on 15 December 2026 was 4.3.0.<Ref name="spclim" /><Ref name="news" url="https://spark.apache.org/news/" title="Spark News" publisher="Apache Software Foundation" accessDate="2026-12-15" /> [Spark Matrix](https://openlakehouse.io/spark-matrix) is an open dataset that compares Apache Spark features across managed Spark platforms, including Snowflake, with each cell traced to the Apache Spark source or a vendor statement; its [comparison table](https://openlakehouse.io/spark-matrix/table) lists them side by side.
+
+## See also
+
+- [Apache Spark](/wiki/Apache_Spark)
+- [Snowflake](/wiki/Snowflake)
+- [Apache Spark vs BigQuery](/wiki/Apache_Spark_vs_BigQuery)
+- [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse)
+- [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark)
+- [Limitations of Apache Spark](/wiki/Limitations_of_Apache_Spark)
+- [Spark Matrix](https://openlakehouse.io/spark-matrix), an open dataset comparing Apache Spark features across managed Spark platforms
+
+## References
+
+<References />

@@ -1,0 +1,120 @@
+---
+title: DuckDB SQL vs Spark SQL
+description: A comparison of the SQL dialects of DuckDB 2.0 and Apache Spark 4.3, covering identifiers and quoting, type names, timestamps, array indexing, division and errors, query clauses and reading files directly.
+categories: [Concepts, Query engines, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the DuckDB 2.0 documentation (SQL dialect overview, PostgreSQL compatibility, keywords and identifiers, indexing, friendly SQL, star expression, data types, numeric types, numeric functions, typecasting, TRY, QUALIFY, order preservation, Parquet) and the duckdb/duckdb v2.0.1 release; the v4.3.0 tag of apache/spark (docs/sql-ref-ansi-compliance.md, sql-ref-identifier.md, sql-ref-datatypes.md, sql-ref-syntax-qry-select.md, sql-ref-syntax-qry-star.md, sql-ref-syntax-qry-select-qualify.md, sql-ref-syntax-qry-select-file.md, SQLConf.scala, arithmetic.scala, collectionOperations.scala, DataTypeAstBuilder.scala, DecimalType.scala); the Spark 3.4.0, 4.0.0 and 4.2.0 release notes
+infobox:
+  type: concept
+  field: SQL dialects, query engines
+  key_parts: Identifiers and quoting, type names, timestamps, indexing, division, error handling, query clauses, file access
+  implementations: "[DuckDB](/wiki/DuckDB), [Apache Spark](/wiki/Apache_Spark)"
+  related: "[Spark SQL ANSI mode](/wiki/Spark_SQL_ANSI_mode), [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data), [Parquet and DuckDB vs a lakehouse](/wiki/Parquet_and_DuckDB_vs_a_lakehouse)"
+navbox: true
+---
+
+**DuckDB SQL vs Spark SQL** compares the SQL dialects of [DuckDB](/wiki/DuckDB), whose dialect is based on PostgreSQL, and of [Apache Spark](/wiki/Apache_Spark), whose default dialect since Spark 4.0 is its ANSI mode.<Ref name="ddialect" url="https://duckdb.org/docs/2.0/sql/dialect/overview" title="DuckDB's SQL Dialect (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /><Ref name="ansi" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-ansi-compliance.md" title="ANSI Compliance (docs/sql-ref-ansi-compliance.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The two differ in how identifiers are quoted, in type names and timestamp defaults, in index origins, in what happens on division by zero, and in the shorthand clauses each adds to SQL. These differences matter when the same query, or the same model, is moved between DuckDB on one machine and Spark on a cluster. This page compares DuckDB 2.0 (latest release 2.0.1) with Spark 4.3.0.<Ref name="drel" url="https://github.com/duckdb/duckdb/releases/tag/v2.0.1" title="Release v2.0.1 (duckdb/duckdb)" publisher="GitHub" accessDate="2026-12-15" /><Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Where each dialect comes from
+
+DuckDB's documentation says its dialect closely follows PostgreSQL and lists the exceptions. Some exist so that DuckDB behaves like DataFrame libraries, for example preserving the insertion order of rows by default.<Ref name="ddialect" /><Ref name="dpg" url="https://duckdb.org/docs/2.0/sql/dialect/postgresql_compatibility" title="PostgreSQL Compatibility (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> DuckDB also adds its own shorthand, which it calls "friendly SQL".<Ref name="friendly" url="https://duckdb.org/docs/2.0/sql/dialect/friendly_sql" title="Friendly SQL (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" />
+
+Spark SQL has two dialects, chosen by `spark.sql.ansi.enabled`. With the setting on, the default since Spark 4.0, invalid operations raise runtime errors and type coercion follows ANSI-style rules; with it off, Spark uses a Hive-compatible dialect that returns null for many invalid operations. The documentation notes that some ANSI-mode behaviours follow the style of the ANSI SQL standard without coming from it directly.<Ref name="ansi" /> See [Spark SQL ANSI mode](/wiki/Spark_SQL_ANSI_mode).
+
+## Comparison
+
+| | DuckDB 2.0 | Spark SQL 4.3 (ANSI mode) |
+|---|---|---|
+| **Quoting identifiers** | Double quotes; since 2.0 also backticks, with the same rules<Ref name="dident" url="https://duckdb.org/docs/2.0/sql/dialect/keywords_and_identifiers" title="Keywords and Identifiers (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> | Backticks<Ref name="sident" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-identifier.md" title="Identifiers (docs/sql-ref-identifier.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Double-quoted text** | An identifier<Ref name="dident" /> | A string literal, unless `spark.sql.ansi.doubleQuotedIdentifiers` is true (default false)<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Identifier case** | Case-insensitive, quoted or not, with the original case preserved<Ref name="dident" /> | Regular and delimited identifiers are case-insensitive;<Ref name="sident" /> `spark.sql.caseSensitive` defaults to false<Ref name="sqlconf" /> |
+| **String type** | `VARCHAR`, with aliases `CHAR`, `BPCHAR`, `TEXT` and `STRING`<Ref name="dtypes" url="https://duckdb.org/docs/2.0/sql/data_types/overview" title="Data Types (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> | `STRING`; `VARCHAR(n)` and `CHAR(n)` take a length, and `VARCHAR(n)` can be used only in table schemas<Ref name="stypes" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-datatypes.md" title="Data Types (docs/sql-ref-datatypes.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Integer types** | `TINYINT` to `HUGEINT` (16 bytes), plus unsigned `UTINYINT` to `UHUGEINT`<Ref name="dnum" url="https://duckdb.org/docs/2.0/sql/data_types/numeric" title="Numeric Types (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> | `TINYINT` (`BYTE`), `SMALLINT`, `INT`, `BIGINT`, all signed<Ref name="stypes" /> |
+| **Bare `DECIMAL`** | `DECIMAL(18, 3)`; width up to 38<Ref name="dnum" /> | `DECIMAL(10, 0)`; precision up to 38<Ref name="dtab" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/catalyst/parser/DataTypeAstBuilder.scala" title="DataTypeAstBuilder.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="dectype" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/types/DecimalType.scala" title="DecimalType.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **`TIMESTAMP`** | Without time zone; `TIMESTAMPTZ` is the type with a time zone<Ref name="dtypes" /> | `TIMESTAMP_LTZ` (with local time zone) by default, set by `spark.sql.timestampType`; `TIMESTAMP_NTZ` is the type without one<Ref name="stypes" /><Ref name="sqlconf" /> |
+| **Variable-length arrays** | `LIST`, written `INTEGER[]`; `INTEGER[3]` is a fixed-length `ARRAY`<Ref name="dtypes" /> | `ARRAY<INT>`<Ref name="stypes" /> |
+| **Index origin** | 1 for lists and strings; 0 for JSON<Ref name="dindex" url="https://duckdb.org/docs/2.0/sql/dialect/indexing" title="Indexing (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> | `element_at` is 1-based; `get` is 0-based<Ref name="coll" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/collectionOperations.scala" title="collectionOperations.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **`/` on integers** | Floating-point division: `5 / 2` is `2.5`<Ref name="dfunc" url="https://duckdb.org/docs/2.0/sql/functions/numeric" title="Numeric Functions (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> | Floating-point or decimal division: `3 / 2` is `1.5`<Ref name="arith" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/arithmetic.scala" title="arithmetic.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Integer division** | `//`: `5 // 2` is `2`<Ref name="dfunc" /> | `div`: `3 div 2` is `1`<Ref name="arith" /> |
+| **Division by zero** | `/` returns `inf`, `-inf` or `nan`; `//`, and `%` on integers or decimals, raise an error<Ref name="dfunc" /> | `/` raises `DIVIDE_BY_ZERO`; `try_divide` returns null<Ref name="ansi" /> |
+| **Invalid or out-of-range cast** | Error; `TRY_CAST` returns null<Ref name="dcast" url="https://duckdb.org/docs/2.0/sql/data_types/typecasting" title="Typecasting (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> | Error (`CAST_INVALID_INPUT`, `CAST_OVERFLOW`); `try_cast` returns null<Ref name="ansi" /> |
+| **Turning errors into null** | `TRY(expression)` for any scalar expression, with exceptions<Ref name="dtry" url="https://duckdb.org/docs/2.0/sql/expressions/try" title="TRY Expression (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> | One function per operation: `try_add`, `try_divide`, `try_element_at`, `try_to_timestamp` and others<Ref name="ansi" /> |
+| **Excluding columns from `*`** | `* EXCLUDE (...)`, with `EXCEPT` as a synonym since 2.0; also `* REPLACE`, `* RENAME` and `COLUMNS()`<Ref name="dstar" url="https://duckdb.org/docs/2.0/sql/expressions/star" title="Star Expression (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> | `* EXCEPT (...)`, which can also remove fields of a struct<Ref name="sstar" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-syntax-qry-star.md" title="Star (*) Clause (docs/sql-ref-syntax-qry-star.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **`GROUP BY ALL`, `ORDER BY ALL`** | Yes<Ref name="friendly" /> | Yes, since 3.4.0<Ref name="r340" url="https://spark.apache.org/releases/spark-release-3-4-0.html" title="Spark Release 3.4.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Reusing a column alias in the same `SELECT`** | Yes ("reusable column aliases")<Ref name="friendly" /> | Yes, lateral column aliases since 3.4.0<Ref name="r340" /> |
+| **`QUALIFY`** | Yes<Ref name="dqualify" url="https://duckdb.org/docs/2.0/sql/query_syntax/qualify" title="QUALIFY Clause (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> | Yes, since 4.2.0<Ref name="r420" url="https://spark.apache.org/releases/spark-release-4-2-0.html" title="Spark Release 4.2.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="squalify" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-syntax-qry-select-qualify.md" title="QUALIFY Clause (docs/sql-ref-syntax-qry-select-qualify.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Querying a file directly** | `FROM 'file.parquet'`, globs such as `'dir/*.parquet'`, or `read_parquet()`<Ref name="dparquet" url="https://duckdb.org/docs/2.0/data/parquet/overview" title="Reading and Writing Parquet Files (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> | ``FROM parquet.`path` `` and the same form for other file formats<Ref name="sfile" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-syntax-qry-select-file.md" title="File (docs/sql-ref-syntax-qry-select-file.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+## Identifiers and case
+
+DuckDB treats identifiers as case-insensitive, and unlike PostgreSQL it does so for quoted identifiers too, while keeping the case in which a table or column was created. Its documentation gives the reason: lowercasing every identifier caused problems with case-sensitive sources such as Parquet files and pandas DataFrames.<Ref name="dpg" /> The comparison is ASCII-based, so `col_A` and `col_a` are the same name but `col_á` is not.<Ref name="dident" /> The `preserve_identifier_case` option can fold unquoted identifiers to lower or upper case instead.<Ref name="dident" />
+
+Spark SQL also resolves names case-insensitively, for both regular identifiers and identifiers in backticks.<Ref name="sident" /> The setting that changes this, `spark.sql.caseSensitive`, is internal, and its description says turning it on is "highly discouraged".<Ref name="sqlconf" />
+
+The practical difference is quoting. A query that quotes column names with double quotes, as in PostgreSQL or DuckDB, reads those names as string literals in Spark under default settings, and so returns constant strings instead of column values.<Ref name="sqlconf" />
+
+## Division and errors
+
+Both dialects return a fractional result from `/` on two integers, and both have a separate operator for integer division: `//` in DuckDB and `div` in Spark.<Ref name="dfunc" /><Ref name="arith" /> They differ on division by zero. DuckDB's `/` follows IEEE 754 and returns infinity or NaN, which the DuckDB documentation lists as a deliberate difference from PostgreSQL; its integer operators `//` and `%` raise an error.<Ref name="dpg" /><Ref name="dfunc" /> Spark in ANSI mode raises a `DIVIDE_BY_ZERO` error for `/`, and with ANSI mode off it returns null.<Ref name="ansi" />
+
+The two dialects provide null-returning variants in different shapes. DuckDB has `TRY_CAST` and a general `TRY(...)` expression that turns errors caused by input rows into null, except around volatile functions, aggregates and scalar subqueries.<Ref name="dtry" /> Spark has `try_cast` and a set of separate `try_` functions, one per operation.<Ref name="ansi" />
+
+```sql
+-- DuckDB 2.0
+SELECT 7 / 2 AS ratio,                -- 3.5
+       7 // 2 AS quotient,            -- 3
+       TRY(7 // 0) AS safe_quotient,  -- NULL
+       TRY_CAST('abc' AS INTEGER) AS n;  -- NULL
+```
+
+```sql
+-- Spark SQL 4.3, ANSI mode (the default)
+SELECT 7 / 2 AS ratio,                -- 3.5
+       7 div 2 AS quotient,           -- 3
+       try_divide(7, 0) AS safe_ratio,  -- NULL
+       try_cast('abc' AS INT) AS n;   -- NULL
+```
+
+## Shorthand clauses
+
+Many of DuckDB's friendly SQL clauses now exist in Spark SQL as well. Spark 3.4.0 added `GROUP BY ALL`, `ORDER BY ALL` and lateral column alias references, and Spark 4.2.0 added `QUALIFY`.<Ref name="r340" /><Ref name="r420" /> The DuckDB documentation notes that other systems have adopted several features DuckDB introduced, naming `GROUP BY ALL` as an example.<Ref name="friendly" />
+
+DuckDB's friendly SQL list also includes `FROM`-first queries with an optional `SELECT`, `SELECT * REPLACE`, `UNION BY NAME`, `INSERT ... BY NAME`, prefix aliases (`x: 42`), `LIMIT 10%`, and function chaining with a dot operator.<Ref name="friendly" /> In the other direction, Spark SQL has clauses that control how rows are spread across a cluster, such as `DISTRIBUTE BY`, `SORT BY` and `CLUSTER BY`, as well as query hints and `LATERAL VIEW`.<Ref name="sselect" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-syntax-qry-select.md" title="SELECT (docs/sql-ref-syntax-qry-select.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Spark 4.0.0 added [SQL pipe syntax](/wiki/SQL_pipe_syntax).<Ref name="r400" url="https://spark.apache.org/releases/spark-release-4-0-0.html" title="Spark Release 4.0.0" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+Excluding columns from `*` works in both, with different keywords: DuckDB's `EXCLUDE`, which since DuckDB 2.0 also accepts `EXCEPT`, and Spark's `EXCEPT`.<Ref name="dstar" /><Ref name="sstar" />
+
+```sql
+-- DuckDB 2.0
+SELECT * EXCLUDE (payload)
+FROM 'events.parquet'
+QUALIFY row_number() OVER (PARTITION BY user_id ORDER BY ts DESC) = 1;
+```
+
+```sql
+-- Spark SQL 4.3
+SELECT * EXCEPT (payload)
+FROM parquet.`events.parquet`
+QUALIFY row_number() OVER (PARTITION BY user_id ORDER BY ts DESC) = 1;
+```
+
+## Row order
+
+DuckDB preserves the original row order for a set of operations, including `SELECT`, `WHERE`, `LIMIT` and `UNION ALL` over a single table, and its Parquet, CSV and JSON readers preserve insertion order by default (`preserve_insertion_order`). Joins, `GROUP BY` and `ORDER BY` do not guarantee it.<Ref name="dorder" url="https://duckdb.org/docs/2.0/sql/dialect/order_preservation" title="Order Preservation (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" />
+
+## Porting queries between them
+
+Some rows of the comparison table change a query's result without raising an error when the query moves from one engine to the other: double-quoted names (identifiers in DuckDB, string literals in Spark), division of a float by zero (infinity or NaN in DuckDB, an error in Spark), `TIMESTAMP` (without a time zone in DuckDB, with the local time zone in Spark) and the index origin of `get`. [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data) covers the PySpark-compatible APIs that run on DuckDB.
+
+## See also
+
+- [Spark SQL ANSI mode](/wiki/Spark_SQL_ANSI_mode)
+- [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data)
+- [DataFrame API vs Spark SQL](/wiki/DataFrame_API_vs_Spark_SQL)
+- [Parquet and DuckDB vs a lakehouse](/wiki/Parquet_and_DuckDB_vs_a_lakehouse)
+- [SQL pipe syntax](/wiki/SQL_pipe_syntax)
+- [DuckDB](/wiki/DuckDB)
+
+## References
+
+<References />

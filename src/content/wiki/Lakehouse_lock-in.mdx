@@ -1,0 +1,96 @@
+---
+title: Lakehouse lock-in
+description: Lakehouse lock-in is the dependence of a lakehouse's tables on one vendor's storage, table format, catalog or engine, so that moving data or workloads elsewhere needs a copy, a conversion or a rewrite.
+categories: [Concepts, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the CIDR 2021 lakehouse paper, the Delta Lake PROTOCOL.md and table utility documentation on master, the Apache Iceberg table spec and REST catalog spec on main, the ASF "The Apache Way" page, and the Databricks, Snowflake, BigQuery, Amazon Redshift, Amazon S3 Tables and Microsoft Fabric documentation on open table formats, external access and data export
+infobox:
+  type: concept
+  also_known_as: Vendor lock-in, data lock-in
+  field: Data management
+  key_parts: Storage location, file format, table format, catalog API, engine features, project governance
+  related: "[Vendor neutrality](/wiki/Vendor_neutrality), [Open table format](/wiki/Open_table_format), [Table format interoperability](/wiki/Table_format_interoperability), [Comparison of lakehouse catalogs](/wiki/Comparison_of_lakehouse_catalogs), [Open core](/wiki/Open_core)"
+navbox: true
+---
+
+**Lakehouse lock-in** is the dependence of a lakehouse's tables on one vendor's storage, table format, catalog or engine, so that moving the data or workloads to another system needs a copy, a conversion or a rewrite. The CIDR 2021 lakehouse paper names data lock-in as one of the problems of data warehouses, and says that commercial warehouses keep data in proprietary formats that raise the cost of migrating data or workloads to other systems.<Ref name="cidr" url="https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf" title="Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics" author="Michael Armbrust, Ali Ghodsi, Reynold Xin, Matei Zaharia" publisher="CIDR 2021" date="2021-01" accessDate="2026-12-15" /> Tables in an [open table format](/wiki/Open_table_format) on storage the user owns reduce this dependence, because any engine that implements the format's specification can read the same files. Dependence can still remain in the [catalog](/wiki/Data_catalog), in features that only one platform supports, and in who governs the format.
+
+## Where lock-in comes from
+
+A lakehouse has several layers, and each can tie tables to one vendor in a different way.
+
+| Layer | What creates dependence | What reduces it |
+|---|---|---|
+| **Storage** | Data kept in storage that only the vendor's service can address | Tables in the user's own object storage bucket |
+| **File format** | A file layout that only one engine can decode | Open file formats such as [Apache Parquet](/wiki/Apache_Parquet) |
+| **Table format** | Table metadata that only one engine can interpret | A published table specification, such as the [Delta Lake](/wiki/Delta_Lake) protocol or the [Apache Iceberg](/wiki/Apache_Iceberg) spec<Ref name="delta" url="https://github.com/delta-io/delta/blob/master/PROTOCOL.md" title="Delta Transaction Protocol (PROTOCOL.md)" publisher="Delta Lake project" accessDate="2026-12-15" /><Ref name="icespec" url="https://github.com/apache/iceberg/blob/main/format/spec.md" title="Iceberg Table Spec (format/spec.md)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Catalog** | A catalog API that only the vendor's engines speak, or a catalog that must approve every commit | A shared catalog protocol such as the [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)<Ref name="rest" url="https://iceberg.apache.org/rest-catalog-spec/" title="REST Catalog Spec" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Engine features** | Table features, SQL extensions or management features that other engines do not support | Using features that the target engines support; see [Delta table features](/wiki/Delta_table_features) and [Iceberg v3 engine support](/wiki/Iceberg_v3_engine_support) |
+| **Governance** | A format or catalog project controlled by one company | A project run under [vendor-neutral](/wiki/Vendor_neutrality) governance |
+
+The CIDR paper's argument for open formats includes governance: with regulations on data management, an organization may need to search old datasets, delete data or change its processing infrastructure at short notice, and the authors write that standardizing on an open format gives direct access to the data "without blocking on a vendor".<Ref name="cidr" />
+
+## How open formats avoid re-migration
+
+When the data is already in an open format, moving to another engine or format can often be done by writing new metadata over the existing data files, without copying the data.
+
+- **Moving a Delta table.** The Delta protocol states that all metadata for a table is stored alongside the data, which "allows static tables to be copied or moved using standard filesystem tools".<Ref name="delta" /> Data file paths in the log may be relative to the table root.<Ref name="delta" />
+- **Changing the table format in place.** Delta Lake's `CONVERT TO DELTA` converts a Parquet table, or an Iceberg table whose data files are Parquet, in place; for Iceberg the documentation says there is no data copy or rewrite, and that the two tables then have separate histories.<Ref name="dutil" url="https://github.com/delta-io/delta/blob/master/docs/src/content/docs/delta-utility/index.mdx" title="Table utility commands (Delta Lake documentation source)" publisher="Delta Lake project" accessDate="2026-12-15" /> The same page describes how to turn a Delta table back into a plain Parquet table by vacuuming old files and deleting the `_delta_log` directory.<Ref name="dutil" /> Iceberg's Spark `migrate` procedure creates an Iceberg table from a Hive or Spark table's existing Avro, Parquet or ORC files.<Ref name="proc" url="https://github.com/apache/iceberg/blob/main/docs/docs/spark-procedures.md" title="Spark Procedures (Iceberg docs, main)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+- **Reading one table in two formats.** [Delta UniForm](/wiki/Delta_UniForm) and [Apache XTable](/wiki/Apache_XTable) publish a second set of metadata over the same files; see [Table format interoperability](/wiki/Table_format_interoperability) and [Delta UniForm vs native Iceberg tables](/wiki/Delta_UniForm_vs_native_Iceberg_tables). Microsoft OneLake generates virtual Iceberg metadata for Delta tables, and virtual Delta metadata for Iceberg tables reached through shortcuts.<Ref name="onelake" url="https://learn.microsoft.com/en-us/fabric/onelake/onelake-iceberg-tables" title="Use Iceberg tables with OneLake" publisher="Microsoft Learn" accessDate="2026-12-15" />
+- **Changing the engine.** A table in an open format can be read by another engine that implements the format and its catalog protocol. The Iceberg REST catalog documentation states that new languages and engines can support any catalog with one client implementation.<Ref name="rest" />
+
+Each path has documented limits. Converting Iceberg tables that have had partition evolution, or merge-on-read Iceberg tables with updates or deletes, to Delta is not supported.<Ref name="dutil" /> Iceberg metadata before format version 4 must use fully qualified paths, and version 4, still under development, adds relative paths so that tables can be relocated without rewriting metadata files.<Ref name="icespec" /> The OneLake documentation notes for this reason that copying an Iceberg table's folder elsewhere without rewriting its metadata makes it unreadable by Iceberg readers.<Ref name="onelake" />
+
+## Open and proprietary formats: what costs differ
+
+The CIDR paper lists the cost side of a two-tier lake and warehouse design: continuous ETL, paying twice to store data copied into a warehouse, and proprietary formats that raise the cost of later migration.<Ref name="cidr" /> Vendor documentation shows where storage charges fall for open tables:
+
+- Snowflake bills for storage when Snowflake manages an Iceberg table's files; when the table uses an external volume that the customer manages, the cloud storage provider bills the customer directly. Snowflake bills cross-cloud and cross-region egress for Snowflake-managed storage, including reads by external engines from another region or cloud.<Ref name="sf" url="https://docs.snowflake.com/en/user-guide/tables-iceberg" title="Apache Iceberg tables" publisher="Snowflake" accessDate="2026-12-15" />
+- BigQuery charges Cloud Storage rates for all data in Iceberg managed tables, including historical table data, and bills storage optimization such as compaction and garbage collection separately as compute.<Ref name="bq" url="https://docs.cloud.google.com/bigquery/docs/iceberg-tables" title="Apache Iceberg managed tables (BigQuery)" publisher="Google Cloud" accessDate="2026-12-15" />
+
+The vendors' prices change over time and are not reproduced here.
+
+## Documented access paths by platform
+
+The table lists, for each platform, where its open tables can be stored, how other engines can reach them, and how data in the platform's internal tables can be exported. Each cell is from that vendor's own documentation, read on the date in `verified`; it is not a full feature list.
+
+| Platform | Open table storage | Access for other engines | Export from internal tables |
+|---|---|---|---|
+| **Databricks** | Managed Iceberg tables, and managed and external Delta tables, in [Unity Catalog](/wiki/Unity_Catalog);<Ref name="dbx-ext" url="https://docs.databricks.com/aws/en/external-access/" title="Access Databricks data using external systems" publisher="Databricks" accessDate="2026-12-15" /> Iceberg tables in Parquet, spec versions 1 to 3<Ref name="dbx-ice" url="https://docs.databricks.com/aws/en/iceberg/" title="What is Apache Iceberg in Databricks?" publisher="Databricks" accessDate="2026-12-15" /> | Unity REST API for Delta clients; Iceberg REST catalog for Iceberg clients; credential vending<Ref name="dbx-ext" /> | External Delta tables can also be read through direct cloud storage URIs<Ref name="dbx-ext" /> |
+| **Snowflake** | Iceberg tables on Snowflake-managed storage or on an external volume in customer storage<Ref name="sf" /> | Horizon Catalog Iceberg REST API, for Snowflake-managed Iceberg tables only<Ref name="sf" /> | `COPY INTO <location>` unloads to a stage or cloud storage as delimited text, JSON or Parquet<Ref name="sf-unload" url="https://docs.snowflake.com/en/user-guide/data-unload-overview" title="Overview of data unloading" publisher="Snowflake" accessDate="2026-12-15" /><Ref name="sf-unload-fmt" url="https://docs.snowflake.com/en/user-guide/data-unload-prepare" title="Preparing to unload data" publisher="Snowflake" accessDate="2026-12-15" /> |
+| **BigQuery** | Iceberg managed tables in a Cloud Storage bucket the customer owns, with Parquet data files<Ref name="bq" /> | Iceberg V2 snapshot metadata exported on each change;<Ref name="bq" /> an Iceberg REST catalog endpoint for engines such as Apache Spark<Ref name="bq-rest" url="https://docs.cloud.google.com/bigquery/docs/blms-rest-catalog" title="Set up the Iceberg REST catalog endpoint" publisher="Google Cloud" accessDate="2026-12-15" /> | Export to Cloud Storage as CSV, JSON, Avro or Parquet<Ref name="bq-export" url="https://docs.cloud.google.com/bigquery/docs/exporting-data" title="Export table data to Cloud Storage" publisher="Google Cloud" accessDate="2026-12-15" /> |
+| **Amazon Redshift** | Iceberg tables in Amazon S3 and S3 table buckets, registered in the [AWS Glue Data Catalog](/wiki/AWS_Glue_Data_Catalog)<Ref name="rs" url="https://docs.aws.amazon.com/redshift/latest/dg/iceberg-writes.html" title="Writing to Apache Iceberg tables" publisher="Amazon Web Services" accessDate="2026-12-15" /> | Engines that support Iceberg, such as Amazon Athena and Apache Spark, query S3 table buckets<Ref name="s3t" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables.html" title="Working with Amazon S3 Tables and table buckets" publisher="Amazon Web Services" accessDate="2026-12-15" /> | `UNLOAD` writes query results to S3 as text, CSV, JSON or Parquet<Ref name="unload" url="https://docs.aws.amazon.com/redshift/latest/dg/r_UNLOAD.html" title="UNLOAD" publisher="Amazon Web Services" accessDate="2026-12-15" /> |
+| **Microsoft Fabric** | All Fabric Data Warehouse data is stored as Delta tables in OneLake<Ref name="fabric" url="https://learn.microsoft.com/en-us/fabric/data-warehouse/data-warehousing" title="What Is Fabric Data Warehouse?" publisher="Microsoft Learn" accessDate="2026-12-15" /> | Virtual Iceberg V2 metadata for Iceberg readers<Ref name="onelake" /> | Data is automatically replicated to OneLake Files for external access<Ref name="fabric" /> |
+
+## What open formats do not remove
+
+- **Catalog dependence.** In Iceberg, the catalog holds the pointer to the current metadata file that every commit swaps.<Ref name="icespec" /> In Delta Lake, a table with the `catalogManaged` feature makes the managing catalog the source of truth for commits, and filesystem-based access to such tables is not supported.<Ref name="delta" /> Moving such a table means moving its catalog entry as well. See [Comparison of lakehouse catalogs](/wiki/Comparison_of_lakehouse_catalogs) and [Catalog federation](/wiki/Catalog_federation).
+- **Feature support.** A Delta reader must implement every feature listed in a table's `readerFeatures`, and an Iceberg implementation must throw an exception for a table whose format version is higher than it supports.<Ref name="delta" /><Ref name="icespec" /> A table that uses a feature one engine lacks is readable only by the others.
+- **Write access.** Some platforms read open tables from other catalogs with fewer features. Databricks documents foreign Iceberg tables as read-only;<Ref name="dbx-ice" /> Snowflake documents limited platform support for Iceberg tables with an external catalog, and says that third-party clients cannot append to, delete from or upsert data in tables that use Snowflake as the catalog.<Ref name="sf" />
+- **Who controls the specification.** An open format can still change under one company's control if one company governs it. The [Apache Software Foundation](/wiki/Apache_Software_Foundation) states that no organization can gain special privileges or control a project's direction.<Ref name="way" url="https://www.apache.org/theapacheway/" title="The Apache Way" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Vendor neutrality](/wiki/Vendor_neutrality).
+
+## Questions for checking a platform
+
+- Where are the data files stored, and who pays for and controls that storage?
+- Are the tables in an open table format, and which format versions and table features do they use?
+- Which catalog API do other engines use to find and commit to the tables, and can they write as well as read?
+- Can a table be registered in another catalog without copying its files?
+- For tables in an internal format, which export formats and destinations are documented?
+
+## See also
+
+- [Vendor neutrality](/wiki/Vendor_neutrality)
+- [Open table format](/wiki/Open_table_format)
+- [Table format interoperability](/wiki/Table_format_interoperability)
+- [Delta Lake vs Apache Iceberg](/wiki/Delta_Lake_vs_Apache_Iceberg)
+- [Comparison of lakehouse catalogs](/wiki/Comparison_of_lakehouse_catalogs)
+- [Managed vs self-managed Iceberg](/wiki/Managed_vs_self-managed_Iceberg)
+- [Iceberg support in Unity Catalog](/wiki/Iceberg_support_in_Unity_Catalog)
+- [Lakehouse vs data warehouse](/wiki/Lakehouse_vs_data_warehouse)
+- [Lakehouse vs data lake](/wiki/Lakehouse_vs_data_lake)
+- [Open core](/wiki/Open_core)
+
+## References
+
+<References />

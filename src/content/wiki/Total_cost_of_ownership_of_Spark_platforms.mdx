@@ -1,0 +1,105 @@
+---
+title: Total cost of ownership of Spark platforms
+description: The total cost of ownership (TCO) of a Spark platform is the full cost of running Apache Spark workloads over time, including compute, platform fees, storage, network transfer, idle capacity and the staff time to operate and upgrade the platform.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Amazon EMR, AWS Glue, Databricks and Managed Service for Apache Spark (formerly Dataproc) pricing pages, the Microsoft Fabric licenses page, the Amazon EMR auto-termination guide, the Databricks compute configuration reference and high-level architecture pages, the Spark 4.3.0 job scheduling docs and the apache/spark LICENSE at v4.3.0
+infobox:
+  type: concept
+  also_known_as: Spark TCO
+  field: Data platform cost
+  key_parts: Compute, platform fees, storage, network transfer, idle capacity, operations staff, upgrades and migration
+  related: "[Cost of a query](/wiki/Cost_of_a_query), [Egress costs](/wiki/Egress_costs), [Managed vs self-managed Spark](/wiki/Managed_vs_self-managed_Spark), [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services)"
+navbox: true
+---
+
+The **total cost of ownership (TCO) of a Spark platform** is the full cost of running [Apache Spark](/wiki/Apache_Spark) workloads over time: the compute a provider bills, any platform or service fee, storage, network transfer, capacity that sits idle, and the staff time to build, operate and upgrade the platform. Managed Spark services bill compute in different units, such as instance-seconds plus a service fee, Data Processing Unit (DPU) hours, Databricks Units (DBUs) or capacity units, so their list prices cannot be compared directly.<Ref name="emr" url="https://aws.amazon.com/emr/pricing/" title="Amazon EMR pricing" publisher="Amazon Web Services" accessDate="2026-12-15" /><Ref name="glue" url="https://aws.amazon.com/glue/pricing/" title="AWS Glue pricing" publisher="Amazon Web Services" accessDate="2026-12-15" /><Ref name="dbx" url="https://www.databricks.com/product/pricing" title="Databricks pricing" publisher="Databricks" accessDate="2026-12-15" /> A TCO estimate converts each option into the same terms for the same workload, including the costs that do not appear on the compute bill.
+
+## What makes up the TCO of a Spark platform?
+
+| Component | What it covers | Notes |
+|---|---|---|
+| **Compute** | Virtual machines, containers or serverless units that run the driver and [executors](/wiki/Executor) | Billed per second on the services below, often with a minimum charge per run |
+| **Platform or service fee** | The managed service's own charge on top of the infrastructure | Some services add a fee to the instance price; others fold it into one unit |
+| **Software license** | The license for the engine | Apache Spark itself is under the Apache License 2.0<Ref name="lic" url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (apache/spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Storage** | [Object storage](/wiki/Object_storage) for tables, plus temporary, shuffle and log files | Usually billed by the storage provider, separately from Spark |
+| **Network transfer** | Reads across regions, zones or clouds, and NAT gateway processing | See [Egress costs](/wiki/Egress_costs) |
+| **Catalog and metadata** | The [data catalog](/wiki/Data_catalog) that tracks tables | Some catalogs are billed by objects stored and requests |
+| **Idle capacity** | Clusters left running between jobs, and executors held without work | Reduced by auto-termination and autoscaling |
+| **Operations staff** | Provisioning, security patches, monitoring, tuning and on-call support | Shifts between the provider and the user depending on how managed the service is |
+| **Upgrades and migration** | Moving jobs to new Spark versions and between platforms | See [Spark 3 to Spark 4 migration](/wiki/Spark_3_to_Spark_4_migration) |
+
+The cost of a single query, rather than of the whole platform, is covered in [Cost of a query](/wiki/Cost_of_a_query).
+
+## How do managed Spark services bill compute?
+
+Each provider's pricing page names a different billing unit. The table records the unit and granularity each page states; the rates themselves depend on region, edition and contract and are on the cited pages.
+
+| Service | Billing unit | Granularity | Billed separately |
+|---|---|---|---|
+| Amazon EMR on EC2 | An EMR price added to the Amazon EC2 instance price and, if used, the Amazon EBS volume price | Per second, one-minute minimum<Ref name="emr" /> | EC2 and EBS<Ref name="emr" /> |
+| Amazon EMR Serverless | Aggregate vCPU, memory and storage used by the application's workers, from when they are ready until they stop<Ref name="emr" /> | Per second, one-minute minimum<Ref name="emr" /> | |
+| AWS Glue (Spark jobs) | DPU-hours; one DPU provides 4 vCPU and 16 GB of memory<Ref name="glue" /> | Per second, with a one-minute minimum for Glue 2.0 and later<Ref name="glue" /> | S3 storage, requests and transfer; temporary and shuffle files in S3 are billed at S3 rates<Ref name="glue" /> |
+| Databricks | DBUs, "a normalized unit of processing power" whose consumption depends on compute resources used and data processed<Ref name="dbx" /> | Per second<Ref name="dbx" /> | On classic compute, the cloud provider's charges for instances in the customer's own cloud account<Ref name="dbx" /><Ref name="dbxarch" url="https://docs.databricks.com/aws/en/getting-started/overview" title="High-level architecture" publisher="Databricks" accessDate="2026-12-15" /> |
+| Google Cloud Managed Service for Apache Spark (formerly Dataproc), clusters | A management fee per vCPU of all cluster nodes | Per second, one-minute minimum<Ref name="gcp" url="https://cloud.google.com/dataproc/pricing" title="Managed Service for Apache Spark (formerly Dataproc) pricing" publisher="Google Cloud" accessDate="2026-12-15" /> | Compute Engine VMs and Persistent Disks, Cloud Storage, BigQuery storage and network egress<Ref name="gcp" /> |
+| Google Cloud Managed Service for Apache Spark, serverless | Data Compute Units (DCUs) converted from vCPU and memory, plus shuffle storage | Per second, one-minute minimum; a default minimum of 12 DCUs per batch or session<Ref name="gcp" /> | Cloud Storage, BigQuery storage and network egress<Ref name="gcp" /> |
+| Microsoft Fabric | Capacity units (CUs), set by the capacity SKU (F2 to F8192) | Azure F capacities are billed per second with a one-minute minimum and no commitment, with an optional yearly reservation<Ref name="fabric" url="https://learn.microsoft.com/en-us/fabric/enterprise/licenses" title="Understand Microsoft Fabric licenses and capacity" publisher="Microsoft" accessDate="2026-12-15" /> | |
+| Self-managed Apache Spark | No license fee for the Apache License 2.0 engine<Ref name="lic" /> | Whatever the infrastructure bills | All infrastructure, plus the operations staff |
+
+Billing minimums matter for short jobs. A job that runs for twenty seconds on a service with a one-minute minimum is billed for a minute, and on the Google Cloud serverless option a batch consumes at least 12 DCUs for its duration by default.<Ref name="gcp" /> AWS Glue allocates 10 DPUs to each Spark job by default.<Ref name="glue" />
+
+The Apache Spark version under each managed runtime also affects cost, because it decides which features a job can use and how much upgrade work lies ahead. [Spark Matrix](https://openlakehouse.io/spark-matrix) is an open dataset that compares Apache Spark features across managed Spark platforms, with each cell traced to the Apache Spark source or a vendor statement; its [comparison table](https://openlakehouse.io/spark-matrix/table) lists the Apache Spark base of each service's runtime.
+
+## Why do idle clusters add to Spark TCO?
+
+A cluster that stays up between jobs is billed for every second it runs, whether or not it does work. Managed services offer automatic shutdown for this case:
+
+- **Amazon EMR** auto-termination shuts a cluster down after a set idle time. The idle timeout defaults to 60 minutes, can be set from one minute to seven days, and is on by default for clusters created in the EMR console with release 6.4.0 or later.<Ref name="emrauto" url="https://docs.aws.amazon.com/emr/latest/ManagementGuide/emr-auto-termination-policy.html" title="Using an auto-termination policy for Amazon EMR cluster cleanup" publisher="Amazon Web Services" accessDate="2026-12-15" />
+- **Databricks** automatic termination stops a compute resource once the time since its last command exceeds the inactivity period set when it was created.<Ref name="dbxconf" url="https://docs.databricks.com/aws/en/compute/configure" title="Compute configuration reference" publisher="Databricks" accessDate="2026-12-15" />
+- **Serverless options** bill for resources consumed while a workload runs. Google Cloud's pricing page states that its serverless mode scales to zero so that idle capacity is not billed.<Ref name="gcp" />
+
+## How does autoscaling change the cost?
+
+Autoscaling adds and removes capacity while a workload runs, so the platform is not sized for its peak all the time.
+
+- In Apache Spark, [dynamic allocation](/wiki/Dynamic_allocation) lets an application give executors back when they are not used and request them again when tasks are pending. An executor is removed after it has been idle for longer than `spark.dynamicAllocation.executorIdleTimeout`.<Ref name="jobsched" url="https://spark.apache.org/docs/4.3.0/job-scheduling.html" title="Job Scheduling (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+- Databricks cluster autoscaling chooses a worker count between a set minimum and maximum. Its documentation notes that autoscaling is not available for spark-submit jobs and has limits when scaling down Structured Streaming workloads.<Ref name="dbxconf" />
+- EMR Serverless adds and removes workers within the minimum and maximum that a job specifies.<Ref name="emr" />
+
+Spare cloud capacity is another lever. Amazon EMR can use EC2 Spot Instances, which AWS sells at a discount from On-Demand prices.<Ref name="emr" /> On Databricks compute that uses spot instances, the first instance (the driver) is always on-demand and later instances are spot instances; the documentation advises an on-demand driver type so that the driver is not reclaimed.<Ref name="dbxconf" />
+
+## Storage, network and catalog costs
+
+Managed Spark services generally do not include the cost of the data they read. AWS Glue charges no extra storage fee for reading data from Amazon S3, but S3 storage, requests and data transfer are billed at standard S3 rates.<Ref name="glue" /> Google Cloud lists Cloud Storage, BigQuery storage and network egress as charges in both its cluster and serverless modes.<Ref name="gcp" /> The AWS Glue Data Catalog has a monthly fee for metadata storage and access, with the first million objects stored and the first million accesses free.<Ref name="glue" />
+
+Network transfer depends on where compute runs relative to the data. Reads from another region or cloud are usually charged, while same-region reads from object storage are usually not; see [Egress costs](/wiki/Egress_costs), [Data gravity](/wiki/Data_gravity) and [Multi-cloud Spark](/wiki/Multi-cloud_Spark).
+
+## Operations and staff costs
+
+The work of running Spark moves between the user and the provider depending on the service model. On self-managed Spark the user's team provisions clusters, applies patches, upgrades Spark and its connectors, sets up security and monitoring, and answers failures. A managed cluster service takes over provisioning and the software image, and a serverless service also takes over sizing and scaling. These hours are part of TCO even though no provider bills them; the trade-offs are covered in [Managed vs self-managed Spark](/wiki/Managed_vs_self-managed_Spark) and [Serverless vs classic Spark compute](/wiki/Serverless_vs_classic_Spark_compute).
+
+Upgrades are a recurring cost on every model. Apache Spark publishes a release cadence and support policy (see [Spark release cadence and support policy](/wiki/Spark_release_cadence_and_support_policy)), and managed runtimes have their own support windows, so jobs have to be moved to newer versions over time.
+
+## How to estimate the TCO of a Spark platform
+
+1. **Fix the workload.** Use the team's own jobs and data volumes, not a vendor's example; see [Benchmark (data systems)](</wiki/Benchmark_(data_systems)>) for how to read published results.
+2. **Convert every option to one unit.** Express each service's bill as cost per job run or per month for the same workload, including minimum charges and the separately billed infrastructure.
+3. **Add the costs outside compute.** Storage, transfer, catalog, monitoring and support plans.
+4. **Count idle time.** Measure how long clusters stay up without work, and what auto-termination and autoscaling would remove.
+5. **Count staff time.** Estimate the hours for operations, upgrades and incident response under each model.
+6. **Include exit costs.** Moving data and jobs off a platform later has a cost; see [Evaluating a Spark platform](/wiki/Evaluating_a_Spark_platform).
+
+## See also
+
+- [Cost of a query](/wiki/Cost_of_a_query)
+- [Egress costs](/wiki/Egress_costs)
+- [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services)
+- [Managed vs self-managed Spark](/wiki/Managed_vs_self-managed_Spark)
+- [Serverless vs classic Spark compute](/wiki/Serverless_vs_classic_Spark_compute)
+- [Evaluating a Spark platform](/wiki/Evaluating_a_Spark_platform)
+- [Spark Matrix](/wiki/Spark_Matrix) ([openlakehouse.io/spark-matrix](https://openlakehouse.io/spark-matrix))
+
+## References
+
+<References />

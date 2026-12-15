@@ -1,0 +1,98 @@
+---
+title: Apache Spark vs Trino
+description: Apache Spark is a general distributed engine for batch, SQL, streaming and machine learning through DataFrame APIs and SQL; Trino (and its predecessor Presto) is a distributed SQL query engine for analytics over data in place. Both read the same open table formats.
+categories: [Concepts, Query engines, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/index.md, cluster-overview.md, rdd-programming-guide.md, configuration.md, sql-distributed-sql-engine.md, sql-ref-ansi-compliance.md, streaming/index.md, LICENSE) and the Spark news page; the Trino 484 documentation (use cases, concepts, deployment, fault-tolerant execution, spill to disk, clients, CLI, Python UDFs, MERGE, Iceberg connector), the trinodb/trino LICENSE and the Trino rename announcement; ARCHITECTURE.md and the Presto on Spark page at the 0.300 tag of prestodb/presto
+infobox:
+  type: concept
+  field: Query engines
+  key_parts: Workloads, APIs, architecture, fault tolerance, memory, deployment, table formats
+  implementations: "[Apache Spark](/wiki/Apache_Spark), [Trino](/wiki/Trino), [Presto](/wiki/Presto)"
+  related: "[Query engine](/wiki/Query_engine), [MPP database](/wiki/MPP_database), [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing), [MapReduce vs Apache Spark](/wiki/MapReduce_vs_Apache_Spark)"
+navbox: true
+---
+
+**Apache Spark vs Trino** compares two open source distributed engines that are often run on the same data. [Apache Spark](/wiki/Apache_Spark) is a general engine for large-scale data processing, with DataFrame APIs in several languages, SQL, stream processing and machine learning;<Ref name="sdocs" url="https://spark.apache.org/docs/4.3.0/" title="Spark Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> [Trino](/wiki/Trino) is a distributed SQL query engine designed for analytics (OLAP) over data where it already lives.<Ref name="tuse" url="https://trino.io/docs/current/overview/use-cases.html" title="Use cases (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" /> The main differences are the programming interface (Spark offers APIs and SQL, Trino offers SQL), the default response to a failed worker (Spark retries tasks, Trino fails the query unless fault-tolerant execution is enabled) and the workloads each project documents. Both read and write [open table formats](/wiki/Open_table_format) such as [Apache Iceberg](/wiki/Apache_Iceberg), so in an [open lakehouse](/wiki/Open_lakehouse) they can share tables.
+
+## Spark vs Trino vs Presto
+
+Trino and [Presto](/wiki/Presto) share an origin. Presto was created at Facebook; in December 2020 the project led by its creators, PrestoSQL, was renamed Trino.<Ref name="rename" url="https://trino.io/blog/2020/12/27/announcing-trino.html" title="We're rebranding PrestoSQL as Trino" author="Martin Traverso, Dain Sundstrom, David Phillips" publisher="Trino Software Foundation" date="2020-12-27" accessDate="2026-12-15" /> PrestoDB continues as a separate project governed by the Presto Foundation, a member of the Linux Foundation, and describes itself as a distributed SQL query engine for interactive, ad hoc and large batch workloads.<Ref name="parch" url="https://github.com/prestodb/presto/blob/0.300/ARCHITECTURE.md" title="PrestoDB: Mission and Architecture (ARCHITECTURE.md at 0.300)" publisher="prestodb/presto repository" accessDate="2026-12-15" /> Most of this page uses Trino's documentation; where Presto differs, it says so.
+
+## Comparison
+
+| | Apache Spark 4.3 | Trino 484 |
+|---|---|---|
+| **What it is** | Unified analytics engine with high-level APIs in Java, Scala, Python and R<Ref name="sdocs" /> | Distributed SQL query engine; not a general-purpose relational database and not designed for online transaction processing<Ref name="tuse" /> |
+| **Interfaces** | DataFrame and Dataset APIs, SQL, [Spark Connect](/wiki/Spark_Connect) clients; a Thrift JDBC/ODBC server for SQL clients<Ref name="sdocs" /><Ref name="thrift" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-distributed-sql-engine.md" title="Distributed SQL Engine (docs/sql-distributed-sql-engine.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | SQL, submitted by clients; the project maintains JDBC, Go, JavaScript, Python and C# drivers and a command line interface<Ref name="tclient" url="https://trino.io/docs/current/client.html" title="Clients (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" /> |
+| **User code** | Scala, Java and Python functions and UDFs; see [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>) | SQL routines and Python UDFs declared with `LANGUAGE PYTHON`<Ref name="tpy" url="https://trino.io/docs/current/udf/python.html" title="Python user-defined functions (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" /> |
+| **Stream processing** | [Structured Streaming](/wiki/Structured_Streaming), built on the Spark SQL engine<Ref name="ss" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/index.md" title="Structured Streaming Programming Guide (docs/streaming/index.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Not among the documented use cases, which are data warehousing and analytics<Ref name="tuse" /> |
+| **Processes** | A [driver](</wiki/Driver_(Apache_Spark)>) per application and [executors](/wiki/Executor) that live for the application<Ref name="cluster" url="https://github.com/apache/spark/blob/v4.3.0/docs/cluster-overview.md" title="Cluster Mode Overview (docs/cluster-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | A long-running coordinator that parses, plans and schedules, and workers that run tasks; one coordinator per installation<Ref name="tcon" url="https://trino.io/docs/current/overview/concepts.html" title="Trino concepts (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" /> |
+| **Cluster managers** | Standalone, Hadoop YARN, Kubernetes; local mode on one machine<Ref name="sdocs" /> | Runs as its own servers, from a tarball, a Docker image or a Helm chart on Kubernetes<Ref name="tdeploy" url="https://trino.io/docs/current/installation/deployment.html" title="Deploying Trino (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" /> |
+| **Data between stages** | [Shuffle](/wiki/Shuffle) files written to local disk<Ref name="rdd" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Exchanges: tasks write to output buffers that tasks in the next stage read<Ref name="tcon" /> |
+| **Worker failure** | Failed tasks are retried (`spark.task.maxFailures`, default 4) and lost partitions recomputed from lineage<Ref name="conf" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="rdd" /> | The query fails by default; fault-tolerant execution (`retry-policy` of `QUERY` or `TASK`) is off by default<Ref name="fte" url="https://trino.io/docs/current/admin/fault-tolerant-execution.html" title="Fault-tolerant execution (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" /> |
+| **Memory pressure** | Spills shuffle and aggregation data to disk<Ref name="rdd" /> | Kills queries over `query_max_memory` or `query_max_memory_per_node` by default; spill to disk is legacy<Ref name="spill" url="https://trino.io/docs/current/admin/spill.html" title="Spill to disk (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" /> |
+| **SQL dialect** | ANSI mode on by default (`spark.sql.ansi.enabled` is `true`)<Ref name="ansi" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-ref-ansi-compliance.md" title="ANSI Compliance (docs/sql-ref-ansi-compliance.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Trino SQL; `MERGE` and other writes where the connector supports them<Ref name="merge" url="https://trino.io/docs/current/sql/merge.html" title="MERGE (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" /> |
+| **Data sources** | Data source API and table format packages; any Hadoop InputFormat<Ref name="rdd" /> | [Connectors](/wiki/Trino_connectors), one per catalog, to lakes, relational databases and other systems<Ref name="tcon" /><Ref name="tuse" /> |
+| **Java** | Java 17, 21 or 25<Ref name="sdocs" /> | Java 25 (25.0.1 or later)<Ref name="tdeploy" /> |
+| **License** | Apache License 2.0<Ref name="slic" url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (apache/spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Apache License 2.0<Ref name="tlic" url="https://github.com/trinodb/trino/blob/master/LICENSE" title="LICENSE (trinodb/trino)" publisher="GitHub" accessDate="2026-12-15" /> |
+
+## How they differ in architecture
+
+Spark starts a set of processes for each application. The driver holds the `SparkContext`, asks a cluster manager for executors, and sends them tasks; each application gets its own executors, which stay up for its whole life and are not shared with other applications.<Ref name="cluster" /> Between stages, Spark writes shuffle data to files on local disk, and it keeps those files until the RDDs that use them are no longer referenced, so that lost work can be recomputed without redoing the shuffle.<Ref name="rdd" />
+
+Trino runs as a standing cluster. Every installation has one coordinator, which parses statements, plans queries and manages workers, and one or more workers, which fetch data from connectors and exchange intermediate data with each other. Clients connect to the coordinator to submit statements.<Ref name="tcon" /> A query is split into a tree of stages, each implemented as tasks on workers, and exchanges carry data between stages.<Ref name="tcon" />
+
+The two designs lead to different failure behavior. In Spark, a task that fails is retried, by default until it has failed four times in a row,<Ref name="conf" /> and a lost partition can be rebuilt from its lineage.<Ref name="rdd" /> In Trino, a node that fails or lacks resources makes the query fail by default; the documentation notes that longer queries are more exposed to this. Fault-tolerant execution, turned on with `retry-policy`, retries whole queries (`QUERY`) or individual tasks (`TASK`, which needs an exchange manager that spools intermediate data to storage), and only some connectors support it, among them the Hive, Iceberg and Delta Lake connectors.<Ref name="fte" />
+
+Memory follows the same pattern. Spark spills data structures for shuffles and aggregations to disk when they do not fit in memory.<Ref name="rdd" /> Trino kills a query whose memory exceeds `query_max_memory` or `query_max_memory_per_node` by default; it has a spill-to-disk mechanism, but the documentation calls it legacy and points to fault-tolerant execution with the `TASK` policy instead.<Ref name="spill" />
+
+## When each is used
+
+The Trino documentation describes Trino as designed for data warehousing and analytics: data analysis, aggregation of large amounts of data and reporting. It was built as an alternative to tools such as Hive or Pig that ran SQL as pipelines of MapReduce jobs, and it can query relational databases and other systems as well as data lakes.<Ref name="tuse" /> It is not a replacement for transactional databases such as MySQL, PostgreSQL or Oracle.<Ref name="tuse" />
+
+The Spark documentation describes a broader scope: SQL and structured data processing, the pandas API on Spark, MLlib for machine learning and Structured Streaming for incremental and stream processing, all on one engine.<Ref name="sdocs" /> Spark can also serve SQL to JDBC and ODBC clients through its Thrift server, which corresponds to HiveServer2; see [Spark Thrift Server](/wiki/Spark_Thrift_Server).<Ref name="thrift" />
+
+Because both connect to the same catalogs and table formats, the two can run side by side on one lakehouse, for example with Spark writing tables in pipelines and Trino serving SQL queries on them. Trino's Iceberg connector, for example, has read and write access to Iceberg tables and supports table spec versions 1 and 2, with version 3 experimental.<Ref name="ticeberg" url="https://trino.io/docs/current/connector/iceberg.html" title="Iceberg connector (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" />
+
+## Presto on Spark
+
+PrestoDB can use Spark as its execution engine. The Presto on Spark mode runs a Presto query as a Spark application started with `spark-submit`; the Presto documentation describes it as meant for queries that need thousands of nodes or tens to hundreds of terabytes of memory, and lists resource isolation, fine-grained resource management and a materialized exchange among what Spark adds.<Ref name="pos" url="https://github.com/prestodb/presto/blob/0.300/presto-docs/src/main/sphinx/admin/spark.rst" title="Presto on Spark (presto-docs at 0.300)" publisher="prestodb/presto repository" accessDate="2026-12-15" /> For large batch queries in Trino, the documentation recommends fault-tolerant execution with the `TASK` retry policy, so that a failure retries a task rather than the whole query.<Ref name="fte" />
+
+## Example
+
+The same aggregation over an Iceberg table, run through each engine. Both use the catalog configured on their side (`iceberg` in Trino, `lake` in Spark); the table and its location are shared.
+
+```bash
+trino --server https://trino.example.com --catalog iceberg --schema sales \
+  --execute 'SELECT order_date, sum(amount) AS revenue FROM orders GROUP BY order_date'
+```
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.getOrCreate()
+spark.sql("""
+    SELECT order_date, sum(amount) AS revenue
+    FROM lake.sales.orders
+    GROUP BY order_date
+""").show()
+```
+
+The Trino command line options `--server`, `--catalog`, `--schema` and `--execute` are documented in the Trino CLI reference.<Ref name="tcli" url="https://trino.io/docs/current/client/cli.html" title="Command line interface (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" />
+
+## See also
+
+- [Apache Spark](/wiki/Apache_Spark)
+- [Trino](/wiki/Trino)
+- [Presto](/wiki/Presto)
+- [Trino connectors](/wiki/Trino_connectors)
+- [MapReduce vs Apache Spark](/wiki/MapReduce_vs_Apache_Spark)
+- [When to use Apache Spark](/wiki/When_to_use_Apache_Spark)
+- [Limitations of Apache Spark](/wiki/Limitations_of_Apache_Spark)
+- [Query engine](/wiki/Query_engine)
+
+## References
+
+<References />

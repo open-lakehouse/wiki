@@ -1,0 +1,98 @@
+---
+title: Reading Delta Lake from Trino and DuckDB
+description: Trino reads Delta Lake tables through its delta_lake connector, with tables registered in a Hive metastore or AWS Glue; DuckDB reads them with its delta extension, by path with delta_scan or ATTACH. Each reads only tables whose reader features it implements.
+categories: [Table formats, Query engines, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: "the Trino 484 Delta Lake connector documentation and, at Trino tag 484, plugin/trino-delta-lake DeltaLakeMetadata.java and DeltaLakeTableFeatures.java; the DuckDB 2.0 delta extension documentation; the trinodb/trino and duckdb/duckdb GitHub releases lists; Delta Lake PROTOCOL.md at tag v4.5.0"
+infobox:
+  type: concept
+  also_known_as: Querying Delta tables outside Spark, Trino cannot read Delta
+  field: "[Delta Lake](/wiki/Delta_Lake); [query engines](/wiki/Category:Query_engines)"
+  key_parts: "Trino delta_lake connector, metastore registration, register_table; DuckDB delta extension, delta_scan, ATTACH ... (TYPE delta); supported reader features"
+  related: "[Delta Lake protocol versions](/wiki/Delta_Lake_protocol_versions), [Delta table features](/wiki/Delta_table_features), [Delta Kernel](/wiki/Delta_Kernel), [Trino connectors](/wiki/Trino_connectors)"
+navbox: true
+dyk: "[Trino](/wiki/Trino) 484 skips a [Delta Lake](/wiki/Delta_Lake) table whose reader features it does not support, so the table is reported as if it did not exist"
+---
+
+**Reading Delta Lake from Trino and DuckDB** means querying [Delta Lake](/wiki/Delta_Lake) tables from two engines other than Apache Spark. [Trino](/wiki/Trino) uses its `delta_lake` connector and finds tables through a Hive metastore or AWS Glue, reading the Delta transaction log directly.<Ref name="trino" url="https://trino.io/docs/current/connector/delta-lake.html" title="Delta Lake connector (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-15" /> [DuckDB](/wiki/DuckDB) uses its `delta` extension, built on the [Delta Kernel](/wiki/Delta_Kernel), and reads a table by its storage path with `delta_scan` or `ATTACH ... (TYPE delta)`.<Ref name="duckdb" url="https://duckdb.org/docs/2.0/core_extensions/delta.html" title="Delta Extension (DuckDB 2.0 documentation)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> Either engine reads a table only if it implements every reader feature in the table's protocol, which is the usual reason a table written by a recent Spark job cannot be read. This page covers Trino 484 and DuckDB 2.0, the latest releases on the day it was checked.<Ref name="trinorel" url="https://github.com/trinodb/trino/releases" title="Releases (trinodb/trino)" publisher="Trino Software Foundation (GitHub)" accessDate="2026-12-15" /><Ref name="duckrel" url="https://github.com/duckdb/duckdb/releases" title="Releases (duckdb/duckdb)" publisher="DuckDB Foundation (GitHub)" accessDate="2026-12-15" />
+
+## Differences between the two
+
+| | Trino 484 `delta_lake` connector | DuckDB 2.0 `delta` extension |
+|---|---|---|
+| **How a table is found** | Through a metastore: a Hive metastore service or AWS Glue is required<Ref name="trino" /> | By path (`delta_scan('s3://...')`) or `ATTACH 'path' AS t (TYPE delta)`; no metastore<Ref name="duckdb" /> |
+| **Storage** | S3, Azure Storage, Google Cloud Storage and HDFS<Ref name="trino" /> | Local files, S3, Azure Blob Storage and GCS, with DuckDB secrets for credentials<Ref name="duckdb" /> |
+| **Documented read support** | `columnMapping`, `deletionVectors`, `timestampNtz`, `typeWidening`, `typeWidening-preview`, `vacuumProtocolCheck`, `v2Checkpoint`, `variantType`, `variantType-preview`<Ref name="trinofeat" url="https://github.com/trinodb/trino/blob/484/plugin/trino-delta-lake/src/main/java/io/trino/plugin/deltalake/transactionlog/DeltaLakeTableFeatures.java" title="DeltaLakeTableFeatures.java (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" /> | Deletion vectors, column mapping in name and id mode, time travel; tables with interval, geometry or geography columns cannot be read<Ref name="duckdb" /> |
+| **Highest reader version** | 3<Ref name="trinometa" url="https://github.com/trinodb/trino/blob/484/plugin/trino-delta-lake/src/main/java/io/trino/plugin/deltalake/DeltaLakeMetadata.java" title="DeltaLakeMetadata.java (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" /> | Not stated in the documentation |
+| **Time travel** | `FOR VERSION AS OF`, `FOR TIMESTAMP AS OF`<Ref name="trino" /> | `AT (VERSION => n)`, `AT (TIMESTAMP => ...)`, or `version` and `timestamp` parameters of `delta_scan`<Ref name="duckdb" /> |
+| **Writes** | Yes, with its own configuration and limits<Ref name="trino" /> | `CREATE TABLE`, `CREATE TABLE ... AS SELECT`, `COPY ... (FORMAT delta)` and blind appends; no `UPDATE`, `DELETE` or `MERGE INTO`<Ref name="duckdb" /> |
+| **Catalog-managed tables** | Not in the documented features list<Ref name="trino" /> | Reading from storage fails; the table is read through its catalog, such as with the `unity_catalog` extension<Ref name="duckdb" /> |
+
+## How to query Delta Lake from Trino
+
+A Trino catalog file names the connector and a metastore, and enables one file system; for S3 the property is `fs.s3.enabled`:<Ref name="trino" /><Ref name="trinos3" url="https://trino.io/docs/current/object-storage/file-system-s3.html" title="S3 file system support (Trino 484 Documentation)" publisher="Trino Software Foundation" accessDate="2026-12-15" />
+
+```properties
+# etc/catalog/delta.properties
+connector.name=delta_lake
+hive.metastore.uri=thrift://metastore.example.net:9083
+fs.s3.enabled=true
+```
+
+With AWS Glue, `hive.metastore=glue` replaces the `hive.metastore.uri` line.<Ref name="trino" /> The connector recognizes Delta Lake tables created in the metastore by the Databricks runtime. A table that exists only in storage is registered with `register_table`, which is disabled unless `delta.register-table-procedure.enabled=true` is set in the catalog file:<Ref name="trino" />
+
+```sql
+CALL delta.system.register_table(
+  schema_name    => 'sales',
+  table_name     => 'orders',
+  table_location => 's3://bucket/warehouse/sales/orders');
+
+SELECT count(*) FROM delta.sales.orders;
+SELECT * FROM delta.sales.orders FOR VERSION AS OF 3;
+```
+
+The schema is read from the transaction log, so changes made by other engines are picked up automatically.<Ref name="trino" />
+
+## How to query Delta Lake from DuckDB
+
+The extension is loaded automatically on first use, or explicitly with `INSTALL AND LOAD delta;`.<Ref name="duckdb" />
+
+```sql
+-- Read by path
+SELECT * FROM delta_scan('s3://bucket/warehouse/sales/orders');
+
+-- Or attach the table as a database
+CREATE SECRET (TYPE s3, PROVIDER credential_chain);
+ATTACH 's3://bucket/warehouse/sales/orders' AS orders (TYPE delta);
+SELECT count(*) FROM orders;
+SELECT * FROM orders AT (VERSION => 5);
+```
+
+`ATTACH` does not check that the path holds a Delta table: a mistyped path attaches as an empty database and fails only on the first read.<Ref name="duckdb" /> The extension is available for Linux (x86_64 and ARM64), macOS (Intel and Apple silicon) and Windows on AMD64.<Ref name="duckdb" />
+
+## Why Trino cannot read a Delta table
+
+When Trino loads a Delta table, it checks the protocol first. If `minReaderVersion` is above 3, or the table lists a reader feature outside Trino's supported set, the connector does not return the table, so the query fails as if the table did not exist. The reason is written to the log only at debug level.<Ref name="trinometa" /><Ref name="trinofeat" /> Writes that need an unsupported writer feature fail with "Unsupported writer features".<Ref name="trinometa" />
+
+| Symptom in Trino | Likely cause | Check |
+|---|---|---|
+| Table does not exist, but Spark reads it | Unsupported reader version or reader feature | `DESCRIBE DETAIL` in Spark: `minReaderVersion` and `tableFeatures`; see [Delta Lake protocol versions](/wiki/Delta_Lake_protocol_versions) |
+| Table does not exist, and only files are present | The table is not in the metastore | `register_table`<Ref name="trino" /> |
+| Non-Delta tables in the metastore are not shown | The connector shows only Delta Lake tables<Ref name="trino" /> | Those tables are read through another connector, such as Hive or Iceberg |
+
+A reader feature is added when a writer enables it; the Delta protocol requires readers to implement every feature listed in `readerFeatures`.<Ref name="proto" url="https://github.com/delta-io/delta/blob/v4.5.0/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> Where the feature can be dropped, `ALTER TABLE ... DROP FEATURE` in Delta Lake for Spark restores compatibility; see [Delta Lake protocol versions](/wiki/Delta_Lake_protocol_versions).
+
+## See also
+
+- [Delta Lake protocol versions](/wiki/Delta_Lake_protocol_versions)
+- [Delta table features](/wiki/Delta_table_features)
+- [Delta Kernel](/wiki/Delta_Kernel)
+- [Delta-rs](/wiki/Delta-rs)
+- [Trino connectors](/wiki/Trino_connectors)
+- [DuckDB](/wiki/DuckDB)
+- [Iceberg table not found errors](/wiki/Iceberg_table_not_found_errors)
+
+## References
+
+<References />

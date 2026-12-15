@@ -1,0 +1,96 @@
+---
+title: Delta Lake protocol versions
+description: Delta Lake protocol versions are the minReaderVersion and minWriterVersion numbers in a Delta table's protocol action. A protocol version mismatch happens when a client supports lower versions, or fewer table features, than the table requires, and the client then refuses to read or write the table.
+categories: [Concepts, Table formats]
+verified:
+  date: "2026-12-15"
+  against: "PROTOCOL.md, docs/src/content/docs/versioning.mdx, delta-drop-feature.mdx, delta-deletion-vectors.mdx, table-properties.mdx and delta-utility/index.mdx, spark/src/main/resources/error/delta-error-classes.json and DescribeDeltaDetailsCommand.scala at tag v4.5.0 of delta-io/delta; plugin/trino-delta-lake DeltaLakeMetadata.java and DeltaLakeTableFeatures.java at Trino tag 484"
+infobox:
+  type: concept
+  also_known_as: Delta protocol version mismatch, minReaderVersion and minWriterVersion
+  field: "[Delta Lake](/wiki/Delta_Lake)"
+  key_parts: "minReaderVersion, minWriterVersion, readerFeatures (reader version 3), writerFeatures (writer version 7), DESCRIBE DETAIL, DROP FEATURE"
+  related: "[Delta table features](/wiki/Delta_table_features), [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log), [Reading Delta Lake from Trino and DuckDB](/wiki/Reading_Delta_Lake_from_Trino_and_DuckDB)"
+navbox: true
+---
+
+**Delta Lake protocol versions** are the two integers, `minReaderVersion` and `minWriterVersion`, in the `protocol` action of a [Delta Lake](/wiki/Delta_Lake) table's [transaction log](/wiki/Delta_Lake_transaction_log), which state the protocol a client must support to read or write the table. A **protocol version mismatch** happens when a client supports lower versions, or does not implement every [table feature](/wiki/Delta_table_features) the table lists, and the client then refuses the table; in Delta Lake for Apache Spark the errors are `DELTA_INVALID_PROTOCOL_VERSION` and `DELTA_UNSUPPORTED_FEATURES_FOR_READ` or `..._FOR_WRITE`.<Ref name="versioning" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/versioning.mdx" title="How does Delta Lake manage feature compatibility? (docs at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /><Ref name="errors" url="https://github.com/delta-io/delta/blob/v4.5.0/spark/src/main/resources/error/delta-error-classes.json" title="delta-error-classes.json (v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> The usual cause is that a newer writer enabled a feature, such as [deletion vectors](/wiki/Deletion_vector) or [column mapping](/wiki/Delta_column_mapping), which upgraded the protocol beyond what an older reader supports. The fixes are to upgrade the client, or to drop the feature where Delta allows it.
+
+## How protocol versions work
+
+Every table has one current `protocol` action. Readers check `minReaderVersion` and writers check `minWriterVersion`; a writer must also satisfy the reader requirements, because it reads the table's state before writing.<Ref name="proto" url="https://github.com/delta-io/delta/blob/v4.5.0/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> Up to reader version 2 and writer version 6, each version is a bundle that includes the features of all lower versions. Reader version 3 and writer version 7 replace bundles with named table features: the table lists `readerFeatures` and `writerFeatures`, and a client must implement every name listed.<Ref name="versioning" /><Ref name="proto" />
+
+Table properties set the defaults for a new table: `delta.minReaderVersion` defaults to 1 and `delta.minWriterVersion` to 2.<Ref name="props" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/table-properties.mdx" title="Delta table properties reference (docs at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />
+
+## Which features need which versions?
+
+| Feature | `minWriterVersion` | `minReaderVersion` | Needs readers to upgrade? |
+|---|---|---|---|
+| Basic functionality | 2 | 1 | No |
+| `CHECK` constraints | 3 | 1 | No |
+| Change data feed, generated columns | 4 | 1 | No |
+| Column mapping | 5 | 2 | Yes |
+| Identity columns | 6 | 1 | No |
+| Deletion vectors | 7 | 3 | Yes |
+| Timestamp without time zone | 7 | 3 | Yes |
+| V2 checkpoints | 7 | 3 | Yes |
+| Vacuum protocol check | 7 | 3 | Yes |
+| Type widening | 7 | 3 | Yes |
+| Variant type | 7 | 3 | Yes |
+
+The versions are from the Delta Lake documentation's table of features by protocol version.<Ref name="versioning" /> A feature with reader version 1 is a writer-only feature: tools that only read the table are not affected by it.<Ref name="versioning" />
+
+## What a protocol mismatch looks like
+
+| Client | What happens |
+|---|---|
+| Delta Lake for Spark, version too low | `DELTA_INVALID_PROTOCOL_VERSION`: the table "requires reader version ... and writer version ..., but Delta Lake ... supports reader versions ... and writer versions ... Please upgrade to a newer release."<Ref name="errors" /> |
+| Delta Lake for Spark, unknown feature | `DELTA_UNSUPPORTED_FEATURES_FOR_READ` or `DELTA_UNSUPPORTED_FEATURES_FOR_WRITE`, naming the unsupported reader or writer features<Ref name="errors" /> |
+| [Trino](/wiki/Trino) 484 | A table with `minReaderVersion` above 3, or with a reader feature Trino does not implement, is skipped, so it is reported as if it did not exist; the reason is logged only at debug level. A write that needs an unsupported writer feature fails with "Unsupported writer features"<Ref name="trinometa" url="https://github.com/trinodb/trino/blob/484/plugin/trino-delta-lake/src/main/java/io/trino/plugin/deltalake/DeltaLakeMetadata.java" title="DeltaLakeMetadata.java (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" /> |
+
+With Trino, a protocol mismatch can therefore surface as a missing table rather than as a protocol error. The features Trino supports are listed in [Reading Delta Lake from Trino and DuckDB](/wiki/Reading_Delta_Lake_from_Trino_and_DuckDB).
+
+## How to check a table's protocol
+
+`DESCRIBE DETAIL` returns the table's `minReaderVersion` and `minWriterVersion`; in Delta Lake 4.5.0 its output also has a `tableFeatures` column.<Ref name="utility" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-utility/index.mdx" title="Table utility commands (docs at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /><Ref name="detail" url="https://github.com/delta-io/delta/blob/v4.5.0/spark/src/main/scala/org/apache/spark/sql/delta/commands/DescribeDeltaDetailsCommand.scala" title="DescribeDeltaDetailsCommand.scala (v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> `DESCRIBE HISTORY` shows which commit changed the protocol.
+
+```sql
+-- One row; the columns include minReaderVersion, minWriterVersion and tableFeatures
+DESCRIBE DETAIL sales.orders;
+```
+
+The raw `protocol` action can also be read from the newest JSON commit or checkpoint under `_delta_log/`.<Ref name="proto" />
+
+## How to fix a protocol version mismatch
+
+| Option | When it applies | Cost |
+|---|---|---|
+| Upgrade the client | A newer release of the client supports the versions or features | None for the table |
+| Drop the feature | The feature is one of those `DROP FEATURE` can remove | Rewrites files as needed and adds protected checkpoints |
+| Drop the feature with `TRUNCATE HISTORY` | The client also lacks `checkpointProtection` | Removes table history older than 24 hours; two runs at least 24 hours apart |
+| Do not enable the feature | Planning a table shared with other clients | The feature's benefits are not available |
+
+Protocol upgrades cannot be undone by lowering the version numbers; Delta's error for that is `DELTA_INVALID_PROTOCOL_DOWNGRADE`, and the documentation calls upgrades irreversible.<Ref name="errors" /><Ref name="versioning" /> Dropping a feature is the supported way back. From Delta Lake 4.0.0, `ALTER TABLE ... DROP FEATURE` can drop `deletionVectors`, `typeWidening-preview`, `typeWidening`, `v2Checkpoint`, `columnMapping`, `vacuumProtocolCheck`, `checkConstraints`, `inCommitTimestamp` and `checkpointProtection`; no other feature can be dropped.<Ref name="drop" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-drop-feature.mdx" title="Drop Delta table features (docs at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />
+
+```sql
+ALTER TABLE sales.orders DROP FEATURE deletionVectors;
+```
+
+The command disables the feature's table properties, rewrites data files as needed, writes protected checkpoints, adds the writer feature `checkpointProtection`, and lowers the protocol to the lowest versions that cover the remaining features.<Ref name="drop" /> Clients that do not support `checkpointProtection` can still read the table, but to write it they need the table fully downgraded with `DROP FEATURE ... TRUNCATE HISTORY`. That form runs twice, at least 24 hours apart, and removes table history and time travel older than 24 hours.<Ref name="drop" />
+
+## Avoiding a mismatch
+
+Enabling a feature is what upgrades the protocol. The deletion vectors documentation states that `ALTER TABLE ... SET TBLPROPERTIES ('delta.enableDeletionVectors' = true)` upgrades the protocol and makes the table unreadable by clients that do not support deletion vectors.<Ref name="dv" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-deletion-vectors.mdx" title="What are deletion vectors? (docs at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> The versioning documentation advises using the lowest protocol versions that support the features a table needs, and checking that all tools reading the table support the new protocol before upgrading it.<Ref name="versioning" />
+
+## See also
+
+- [Delta table features](/wiki/Delta_table_features)
+- [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log)
+- [Deletion vector](/wiki/Deletion_vector)
+- [Delta column mapping](/wiki/Delta_column_mapping)
+- [Reading Delta Lake from Trino and DuckDB](/wiki/Reading_Delta_Lake_from_Trino_and_DuckDB)
+- [Recovering a Delta table after a failed write](/wiki/Recovering_a_Delta_table_after_a_failed_write)
+
+## References
+
+<References />

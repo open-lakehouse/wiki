@@ -1,0 +1,130 @@
+---
+title: Scaling Python ETL
+description: Scaling Python ETL means running extract, transform and load code written in Python on more data than one process handles, by moving from in-memory libraries to out-of-core engines on one machine or to distributed engines such as PySpark, Dask, Ray Data and Daft.
+categories: [Concepts, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: the Apache Spark FAQ; the PySpark 4.3.0 pages "Apache Arrow in PySpark", "Python User-defined Table Functions and UDFs", "Debugging PySpark" and "Pandas API on Spark best practices"; the Spark 4.3.0 SQL performance tuning guide; the Polars streaming user guide; the Dask DataFrame best practices; the Ray Data overview; and the Daft distributed and Ray runner guides
+infobox:
+  type: concept
+  field: Data engineering
+  key_parts: Out-of-core execution, partitioning, distributed execution, vectorized UDFs, Apache Arrow
+  implementations: "[PySpark](/wiki/Apache_Spark), [Pandas API on Spark](/wiki/Pandas_API_on_Spark), [Polars](/wiki/Polars), [Dask](/wiki/Dask), [Ray Data](/wiki/Ray_Data), [Daft](/wiki/Daft)"
+  related: "[Python ETL frameworks](/wiki/Python_ETL_frameworks), [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing), [Pandas UDF](/wiki/Pandas_UDF)"
+navbox: true
+---
+
+**Scaling Python ETL** means running extract, transform and load code written in Python on more data than one Python process can hold or process in time. The usual path has three steps: an in-memory library such as pandas, then an engine on one machine that processes data in batches larger than memory, such as [Polars](/wiki/Polars) with its streaming engine, then a distributed engine that splits the data into partitions across a cluster, such as PySpark, [Dask](/wiki/Dask), [Ray Data](/wiki/Ray_Data) or [Daft](/wiki/Daft). At each step, Python describes the work while a compiled engine moves most of the data, and a common cost is data that must cross into Python code row by row.
+
+## How Python ETL scales
+
+A Python program that loads a whole table into a pandas DataFrame is limited by the memory and cores of one machine. Engines scale past that limit in two ways.
+
+- **Out of core on one machine.** The engine reads and processes the data in batches, so the dataset does not have to fit in memory. Polars' streaming engine works this way: it executes a lazy query in batches to process datasets that do not fit in memory.<Ref name="polars" url="https://docs.pola.rs/user-guide/concepts/streaming/" title="Streaming" publisher="Polars user guide" accessDate="2026-12-15" />
+- **Distributed across machines.** The engine splits the data into [partitions](/wiki/Partition) and runs tasks on many workers. A Dask DataFrame, for example, is made of many pandas DataFrames, one per partition.<Ref name="dask" url="https://docs.dask.org/en/stable/dataframe-best-practices.html" title="Dask DataFrame Best Practices" publisher="Dask" accessDate="2026-12-15" />
+
+Distribution has costs of its own, such as [shuffles](/wiki/Shuffle) and scheduling overhead. The Dask documentation says that when data fits in memory, pandas can often be faster and easier to use than Dask DataFrame, and suggests switching back to pandas once a computation has reduced the data to a manageable size.<Ref name="dask" /> See [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing).
+
+## Engines compared
+
+| Engine | Where it runs | How it scales | Python API |
+|---|---|---|---|
+| [Polars](/wiki/Polars) | One machine | Streaming engine in batches; operations not implemented for streaming fall back to the in-memory engine<Ref name="polars" /> | Polars DataFrame and lazy API |
+| PySpark ([Apache Spark](/wiki/Apache_Spark)) | One machine or a cluster | Partitioned, distributed execution; operators spill to disk when data does not fit in memory<Ref name="faq" url="https://spark.apache.org/faq.html" title="Apache Spark FAQ" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | DataFrame API, Spark SQL, [Pandas API on Spark](/wiki/Pandas_API_on_Spark) |
+| [Dask](/wiki/Dask) | One machine or a cluster | A DataFrame split into many pandas DataFrames<Ref name="dask" /> | pandas-like DataFrame |
+| [Ray Data](/wiki/Ray_Data) | One machine or a cluster | A streaming execution engine across clusters of CPU and GPU machines<Ref name="ray" url="https://docs.ray.io/en/latest/data/data.html" title="Ray Data: Scalable Data Processing for AI Workloads" publisher="Ray documentation" accessDate="2026-12-15" /> | Dataset API, aimed at batch inference, preprocessing and ML training data loading<Ref name="ray" /> |
+| [Daft](/wiki/Daft) | One machine or a cluster | A local native runner by default; distributed on Ray or Kubernetes<Ref name="daftdist" url="https://docs.daft.ai/en/stable/distributed/" title="Distributed Computing" publisher="Daft documentation" accessDate="2026-12-15" /> | DataFrame |
+
+### At very large scale
+
+The Apache Spark FAQ states that Spark has been shown to work well up to petabytes of data, that it has been used to sort 1 PB, and that several production workloads use Spark for ETL and data analysis on petabytes of data. The same FAQ states that the largest cluster known to the project has 8,000 nodes.<Ref name="faq" /> These are the project's own statements, not independent benchmarks. The other engines' documentation fetched for this page does not make comparable claims about data size.
+
+## Keeping data out of Python
+
+In engines with a compiled core, the Python code usually only builds a query plan. The cost rises when each row must be handed to a Python function.
+
+In PySpark, the driver talks to the JVM through Py4J, and Python worker processes on the executors are launched only when Python native functions or data must be handled, for example for pandas UDFs or RDD APIs.<Ref name="debug" url="https://spark.apache.org/docs/4.3.0/api/python/development/debugging.html" title="Debugging PySpark (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A transformation written with built-in DataFrame functions or SQL therefore runs without a Python worker, while a [user-defined function](</wiki/User-defined_function_(Spark)>) moves data between the JVM and Python.
+
+The PySpark documentation lists three ways to run custom Python logic:
+
+| Kind | How data reaches Python | Notes |
+|---|---|---|
+| Pickled Python UDF | One row at a time, serialized with cloudpickle | The PySpark guide says these meet performance bottlenecks with large inputs and outputs<Ref name="udf" url="https://spark.apache.org/docs/4.3.0/api/python/user_guide/udfandudtf.html" title="Python User-defined Table Functions (UDTFs) and UDFs (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| [Arrow-optimized Python UDF](/wiki/Arrow-optimized_Python_UDF) | One row at a time in the function, but moved as Apache Arrow batches | Enabled by default for regular Python UDFs since Spark 4.2; `spark.sql.execution.pythonUDF.arrow.enabled` turns it off<Ref name="arrow" url="https://spark.apache.org/docs/4.3.0/api/python/tutorial/sql/arrow_pandas.html" title="Apache Arrow in PySpark (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| [Pandas UDF](/wiki/Pandas_UDF) | Batches of rows as pandas Series or DataFrames, moved as Arrow data | Vectorized; batches hold at most `spark.sql.execution.arrow.maxRecordsPerBatch` rows, 10,000 by default<Ref name="arrow" /> |
+
+Grouped operations need care: `applyInPandas` loads all data for a group into memory before calling the function, and the batch-size setting does not apply to groups.<Ref name="arrow" /> `DataFrame.toPandas()` collects every row to the driver even with Arrow, so it suits only small results.<Ref name="arrow" />
+
+## Partitioning and shuffles
+
+Partition size and the number of shuffles decide much of a distributed job's cost.
+
+- **Partition size.** Dask suggests partitions of about 100 MB and repartitioning after heavy filtering, because each task adds scheduler overhead.<Ref name="dask" /> Spark packs at most 128 MB into a partition when reading files (`spark.sql.files.maxPartitionBytes`) and uses 200 partitions for shuffles by default (`spark.sql.shuffle.partitions`).<Ref name="tuning" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+- **Adaptive execution.** [Adaptive Query Execution](/wiki/Adaptive_Query_Execution), on by default since Spark 3.2.0, coalesces small shuffle partitions and splits skewed partitions in sort-merge joins at run time.<Ref name="tuning" /> See [Data skew](/wiki/Data_skew).
+- **Avoiding shuffles.** The pandas API on Spark guide advises avoiding shuffles where possible, checking plans with `DataFrame.spark.explain()`, and avoiding operations that move all data into a single partition, such as a global `rank`, in favor of grouped forms.<Ref name="psbest" url="https://spark.apache.org/docs/4.3.0/api/python/tutorial/pandas_on_spark/best_practices.html" title="Best Practices (Pandas API on Spark, Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> It also recommends the `distributed` or `distributed-sequence` default index for large data, because the `sequence` index is computed on a single partition.<Ref name="psbest" />
+- **File format.** Dask recommends [Apache Parquet](/wiki/Apache_Parquet) for tabular data: it is faster to read and write, more compact, and stores a schema.<Ref name="dask" />
+
+## Examples
+
+A PySpark 4.3 job that keeps most work in built-in functions and runs custom logic as a pandas UDF:
+
+```python
+import pandas as pd
+from pyspark.sql import SparkSession, functions as F
+from pyspark.sql.functions import pandas_udf
+
+spark = SparkSession.builder.getOrCreate()
+
+orders = spark.read.parquet("s3a://example-bucket/raw/orders/")
+
+# Custom Python logic, run on Arrow batches of up to 10,000 rows.
+@pandas_udf("string")
+def clean_sku(sku: pd.Series) -> pd.Series:
+    return sku.str.strip().str.upper()
+
+daily = (
+    orders
+    .withColumn("sku", clean_sku("sku"))
+    # Built-in functions run in the JVM, with no Python worker.
+    .withColumn("order_date", F.to_date("order_ts"))
+    .groupBy("order_date", "sku")
+    .agg(F.sum("amount").alias("revenue"))
+)
+
+daily.write.mode("overwrite").partitionBy("order_date").parquet(
+    "s3a://example-bucket/curated/daily_revenue/"
+)
+```
+
+The same aggregation in Polars on one machine, executed by the streaming engine so that the input need not fit in memory:<Ref name="polars" />
+
+```python
+import polars as pl
+
+daily = (
+    pl.scan_parquet("data/orders/*.parquet")
+    .with_columns(
+        pl.col("sku").str.strip_chars().str.to_uppercase(),
+        pl.col("order_ts").dt.date().alias("order_date"),
+    )
+    .group_by("order_date", "sku")
+    .agg(pl.col("amount").sum().alias("revenue"))
+    .collect(engine="streaming")
+)
+```
+
+Daft code moves from one machine to a Ray cluster by selecting the Ray runner before the query, for example `daft.set_runner_ray(address="ray://<head-node>:10001")`; called with no address outside an existing Ray cluster, Daft starts a Ray cluster on the local machine.<Ref name="daftray" url="https://docs.daft.ai/en/stable/distributed/ray/" title="Running on Ray" publisher="Daft documentation" accessDate="2026-12-15" />
+
+## See also
+
+- [Python ETL frameworks](/wiki/Python_ETL_frameworks)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+- [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data)
+- [Pandas API on Spark](/wiki/Pandas_API_on_Spark)
+- [Pandas UDF](/wiki/Pandas_UDF)
+- [File ingestion from object storage](/wiki/File_ingestion_from_object_storage)
+- [Comparison of open source ETL and ELT tools](/wiki/Comparison_of_open_source_ETL_and_ELT_tools)
+
+## References
+
+<References />

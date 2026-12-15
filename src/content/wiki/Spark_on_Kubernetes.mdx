@@ -3,8 +3,8 @@ title: Spark on Kubernetes
 description: "Spark on Kubernetes is the mode of Apache Spark in which Kubernetes is the cluster manager: the Spark driver and each executor run as Kubernetes pods, and Spark asks the Kubernetes API server for executor pods directly through its native Kubernetes scheduler backend."
 categories: [Concepts, Glossary terms, Apache Spark]
 verified:
-  date: "2026-11-23"
-  against: the v4.3.0 tag of apache/spark (docs/running-on-kubernetes.md, docs/configuration.md, docs/job-scheduling.md), the Spark 2.3.0 and 3.1.1 release notes, SPARK-18278, SPARK-33005 and the Apache Spark Kubernetes Operator 1.1.0 release
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/running-on-kubernetes.md, docs/configuration.md, docs/job-scheduling.md), the Spark 2.3.0 and 3.1.1 release notes, SPARK-18278, SPARK-33005 and the Apache Spark Kubernetes Operator 1.1.0 release; the Amazon EMR on EKS Development Guide (overview, concepts, Spark operator, emr-spark-8.2.0 release) and the Google Cloud Managed Service for Apache Spark on GKE overview, checked 2026-12-15
 infobox:
   type: concept
   also_known_as: Spark K8s, Kubernetes scheduler backend for Spark
@@ -16,7 +16,7 @@ infobox:
 navbox: true
 ---
 
-**Spark on Kubernetes** is the mode of [Apache Spark](/wiki/Apache_Spark) in which Kubernetes is the cluster manager: the Spark driver and each [executor](/wiki/Executor) run as Kubernetes pods, and Spark asks the Kubernetes API server for executor pods directly through its native Kubernetes scheduler backend.<Ref name="k8s" url="https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html" title="Running Spark on Kubernetes (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> Applications are submitted with [spark-submit](/wiki/Spark-submit) using a `k8s://` master URL, or declaratively through the [Kubernetes Operator for Apache Spark](/wiki/Kubernetes_Operator_for_Apache_Spark), a separate Apache Spark subproject that uses the same scheduler backend.<Ref name="k8s" /> Spark 4.3.0 documents Kubernetes 1.34 or newer as a prerequisite.<Ref name="k8s" />
+**Spark on Kubernetes** is the mode of [Apache Spark](/wiki/Apache_Spark) in which Kubernetes is the cluster manager: the Spark driver and each [executor](/wiki/Executor) run as Kubernetes pods, and Spark asks the Kubernetes API server for executor pods directly through its native Kubernetes scheduler backend.<Ref name="k8s" url="https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html" title="Running Spark on Kubernetes (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> Applications are submitted with [spark-submit](/wiki/Spark-submit) using a `k8s://` master URL, or declaratively through the [Kubernetes Operator for Apache Spark](/wiki/Kubernetes_Operator_for_Apache_Spark), a separate Apache Spark subproject that uses the same scheduler backend.<Ref name="k8s" /> Managed services such as Amazon EMR on EKS and Google Cloud's Managed Service for Apache Spark on GKE also run Spark on a provider's Kubernetes service, behind their own job APIs.<Ref name="emreks" url="https://docs.aws.amazon.com/emr/latest/EMR-on-EKS-DevelopmentGuide/emr-eks.html" title="What is Amazon EMR on EKS?" publisher="Amazon Web Services" accessDate="2026-12-15" /><Ref name="gke" url="https://docs.cloud.google.com/managed-spark/docs/guides/dpgke/dataproc-gke-overview" title="Managed Service for Apache Spark on GKE overview" publisher="Google Cloud" accessDate="2026-12-15" /> Spark 4.3.0 documents Kubernetes 1.34 or newer as a prerequisite.<Ref name="k8s" />
 
 ## How does Spark run on Kubernetes?
 
@@ -86,6 +86,22 @@ Dynamic allocation works on Kubernetes, but Spark on Kubernetes does not support
 
 The Apache Spark Kubernetes Operator is a separate Apache Spark project that manages Spark workloads declaratively through custom resources: `SparkApplication` for applications and `SparkCluster` for [standalone](/wiki/Spark_standalone_cluster_manager) clusters. The Spark documentation calls the two approaches complementary, because the operator runs applications on the same native Kubernetes scheduler backend that spark-submit uses.<Ref name="k8s" /> Its latest release is 1.1.0, published on 12 November 2026.<Ref url="https://github.com/apache/spark-kubernetes-operator/releases/tag/1.1.0" title="Release 1.1.0" publisher="apache/spark-kubernetes-operator on GitHub" accessDate="2026-11-23" />
 
+## Which managed Spark services run on Kubernetes?
+
+Several cloud services run Spark on a managed Kubernetes cluster and add their own job API on top of the Kubernetes scheduler backend. The table compares two of them from their vendors' documentation.
+
+|  | Amazon EMR on EKS | Managed Service for Apache Spark on GKE |
+|---|---|---|
+| **Vendor** | Amazon Web Services | Google Cloud |
+| **Kubernetes service** | Amazon Elastic Kubernetes Service (EKS)<Ref name="emreks" /> | Google Kubernetes Engine (GKE)<Ref name="gke" /> |
+| **Unit Spark is registered with** | A virtual cluster, which maps to one Kubernetes namespace<Ref name="emrconc" url="https://docs.aws.amazon.com/emr/latest/EMR-on-EKS-DevelopmentGuide/emr-eks-concepts.html" title="Understanding Amazon EMR on EKS concepts and terminology" publisher="Amazon Web Services" accessDate="2026-12-15" /> | A virtual cluster, for which the service creates node pools in the GKE cluster; jobs run as pods on those node pools<Ref name="gke" /> |
+| **How jobs are submitted** | A job run through the `emr-containers` API (`aws emr-containers start-job-run`), the Spark operator (EMR 6.10.0 and later) or spark-submit<Ref name="emrconc" /><Ref name="emrop" url="https://docs.aws.amazon.com/emr/latest/EMR-on-EKS-DevelopmentGuide/spark-operator.html" title="Running Spark jobs with the Spark operator" publisher="Amazon Web Services" accessDate="2026-12-15" /> | Spark, PySpark, SparkR or Spark SQL jobs through the service's jobs API, from the console, the gcloud CLI or the API<Ref name="gke" /> |
+| **Spark version documented** | EMR Spark 8.2.0 on EKS ships Apache Spark 4.1.3-amzn-0<Ref name="emr820" url="https://docs.aws.amazon.com/emr/latest/EMR-on-EKS-DevelopmentGuide/emr-eks-spark-8.2.0.html" title="Amazon EMR on EKS emr-spark-8.2.0 releases" publisher="Amazon Web Services" accessDate="2026-12-15" /> | Spark 3.5 versions<Ref name="gke" /> |
+
+Google Cloud states that, unlike its clusters on Compute Engine, these virtual clusters have no separate master and worker VMs, and that GKE manages the node pools and the scheduling of pods on them.<Ref name="gke" /> AWS prices EMR on EKS by the vCPU and memory of driver and executor pods, from the download of the EMR image until the pod terminates, rounded to the nearest second, and applies that pricing whenever pods run an image derived from the EMR runtime, whichever way the job is orchestrated.<Ref name="emrop" />
+
+A managed runtime's Spark version can differ from the newest Apache Spark release, and vendors may add or backport features. [Spark Matrix](https://openlakehouse.io/spark-matrix) is an open dataset that compares Apache Spark features across managed Spark platforms, including these two, with each cell traced to the Apache Spark source or a vendor statement. See also [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services) and [Managed vs self-managed Spark](/wiki/Managed_vs_self-managed_Spark).
+
 ## History
 
 Spark 2.3.0 added the Kubernetes scheduler backend for native submission to Kubernetes (SPARK-18278) and marked it experimental.<Ref url="https://spark.apache.org/releases/spark-release-2-3-0.html" title="Spark Release 2.3.0" publisher="Apache Software Foundation" accessDate="2026-11-23" /> Spark 3.1.1 declared Kubernetes support generally available (SPARK-33005).<Ref url="https://spark.apache.org/releases/spark-release-3-1-1.html" title="Spark Release 3.1.1" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref url="https://issues.apache.org/jira/browse/SPARK-33005" title="SPARK-33005: Kubernetes GA Preparation" publisher="Apache Software Foundation JIRA" accessDate="2026-11-23" /> Spark on Kubernetes is not deprecated in Spark 4.3.0.
@@ -107,6 +123,11 @@ Spark 2.3.0 added the Kubernetes scheduler backend for native submission to Kube
 - [Spark standalone cluster manager](/wiki/Spark_standalone_cluster_manager)
 - [Spark configuration precedence](/wiki/Spark_configuration_precedence)
 - [Spark Connect](/wiki/Spark_Connect)
+- [Spark Matrix](/wiki/Spark_Matrix)
+- [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services)
+- [Managed vs self-managed Spark](/wiki/Managed_vs_self-managed_Spark)
+- [Serverless vs classic Spark compute](/wiki/Serverless_vs_classic_Spark_compute)
+- [Multi-cloud Spark](/wiki/Multi-cloud_Spark)
 
 ## References
 

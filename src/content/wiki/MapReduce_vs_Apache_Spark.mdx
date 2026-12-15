@@ -1,0 +1,87 @@
+---
+title: MapReduce vs Apache Spark
+description: MapReduce runs each job as a map phase and a reduce phase over key-value pairs, passing data between jobs through a distributed file system; Apache Spark runs a graph of operations and can keep data in memory. Spark runs on YARN and reads Hadoop input formats.
+categories: [Concepts, Query engines, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: Dean and Ghemawat, MapReduce (OSDI 2004); Zaharia et al., Spark (HotCloud 2010) and Resilient Distributed Datasets (NSDI 2012); the Hadoop 3.5.0 MapReduce Tutorial and the Hadoop releases page; docs/index.md, rdd-programming-guide.md and running-on-yarn.md at the v4.3.0 tag of apache/spark and the Spark news page; HIVE-12300 and the Hive configuration properties page
+infobox:
+  type: concept
+  field: Distributed data processing
+  key_parts: Programming model, intermediate data, fault tolerance, iterative jobs, YARN, Hadoop input formats
+  implementations: "Hadoop MapReduce, [Apache Spark](/wiki/Apache_Spark)"
+  related: "[RDD](/wiki/RDD), [Shuffle](/wiki/Shuffle), [HDFS](/wiki/HDFS), [Spark on YARN](/wiki/Spark_on_YARN), [Apache Spark vs Trino](/wiki/Apache_Spark_vs_Trino)"
+navbox: true
+---
+
+**MapReduce vs Apache Spark** compares the MapReduce programming model, as implemented by Hadoop MapReduce, with [Apache Spark](/wiki/Apache_Spark), which was designed in part to handle workloads that MapReduce ran inefficiently. A MapReduce job applies a map function and then a reduce function to key-value pairs, and jobs pass data to one another through a distributed file system;<Ref name="mr04" url="https://static.googleusercontent.com/media/research.google.com/en//archive/mapreduce-osdi04.pdf" title="MapReduce: Simplified Data Processing on Large Clusters" author="Jeffrey Dean, Sanjay Ghemawat" publisher="OSDI 2004" date="2004" accessDate="2026-12-15" /><Ref name="mrtut" url="https://hadoop.apache.org/docs/current/hadoop-mapreduce-client/hadoop-mapreduce-client-core/MapReduceTutorial.html" title="MapReduce Tutorial (Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Spark runs a program as a graph of many operations and can keep intermediate data in memory across them, while keeping MapReduce's scalability and fault tolerance.<Ref name="hc10" url="https://www.usenix.org/legacy/event/hotcloud10/tech/full_papers/Zaharia.pdf" title="Spark: Cluster Computing with Working Sets" author="Matei Zaharia, Mosharaf Chowdhury, Michael J. Franklin, Scott Shenker, Ion Stoica" publisher="HotCloud 2010 (USENIX)" date="2010" accessDate="2026-12-15" /> Spark runs on Hadoop YARN and reads any Hadoop input format, so a move from MapReduce to Spark can keep the same cluster and the same [HDFS](/wiki/HDFS) data.<Ref name="yarn" url="https://github.com/apache/spark/blob/v4.3.0/docs/running-on-yarn.md" title="Running Spark on YARN (docs/running-on-yarn.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="rdd" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## How MapReduce works
+
+In the model that Jeffrey Dean and Sanjay Ghemawat described at Google in 2004, a user writes a map function, which turns an input key-value pair into intermediate key-value pairs, and a reduce function, which merges all intermediate values that share a key. The run-time system partitions the input, schedules the work on a cluster, handles machine failures and moves data between machines.<Ref name="mr04" />
+
+Hadoop MapReduce is the open source implementation in [Apache Hadoop](/wiki/Apache_Hadoop). A job splits its input into chunks that map tasks process in parallel; the framework sorts the map outputs, and reduce tasks fetch their partition of every map's output over HTTP in the shuffle and sort phases. Inputs and outputs are usually stored in a file system, usually HDFS on the same nodes that run the tasks, so that tasks can be scheduled where their data is.<Ref name="mrtut" /> A task that needs more than one map and one reduce is written as a chain of jobs, each reading the previous job's output from the distributed file system.<Ref name="mrtut" />
+
+## Why Spark was built
+
+The first Spark paper, presented at HotCloud 2010, argued that MapReduce and its variants are built around an acyclic data flow model that does not suit applications that reuse a working set of data across many parallel operations, such as iterative machine learning and interactive data analysis.<Ref name="hc10" /> The 2012 paper on resilient distributed datasets ([RDDs](/wiki/RDD)) explained the cost: in most frameworks of the time, the only way to reuse data between two MapReduce jobs was to write it to stable storage, with the replication, disk I/O and serialization that this involves.<Ref name="nsdi12" url="https://www.usenix.org/system/files/conference/nsdi12/nsdi12-final138.pdf" title="Resilient Distributed Datasets: A Fault-Tolerant Abstraction for In-Memory Cluster Computing" author="Matei Zaharia et al." publisher="NSDI 2012 (USENIX)" date="2012" accessDate="2026-12-15" />
+
+An RDD keeps fault tolerance without replicating data in memory: it records the coarse-grained transformations, such as map, filter and join, that built it (its lineage), and if a partition is lost, Spark recomputes just that partition.<Ref name="nsdi12" />
+
+The authors reported their own measurements. The 2010 paper reported that Spark could outperform Hadoop by 10 times in iterative machine learning jobs.<Ref name="hc10" /> The 2012 paper reported speed-ups of up to 20 times over Hadoop for iterative machine learning and graph applications, which it attributed to avoiding I/O and deserialization by keeping data in memory as Java objects, and interactive scans of a 1 TB dataset with latencies of 5 to 7 seconds.<Ref name="nsdi12" /> These are results for specific workloads and hardware in those papers, not general figures.
+
+## Comparison
+
+| | Hadoop MapReduce | Apache Spark |
+|---|---|---|
+| **Programming model** | A map function and a reduce function over `<key, value>` pairs, with an optional combiner<Ref name="mrtut" /> | Many transformations and actions on RDDs, and DataFrames and SQL on top of them<Ref name="rdd" /> |
+| **Multi-step work** | A chain of jobs, each writing its output to the distributed file system for the next<Ref name="mrtut" /> | One program; intermediate datasets can be kept with `persist` or `cache`, in memory or on disk<Ref name="rdd" /> |
+| **Shuffle** | Map outputs are sorted; reducers fetch their partition over HTTP and merge while fetching<Ref name="mrtut" /> | Shuffle files on local disk; Spark borrows the terms "map tasks" and "reduce tasks" for the two sides from MapReduce<Ref name="rdd" /> |
+| **Fault tolerance** | The master pings workers and reschedules the tasks of a worker that stops responding; completed map tasks are re-run because their output was on that worker's local disk<Ref name="mr04" /> | Lost RDD partitions are recomputed from lineage<Ref name="nsdi12" /><Ref name="rdd" /> |
+| **Languages** | Java; any executable through Hadoop Streaming; C++ through Hadoop Pipes<Ref name="mrtut" /> | Scala, Java, Python and SQL; R is deprecated<Ref name="sindex" url="https://github.com/apache/spark/blob/v4.3.0/docs/index.md" title="Spark Overview (docs/index.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Resource management** | YARN: a ResourceManager, a NodeManager per node and an MRAppMaster per application<Ref name="mrtut" /> | YARN (supported since Spark 0.6.0), Kubernetes, the standalone manager, or local mode<Ref name="yarn" /><Ref name="sindex" /> |
+| **Interactive use** | Jobs submitted to the cluster with `Job.submit()` or `Job.waitForCompletion()`<Ref name="mrtut" /> | Interactive shells (`spark-shell`, `pyspark`)<Ref name="sindex" /> |
+| **Latest release (15 December 2026)** | Hadoop 3.5.0, 2 April 2026<Ref name="hrel" url="https://hadoop.apache.org/releases.html" title="Apache Hadoop Releases" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Spark 4.3.0, 30 October 2026<Ref name="snews" url="https://spark.apache.org/news/" title="Spark News" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+## Moving from MapReduce to Spark
+
+Several properties of Spark make it possible to move MapReduce workloads without moving data or clusters:
+
+- **Same cluster manager.** Spark runs on Hadoop YARN; see [Spark on YARN](/wiki/Spark_on_YARN).<Ref name="yarn" /> Spark uses Hadoop's client libraries for HDFS and YARN, and a "Hadoop free" Spark build can run with any Hadoop version by adding Hadoop to its classpath.<Ref name="sindex" />
+- **Same data and formats.** Spark can create datasets from any storage source supported by Hadoop, including HDFS, HBase and Amazon S3, and it reads any Hadoop `InputFormat` and writes any `OutputFormat`, for both the old and the new MapReduce APIs.<Ref name="rdd" />
+- **Same shape of program.** A map step becomes `map` or `flatMap`; a combiner and a reducer become an operation such as `reduceByKey`, which also combines values on the map side before the shuffle.<Ref name="rdd" />
+
+SQL workloads moved as well. [Apache Hive](/wiki/Apache_Hive) chooses its execution engine with `hive.execution.engine`, whose options are `mr` (MapReduce), `tez` and `spark`. HIVE-12300 deprecated the MapReduce engine in Hive 2.0.0; the Hive configuration reference says `mr` remains the default only for historical reasons and may be removed without further warning.<Ref name="hive12300" url="https://issues.apache.org/jira/browse/HIVE-12300" title="HIVE-12300: deprecate MR in Hive 2.0" publisher="Apache Software Foundation JIRA" accessDate="2026-12-15" /><Ref name="hiveconf" url="https://hive.apache.org/docs/latest/user/configuration-properties/" title="Configuration Properties" publisher="Apache Hive" accessDate="2026-12-15" /> The `spark` engine, [Hive on Spark](/wiki/Hive_on_Spark), was later removed from Hive's main branch,<Ref name="hive26134" url="https://issues.apache.org/jira/browse/HIVE-26134" title="HIVE-26134: Remove Hive on Spark from the main branch" publisher="Apache Software Foundation JIRA" accessDate="2026-12-15" /> so the routes that remain are Hive on Tez or running the queries in Spark SQL. The Trino documentation says Trino too was designed as an alternative to running SQL as pipelines of MapReduce jobs; see [Apache Spark vs Trino](/wiki/Apache_Spark_vs_Trino).<Ref name="tuse" url="https://trino.io/docs/current/overview/use-cases.html" title="Use cases (Trino 484)" publisher="Trino Software Foundation" accessDate="2026-12-15" />
+
+## Example
+
+Word count, the standard first MapReduce program, written with the Spark RDD API for classic (non-[Spark Connect](/wiki/Spark_Connect)) PySpark 4.3. The `flatMap` and `map` calls play the role of the mapper, and `reduceByKey` plays the role of the combiner and reducer.<Ref name="rdd" />
+
+```python
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.appName("wordcount").getOrCreate()
+sc = spark.sparkContext
+
+counts = (
+    sc.textFile("hdfs:///data/input")
+    .flatMap(lambda line: line.split())
+    .map(lambda word: (word, 1))
+    .reduceByKey(lambda a, b: a + b)
+)
+counts.saveAsTextFile("hdfs:///data/wordcount")
+```
+
+## See also
+
+- [Apache Spark](/wiki/Apache_Spark)
+- [RDD](/wiki/RDD)
+- [RDD vs DataFrame vs Dataset](/wiki/RDD_vs_DataFrame_vs_Dataset)
+- [Shuffle](/wiki/Shuffle)
+- [Spark on YARN](/wiki/Spark_on_YARN)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+- [Limitations of Apache Spark](/wiki/Limitations_of_Apache_Spark)
+
+## References
+
+<References />

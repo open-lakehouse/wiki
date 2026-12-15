@@ -1,0 +1,105 @@
+---
+title: Python UDF vs pandas UDF
+description: In PySpark, a Python UDF calls a Python function once per row, while a pandas UDF calls it once per batch of rows passed as pandas objects through Apache Arrow. They differ in unit of work, serialization and per-row overhead.
+categories: [Concepts, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (python/pyspark/sql/functions/builtin.py, python/pyspark/sql/pandas/functions.py, SQLConf.scala), the PySpark 4.3.0 UDF user guide, "Apache Arrow in PySpark" and "Arrow Python UDFs" tutorials and migration guide, the Spark 4.3.0 release notes, JIRA SPARK-55206 and SPARK-57593, and the 2017 blog post introducing pandas UDFs
+infobox:
+  type: concept
+  also_known_as: Scalar Python UDF vs vectorized UDF, `udf` vs `pandas_udf`
+  field: Distributed data processing
+  key_parts: Row-at-a-time vs batch execution, pickle vs Arrow serialization, Python worker
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (PySpark)"
+  related: "[User-defined function (Spark)](</wiki/User-defined_function_(Spark)>), [Pandas UDF](/wiki/Pandas_UDF), [Arrow-optimized Python UDF](/wiki/Arrow-optimized_Python_UDF), [Apache Arrow](/wiki/Apache_Arrow)"
+navbox: true
+---
+
+**Python UDF vs pandas UDF** is the comparison between the two main ways to run custom Python code on a PySpark [DataFrame](/wiki/DataFrame) column. A scalar **Python UDF** (`pyspark.sql.functions.udf`) calls the function once per row with plain Python objects, while a **[pandas UDF](/wiki/Pandas_UDF)** (`pandas_udf`) calls it once per batch of rows, passed as pandas `Series` through [Apache Arrow](/wiki/Apache_Arrow).<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/api/python/user_guide/udfandudtf.html" title={"Chapter 5: Unleashing UDFs & UDTFs (PySpark 4.3.0 user guide)"} publisher="Apache Software Foundation" accessDate="2026-12-15" /> Both run in a separate Python worker process, so both pay to move data out of the JVM and back; a pandas UDF pays that cost per batch and lets vectorized pandas code process many rows per call.<Ref name="arrow" url="https://spark.apache.org/docs/4.3.0/api/python/tutorial/sql/arrow_pandas.html" title="Apache Arrow in PySpark (PySpark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The usual way to avoid UDF overhead altogether is to express the logic with Spark's built-in functions, which run in the JVM.<Ref name="blog" url="https://www.databricks.com/blog/2017/10/30/introducing-vectorized-udfs-for-pyspark.html" title="Introducing Pandas UDF for PySpark" author="Li Jin" publisher="Databricks" date="2017-10-30" accessDate="2026-12-15" />
+
+## Differences
+
+The table describes Spark 4.3.0.
+
+|  | Python UDF (`udf`) | Pandas UDF (`pandas_udf`) |
+|---|---|---|
+| **Function receives** | One row's values as Python objects<Ref name="guide" /> | A batch as `pandas.Series` (or `pandas.DataFrame` for struct columns)<Ref name="arrow" /> |
+| **Calls per batch of N rows** | N | 1 (Series to Series)<Ref name="arrow" /> |
+| **Serialization between JVM and Python** | Arrow by default since Spark 4.2.0; pickle (cloudpickle) with `useArrow=False`<Ref name="upgrade" url="https://spark.apache.org/docs/4.3.0/api/python/migration_guide/pyspark_upgrade.html" title="Upgrading PySpark (PySpark 4.3.0 migration guide)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="guide" /> | Arrow<Ref name="arrow" /> |
+| **Batch size setting** | Pickled: `spark.sql.execution.python.udf.maxRecordsPerBatch` (default 100)<Ref name="jira57593" url="https://issues.apache.org/jira/rest/api/2/issue/SPARK-57593" title="SPARK-57593: Python UDF: instrument and byte-bound the pickle input batch" publisher="Apache Software Foundation JIRA" accessDate="2026-12-15" />; Arrow-optimized: `spark.sql.execution.arrow.maxRecordsPerBatch` (default 10,000)<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | `spark.sql.execution.arrow.maxRecordsPerBatch` (default 10,000)<Ref name="arrow" /> |
+| **Extra dependencies** | PyArrow for Arrow optimization; without it the UDF is not Arrow-optimized<Ref name="builtin" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/functions/builtin.py" title="python/pyspark/sql/functions/builtin.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | pandas and PyArrow (minimum pandas 2.2.0, PyArrow 18.0.0)<Ref name="arrow" /> |
+| **Aggregation** | No; a scalar function, one value per row<Ref name="guide" /> | Yes, Series to Scalar in `groupBy().agg()` and windows<Ref name="arrow" /> |
+| **Default return type** | `StringType`<Ref name="builtin" /> | None; omitting it raises `CANNOT_BE_NONE`<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/pandas/functions.py" title="python/pyspark/sql/pandas/functions.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Available since** | Spark 1.3.0<Ref name="builtin" /> | Spark 2.3.0<Ref name="api" /> |
+| **Spark Connect** | Supported since 3.4.0<Ref name="builtin" /> | Supported since 3.4.0<Ref name="api" /> |
+
+## How each one works
+
+A Python UDF hands each row's arguments to the function and collects one return value per row. Before Spark 4.2.0 the rows were pickled by default; the PySpark user guide says pickled UDFs meet performance bottlenecks with large inputs and outputs, and introduces Arrow-optimized Python UDFs to move the same rows as Arrow batches.<Ref name="guide" /> Since Spark 4.2.0, `spark.sql.execution.pythonUDF.arrow.enabled` defaults to `true`, so a plain `@udf` is an [Arrow-optimized Python UDF](/wiki/Arrow-optimized_Python_UDF); the function is still called row by row.<Ref name="upgrade" /><Ref name="builtin" />
+
+A pandas UDF receives a whole Arrow record batch converted to pandas. Spark splits each partition into batches of at most `spark.sql.execution.arrow.maxRecordsPerBatch` rows, calls the function once per batch, and concatenates the outputs.<Ref name="arrow" /> Because Spark decides the split, the output of a Series-to-Series pandas UDF must have the same length as its input and must not depend on how rows were grouped into batches.<Ref name="blog" />
+
+An Arrow UDF (`arrow_udf`, Spark 4.1.0 and later) is a third option: it is vectorized like a pandas UDF but receives `pyarrow.Array` objects, avoiding the pandas conversion.<Ref name="arrowudf" url="https://spark.apache.org/docs/4.3.0/api/python/tutorial/sql/arrow_python_udf.html" title="Arrow Python UDFs (PySpark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Where the overhead comes from
+
+The 2017 post that introduced pandas UDFs said row-at-a-time Python UDFs "suffer from high serialization and invocation overhead". In its micro-benchmark on a 10-million-row DataFrame on a single-node cluster, pandas UDFs ran 3 to over 100 times faster than row-at-a-time UDFs.<Ref name="blog" /> These results are for one setup and for the pickled UDFs of the time.
+
+- **Serialization.** Every Python UDF moves its inputs out of the JVM and its outputs back. Arrow makes that transfer columnar and shared by the JVM and Python.<Ref name="guide" />
+- **Invocation.** A row-at-a-time function is a Python call per row; a pandas UDF is a call per batch, and pandas operations on a `Series` are vectorized.<Ref name="blog" />
+- **Memory per batch.** Large batches use JVM memory while a partition is converted to Arrow; the Arrow guide advises lowering `maxRecordsPerBatch` for tables with many columns.<Ref name="arrow" /> For pickled UDFs, Spark 4.3.0 added `spark.sql.execution.python.udf.maxBytesPerBatch` to cap the size of a batch (SPARK-57593).<Ref name="sqlconf" /><Ref name="jira57593" />
+- **Optimizer visibility.** Spark 4.3.0 added an experimental option, `spark.sql.experimental.optimizer.transpilePyUDFs` (default `false`), that tries to rewrite simple Python UDFs as Catalyst expressions; it requires ANSI mode and does not work with Spark Connect in 4.3.0 (SPARK-55206).<Ref name="sqlconf" /><Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Example
+
+The same computation as a built-in expression, a Python UDF and a pandas UDF. It runs on Spark 4.3.0 with pandas and PyArrow installed.
+
+```python
+import pandas as pd
+from pyspark.sql.functions import col, udf, pandas_udf
+
+df = spark.range(1_000_000).withColumn("v", col("id") * 0.5)
+
+# Built-in expression: runs in the JVM, no Python worker
+df.select((col("v") + 1).alias("v1"))
+
+# Python UDF: one call per row (Arrow-optimized by default since Spark 4.2)
+@udf("double")
+def plus_one(v: float) -> float:
+    return v + 1
+
+# Pandas UDF: one call per Arrow batch
+@pandas_udf("double")
+def plus_one_pd(v: pd.Series) -> pd.Series:
+    return v + 1
+
+df.select(plus_one("v"), plus_one_pd("v")).show(3)
+```
+
+Since Spark 4.1.0, `@udf` with pandas type hints, as on `plus_one_pd`, also creates a pandas UDF when `useArrow` is not set.<Ref name="builtin" />
+
+## Choosing between them
+
+| Situation | What the Spark documentation describes |
+|---|---|
+| The logic exists as a built-in function or SQL expression | Built-in column operators avoid the Python worker; the 2017 post notes they can be much faster than either UDF for simple arithmetic<Ref name="blog" /> |
+| The code calls a library that works on single values | A Python UDF takes and returns plain Python objects, one row at a time<Ref name="guide" /> |
+| The code can be written with pandas or NumPy operations on whole columns | A pandas UDF receives a `Series` per batch<Ref name="arrow" /> |
+| The code needs one-time set-up, such as loading a model | The iterator form of a pandas UDF runs the set-up once for the whole iterator<Ref name="arrow" /> |
+| The code is an aggregation or window function | Series-to-Scalar pandas UDFs; all data for a group or window is loaded into memory<Ref name="arrow" /> |
+| The code can use PyArrow compute functions | An Arrow UDF avoids the pandas conversion<Ref name="arrowudf" /> |
+
+Both kinds share some rules. UDFs are treated as deterministic by default, so Spark may call one fewer or more times than it appears in the query; `asNondeterministic()` marks one that is not. Neither kind short-circuits in conditional or boolean expressions, so a function that fails on some rows must handle them itself.<Ref name="builtin" /><Ref name="api" />
+
+## See also
+
+- [Pandas UDF](/wiki/Pandas_UDF)
+- [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>)
+- [Arrow-optimized Python UDF](/wiki/Arrow-optimized_Python_UDF)
+- [Python UDF profiling (Spark)](</wiki/Python_UDF_profiling_(Spark)>)
+- [UDFs in Spark Connect](/wiki/UDFs_in_Spark_Connect)
+- [Apache Arrow](/wiki/Apache_Arrow)
+
+## References
+
+<References />

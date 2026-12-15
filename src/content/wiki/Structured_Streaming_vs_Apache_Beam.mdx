@@ -1,0 +1,133 @@
+---
+title: Structured Streaming vs Apache Beam
+description: Structured Streaming is the stream processing engine built into Apache Spark; Apache Beam is a portable programming model whose pipelines run on a separate runner, such as Google Cloud Dataflow, Apache Flink or Apache Spark.
+categories: [Concepts, Comparisons, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Structured Streaming guides (index, getting started, APIs on DataFrames and Datasets) and cluster overview at tag v4.3.0, the Apache Beam documentation (documentation index, Basics of the Beam model, Programming Guide, Capability Matrix, Spark runner, Flink runner, About, Downloads), apache_beam/transforms/core.py at tag v2.78.0, the LICENSE files of apache/spark and apache/beam, and the Google Cloud Dataflow documentation (Dataflow overview, Set the pipeline streaming mode, Use Streaming Engine for streaming jobs)
+infobox:
+  type: concept
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Engine vs portable programming model, runners, watermarks, triggers, processing guarantees
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark); [Apache Beam](/wiki/Apache_Beam) on Google Cloud Dataflow, [Apache Flink](/wiki/Apache_Flink), Apache Spark and other runners"
+  related: "[Apache Spark vs Apache Flink](/wiki/Apache_Spark_vs_Apache_Flink), [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines), [Watermark](/wiki/Watermark)"
+navbox: true
+---
+
+**Structured Streaming vs Apache Beam** compares two ways to write streaming pipelines that sit at different layers: [Structured Streaming](/wiki/Structured_Streaming) is the stream processing engine built into [Apache Spark](/wiki/Apache_Spark), while [Apache Beam](/wiki/Apache_Beam) is a programming model and set of SDKs whose pipelines are executed by a separate runner, such as Google Cloud Dataflow, [Apache Flink](/wiki/Apache_Flink) or Apache Spark.<Ref name="ssindex" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/index.md" title="Structured Streaming Programming Guide: Overview (docs/streaming/index.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="beamdocs" url="https://beam.apache.org/documentation/" title="Apache Beam Documentation" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A comparison of Structured Streaming with Google Cloud Dataflow is therefore a comparison of an open source engine with a managed Google Cloud service that runs Beam pipelines.<Ref name="dfoverview" url="https://cloud.google.com/dataflow/docs/overview" title="Dataflow overview" publisher="Google Cloud" accessDate="2026-12-15" /> Both use event time, windows and [watermarks](/wiki/Watermark), but they differ in languages, where pipelines run, what a "trigger" means and how late data is handled by default. Beam pipelines can run on Spark, but only Beam's runner built on Spark's older DStream API supports streaming.<Ref name="beamspark" url="https://beam.apache.org/documentation/runners/spark/" title="Apache Spark Runner" publisher="Apache Software Foundation (Apache Beam)" accessDate="2026-12-15" />
+
+## How they differ in design
+
+Structured Streaming is part of Spark and runs on the Spark SQL engine. A streaming query is written with the same DataFrame and Dataset API as a batch query, in Scala, Java, Python or R, and Spark runs it incrementally as data arrives.<Ref name="ssindex" /> The query runs wherever Spark runs; Spark 4.3.0 supports its standalone cluster manager, Hadoop YARN and [Kubernetes](/wiki/Spark_on_Kubernetes).<Ref name="cluster" url="https://github.com/apache/spark/blob/v4.3.0/docs/cluster-overview.md" title="Cluster Mode Overview (docs/cluster-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+Apache Beam separates the pipeline definition from its execution. A pipeline is a directed acyclic graph of transforms (`PTransform`) over data sets or streams (`PCollection`), built with a language SDK and handed to a runner, which "runs a Beam pipeline using the capabilities of your chosen data processing engine".<Ref name="beambasics" url="https://beam.apache.org/documentation/basics/" title="Basics of the Beam model" publisher="Apache Software Foundation (Apache Beam)" accessDate="2026-12-15" /> The Beam documentation lists runners for Google Cloud Dataflow, Apache Flink, Apache Spark, Apache Samza and others, plus local runners for development.<Ref name="beamdocs" /> The Beam model was formerly called the Dataflow Model, and each runner implements it to a different degree; the Beam Capability Matrix records which features each runner supports.<Ref name="matrix" url="https://beam.apache.org/documentation/runners/capability-matrix/" title="Apache Beam Capability Matrix" publisher="Apache Software Foundation (Apache Beam)" accessDate="2026-12-15" />
+
+Google Cloud Dataflow is a fully managed Google Cloud service that executes Beam pipelines. When a job runs, Dataflow allocates a pool of worker virtual machines, can add or remove workers as load changes, and deletes the workers when the job ends; the job is billed for the compute resources it uses.<Ref name="dfoverview" />
+
+## Differences
+
+| | Structured Streaming | Apache Beam | Google Cloud Dataflow |
+|---|---|---|---|
+| **What it is** | Stream processing engine in Apache Spark<Ref name="ssindex" /> | Programming model and SDKs, executed by a runner<Ref name="beambasics" /> | Managed Google Cloud service that runs Beam pipelines<Ref name="dfoverview" /> |
+| **License** | Apache License 2.0<Ref name="sparklic" url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (apache/spark at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Apache License 2.0<Ref name="beamlic" url="https://github.com/apache/beam/blob/master/LICENSE" title="LICENSE (apache/beam)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | A proprietary managed service, billed for the resources a job uses<Ref name="beamabout" url="https://beam.apache.org/about/" title="About Apache Beam" publisher="Apache Software Foundation (Apache Beam)" accessDate="2026-12-15" /><Ref name="dfoverview" /> |
+| **Languages** | Scala, Java, Python, R<Ref name="ssindex" /> | Java, Python and Go SDKs; the project also lists SQL, TypeScript and Scala (through Scio)<Ref name="beamdocs" /><Ref name="beamabout" /> | Java, Python and Go SDKs, and multi-language pipelines<Ref name="dfoverview" /> |
+| **Where it runs** | A Spark cluster: standalone, YARN or Kubernetes<Ref name="cluster" /> | Any supported runner, such as Dataflow, Flink or Spark<Ref name="beamdocs" /> | Google Cloud worker VMs managed by the service<Ref name="dfoverview" /> |
+| **Default execution** | Micro-batches; continuous processing and real-time mode as alternatives<Ref name="ssindex" /> | Decided by the runner<Ref name="beambasics" /> | Worker VMs, or Streaming Engine, which moves execution into the service backend; Streaming Engine is the default for streaming pipelines in the Python SDK from 2.21.0 and the Go SDK from 2.33.0<Ref name="dfse" url="https://cloud.google.com/dataflow/docs/streaming-engine" title="Use Streaming Engine for streaming jobs" publisher="Google Cloud" accessDate="2026-12-15" /> |
+| **Processing guarantee** | Exactly-once end to end with replayable sources and idempotent sinks, in micro-batch mode<Ref name="ssgs" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/getting-started.md" title="Structured Streaming Programming Guide: Getting Started (docs/streaming/getting-started.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Decided by the runner; the Capability Matrix does not yet compare guarantees<Ref name="matrix" /> | Exactly-once by default; at-least-once mode as an option<Ref name="dfmodes" url="https://cloud.google.com/dataflow/docs/guides/streaming-modes" title="Set the pipeline streaming mode" publisher="Google Cloud" accessDate="2026-12-15" /> |
+| **Late data by default** | No watermark unless `withWatermark` is set; with one, data later than the threshold may be dropped<Ref name="ssapis" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | The default windowing configuration does not allow late data; `withAllowedLateness` keeps windows open longer<Ref name="beamprog" url="https://beam.apache.org/documentation/programming-guide/" title="Apache Beam Programming Guide" publisher="Apache Software Foundation (Apache Beam)" accessDate="2026-12-15" /> | As in Beam<Ref name="dfoverview" /> |
+| **Custom state** | `transformWithState`, encouraged since Spark 4.0<Ref name="ssapis" /> | Per-key state and timers<Ref name="beambasics" /> | As in Beam, with a 60 GB limit per key for open windows under Streaming Engine<Ref name="dfse" /> |
+
+The latest Apache Beam release listed on its downloads page on 15 December 2026 was 2.78.0, released on 17 November 2026.<Ref name="beamdl" url="https://beam.apache.org/get-started/downloads/" title="Beam Releases" publisher="Apache Software Foundation (Apache Beam)" accessDate="2026-12-15" />
+
+## What "trigger" means in each
+
+The word **trigger** names different things in the two projects.
+
+- In Structured Streaming, a [trigger](</wiki/Trigger_(Structured_Streaming)>) decides when the query processes data and in which execution mode: micro-batches as fast as possible or at a fixed interval, all available data and then stop, or one of the low-latency modes.<Ref name="ssapis" /> Which rows are written after each trigger is set separately by the output mode (append, update or complete).<Ref name="ssgs" />
+- In Beam, a trigger decides when each window emits its aggregated result, called a pane. The default trigger is based on event time: it emits when Beam estimates that all data for the window has arrived and discards later data for that window. Other triggers fire on processing time, after a number of elements, or as combinations, so that a window can emit early results and later refinements.<Ref name="beamprog" />
+
+Beam's triggers and allowed lateness together play roughly the role that Structured Streaming's watermark and output mode play. Beam describes a [watermark](/wiki/Watermark) as the system's estimate of when all data in a window has arrived; after it passes the end of a window, further elements for that window are late.<Ref name="beamprog" /> In Structured Streaming, a window's state is kept and late data updates it until the maximum event time seen minus the threshold passes the window's end.<Ref name="ssapis" />
+
+## Running Beam pipelines on Spark
+
+The Beam Spark runner comes in three forms, and they differ in streaming support:<Ref name="beamspark" />
+
+| Beam Spark runner | Spark API it uses | Languages | Streaming |
+|---|---|---|---|
+| Legacy runner (`SparkRunner`) | RDD and [DStream](</wiki/Spark_Streaming_(DStreams)>) | Java and other JVM languages | Supported; switches to streaming mode when the pipeline uses an unbounded source |
+| Structured Streaming runner (`SparkStructuredStreamingRunner`) | Datasets and Structured Streaming | Java and other JVM languages | Not implemented; experimental and batch only |
+| Portable runner | Spark job server | Java, Python and Go | Not supported |
+
+The same page states that the Spark runner supports Spark's 3.2.x branch and that support for Spark 2.4.x was dropped in Beam 2.46.0.<Ref name="beamspark" /> A Beam streaming pipeline on Spark therefore does not use Structured Streaming, and a Python Beam streaming pipeline cannot run on Spark. On the [Flink runner](/wiki/Apache_Flink), a pipeline with an unbounded source switches to streaming mode, and checkpointing is off unless a checkpointing interval is set.<Ref name="beamflink" url="https://beam.apache.org/documentation/runners/flink/" title="Apache Flink Runner" publisher="Apache Software Foundation (Apache Beam)" accessDate="2026-12-15" />
+
+## Processing guarantees on Dataflow
+
+Dataflow has two streaming modes. **Exactly-once** is the default; in it, Dataflow ensures that records are neither dropped nor duplicated as they move through the pipeline. **At-least-once** mode, set with the `streaming_mode_at_least_once` service option, loses no input but can produce duplicates; Google's documentation states that it can significantly lower cost and latency for workloads that tolerate duplicates, and that it enables Streaming Engine with resource-based billing. Changing the mode of a running job requires a replacement job.<Ref name="dfmodes" />
+
+Structured Streaming states its guarantees per execution mode. The default micro-batch engine reaches end-to-end latencies as low as 100 milliseconds with exactly-once fault tolerance, and continuous processing reaches latencies as low as 1 millisecond with at-least-once guarantees.<Ref name="ssindex" /> Exactly-once end to end relies on replayable sources and idempotent sinks; the engine records the offset range processed in each trigger with checkpointing and write-ahead logs.<Ref name="ssgs" /> The modes are compared in [Micro-batch vs continuous processing vs real-time mode](/wiki/Micro-batch_vs_continuous_processing_vs_real-time_mode).
+
+## Example
+
+The same windowed count in each API. In Beam Python (2.78.0), elements are assigned to 60-second fixed windows and summed per key; the runner is chosen through pipeline options, and the default windowing configuration drops late data.<Ref name="beamprog" /><Ref name="beamcore" url="https://github.com/apache/beam/blob/v2.78.0/sdks/python/apache_beam/transforms/core.py" title="sdks/python/apache_beam/transforms/core.py (v2.78.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+```python
+import apache_beam as beam
+from apache_beam.transforms import window
+
+events = [("a", 1, 10), ("b", 1, 20), ("a", 1, 70)]  # key, value, event time in seconds
+
+with beam.Pipeline() as p:
+    (p
+     | beam.Create(events)
+     | beam.Map(lambda e: window.TimestampedValue((e[0], e[1]), e[2]))
+     | beam.WindowInto(window.FixedWindows(60))
+     | beam.CombinePerKey(sum)
+     | beam.Map(print))
+```
+
+In PySpark Structured Streaming (4.3.0), the watermark sets how late data may arrive, and append mode writes each window once, after the watermark passes its end.<Ref name="ssapis" />
+
+```python
+from pyspark.sql.functions import window
+
+counts = (
+    events.withWatermark("event_time", "30 seconds")
+    .groupBy(window("event_time", "1 minute"), "key")
+    .count()
+)
+query = (
+    counts.writeStream.outputMode("append")
+    .format("console")
+    .option("checkpointLocation", "/tmp/chk/windowed-count")
+    .start()
+)
+```
+
+Here `events` is a streaming DataFrame with `key` and `event_time` columns.
+
+## Choosing between them
+
+The choice depends on facts about the deployment and the existing platform:
+
+- **Portability across engines.** A Beam pipeline can move between runners without being rewritten, within what each runner supports in the Capability Matrix.<Ref name="dfoverview" /><Ref name="matrix" /> A Structured Streaming query runs on Spark only.
+- **Where the pipeline runs.** Dataflow runs only on Google Cloud, as a managed service.<Ref name="dfoverview" /> Structured Streaming runs on any Spark cluster, on premises or in a cloud.<Ref name="cluster" />
+- **Spark as the engine.** On a Spark cluster, Structured Streaming is the streaming engine Spark ships; a Beam streaming pipeline on Spark uses the DStream-based runner and the JVM SDKs only.<Ref name="beamspark" />
+- **Same code for batch and streaming.** Both offer it: Beam applies most transforms to bounded and unbounded data, and Structured Streaming uses the DataFrame API of Spark batch queries.<Ref name="beambasics" /><Ref name="ssindex" />
+- **Event-time control.** Beam exposes early, on-time and late firings through triggers and allowed lateness;<Ref name="beamprog" /> Structured Streaming expresses lateness with a watermark threshold and output modes.<Ref name="ssapis" />
+
+## See also
+
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Apache Spark vs Apache Flink](/wiki/Apache_Spark_vs_Apache_Flink)
+- [Micro-batch vs continuous processing vs real-time mode](/wiki/Micro-batch_vs_continuous_processing_vs_real-time_mode)
+- [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines)
+- [Structured Streaming vs Kafka Streams](/wiki/Structured_Streaming_vs_Kafka_Streams)
+- [Structured Streaming vs RisingWave](/wiki/Structured_Streaming_vs_RisingWave)
+- [Structured Streaming vs Azure Stream Analytics](/wiki/Structured_Streaming_vs_Azure_Stream_Analytics)
+- [Lakehouse streaming vs event streaming platforms](/wiki/Lakehouse_streaming_vs_event_streaming_platforms)
+- [Watermark](/wiki/Watermark)
+- [Windowing (stream processing)](</wiki/Windowing_(stream_processing)>)
+
+## References
+
+<References />

@@ -1,0 +1,92 @@
+---
+title: RDD vs DataFrame vs Dataset
+description: RDDs, DataFrames and Datasets are Apache Spark's three APIs for distributed data. RDDs hold arbitrary objects and run user functions as written; DataFrames and Datasets carry a schema, so Spark SQL can optimize them. DataFrames exist in every language, typed Datasets only in Scala and Java.
+categories: [Concepts, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/quick-start.md, docs/sql-programming-guide.md, docs/sql-getting-started.md, docs/rdd-programming-guide.md, docs/tuning.md, docs/index.md, docs/spark-connect-overview.md, docs/graphx-programming-guide.md, docs/streaming-programming-guide.md, python/docs/source/development/debugging.rst, Dataset.scala), the Spark 1.3.0 release notes, the SIGMOD 2015 Spark SQL paper, and a run of the examples in spark-shell and PySpark 4.3.0
+infobox:
+  type: concept
+  field: Data processing APIs in Apache Spark
+  key_parts: Schema, encoders, serialization, Catalyst optimizer, typed lambdas, language support, Spark Connect support
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[RDD](/wiki/RDD), [DataFrame](/wiki/DataFrame), [Dataset (Spark)](</wiki/Dataset_(Spark)>), [Encoder (Spark)](</wiki/Encoder_(Spark)>), [Catalyst optimizer](/wiki/Catalyst_optimizer), [Project Tungsten](/wiki/Project_Tungsten)"
+dyk: "the 2015 Spark SQL paper measured a [DataFrame](/wiki/DataFrame) aggregation running 12 times faster than the same logic written with Python [RDD](/wiki/RDD) functions"
+navbox: true
+---
+
+**RDD vs DataFrame vs Dataset** compares the three APIs that [Apache Spark](/wiki/Apache_Spark) offers for distributed data. An [RDD](/wiki/RDD) (resilient distributed dataset) is a fault-tolerant collection of elements partitioned across a cluster;<Ref name="rddguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> a [Dataset](</wiki/Dataset_(Spark)>) is a strongly typed collection of objects that runs on Spark SQL's optimized engine; and a [DataFrame](/wiki/DataFrame) is a Dataset organized into named columns, written `Dataset[Row]` in Scala.<Ref name="sqlguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-programming-guide.md" title="Spark SQL, DataFrames and Datasets Guide (docs/sql-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> DataFrames and Datasets give Spark the structure of the data and the computation, which Spark SQL uses for extra optimizations; RDDs do not.<Ref name="sqlguide" /> The Spark Quick Start recommends that RDD users switch to the Dataset, giving performance as the reason, and states that the RDD interface is still supported.<Ref name="quick" url="https://github.com/apache/spark/blob/v4.3.0/docs/quick-start.md" title="Quick Start (docs/quick-start.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Differences
+
+| | RDD | DataFrame | Dataset |
+|---|---|---|---|
+| **Introduced** | The original API; the main interface before Spark 2.0<Ref name="quick" /> | Spark 1.3.0<Ref name="r130" url="https://spark.apache.org/releases/spark-release-1-3-0.html" title="Spark Release 1.3.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Spark 1.6<Ref name="sqlguide" /> |
+| **Elements** | Arbitrary Java or Python objects<Ref name="paper" url="https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf" title="Spark SQL: Relational Data Processing in Spark (SIGMOD 2015)" author="Michael Armbrust, Reynold S. Xin, Cheng Lian, Yin Huai, Davies Liu, Joseph K. Bradley, Xiangrui Meng, Tomer Kaftan, Michael J. Franklin, Ali Ghodsi, Matei Zaharia" publisher="ACM SIGMOD 2015" date="2015" accessDate="2026-12-15" /> | Rows with named, typed columns<Ref name="sqlguide" /> | Objects of one JVM type `T`<Ref name="dataset" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/Dataset.scala" title="Dataset.scala (tag v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Languages** | Scala, Java, Python<Ref name="rddguide" /> | Python, Scala, Java, R<Ref name="sqlguide" /> | Scala and Java only<Ref name="sqlguide" /> |
+| **Operations** | Functions such as `map`, `filter` and `reduceByKey` that take user code<Ref name="rddguide" /> | Column expressions and SQL ("untyped" transformations)<Ref name="dataset" /> | Both typed lambdas over `T` and untyped column operations<Ref name="dataset" /> |
+| **Optimizer** | None; the engine does not see the structure of the data or the meaning of user functions<Ref name="paper" /> | [Catalyst](/wiki/Catalyst_optimizer)<Ref name="paper" /> | Catalyst<Ref name="dataset" /> |
+| **Serialization** | Java serialization by default, or Kryo<Ref name="tuning" url="https://github.com/apache/spark/blob/v4.3.0/docs/tuning.md" title="Tuning Spark (docs/tuning.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | The same as a Dataset, since a DataFrame is a Dataset of `Row`<Ref name="sqlguide" /> | [Encoders](</wiki/Encoder_(Spark)>) that generate code to convert objects to and from the binary format<Ref name="started" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-getting-started.md" title="Getting Started (docs/sql-getting-started.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Typing** | Strongly typed<Ref name="sqlguide" /> | Column names and types are resolved when Spark analyzes the plan<Ref name="paper" /> | Strongly typed, like an RDD<Ref name="sqlguide" /> |
+| **[Spark Connect](/wiki/Spark_Connect)** | Not supported<Ref name="connect" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Supported in Python and Scala<Ref name="index" url="https://github.com/apache/spark/blob/v4.3.0/docs/index.md" title="Spark Overview (docs/index.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Supported in Scala<Ref name="index" /> |
+
+## Which is faster?
+
+For the same computation, the Spark documentation recommends Datasets over RDDs for performance.<Ref name="quick" /> Three mechanisms explain the gap:
+
+- **Optimization.** Spark SQL interfaces give Spark the structure of the data and of the computation, and Spark uses it for extra optimizations.<Ref name="sqlguide" /> With an RDD, Spark sees only arbitrary objects and functions containing arbitrary code, so it can pipeline operations but cannot, for example, push a filter into a file scan or choose a join strategy.<Ref name="paper" /> See [predicate pushdown](/wiki/Predicate_pushdown).
+- **Memory format.** RDDs hold Java objects, which the tuning guide says can take 2 to 5 times more space than the raw data in their fields, and which the garbage collector must track.<Ref name="tuning" /> Datasets store rows in a binary structure produced by encoders, which often has a much lower memory footprint; see [Project Tungsten](/wiki/Project_Tungsten).<Ref name="dataset" />
+- **Serialization.** RDDs are serialized with Java serialization, which the tuning guide calls flexible but often quite slow, or with Kryo.<Ref name="tuning" /> Encoders use a format that lets Spark filter, sort and hash data without deserializing it back into objects.<Ref name="started" />
+
+In PySpark the gap is larger, because RDD functions are Python code that runs in Python worker processes on the executors, while for DataFrame operations Python only builds the logical plan and execution is compiled to JVM bytecode.<Ref name="paper" /><Ref name="debug" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/development/debugging.rst" title="Debugging PySpark (python/docs/source/development/debugging.rst at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The 2015 Spark SQL paper measured a distributed aggregation over 1 billion integer pairs on Spark 1.3 and a five-worker cluster: the DataFrame version ran 12 times faster than the Python RDD version and 2 times faster than the Scala RDD version, which the authors attribute mainly to code generation avoiding the allocation of key-value pairs.<Ref name="paper" /> The paper gives the figures for that one program, on a release from 2015.
+
+## When each is used
+
+- **DataFrame** is the main API of Spark SQL in every language, and the only structured API in Python and R.<Ref name="sqlguide" />
+- **Dataset** is used in Scala and Java when code works with domain classes and benefits from compile-time type checks, while keeping Spark SQL's engine.<Ref name="sqlguide" />
+- **RDD** remains the base of older libraries: [GraphX](/wiki/GraphX) extends the RDD with its graph abstraction,<Ref name="graphx" url="https://github.com/apache/spark/blob/v4.3.0/docs/graphx-programming-guide.md" title="GraphX Programming Guide (docs/graphx-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> and a [DStream](</wiki/Spark_Streaming_(DStreams)>) is a continuous series of RDDs.<Ref name="streaming" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming-programming-guide.md" title="Spark Streaming Programming Guide (docs/streaming-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The RDD programming guide also covers persistence levels and shared variables, broadcast variables and accumulators, at the RDD level.<Ref name="rddguide" /> Applications that use RDDs cannot run on Spark Connect.<Ref name="connect" />
+
+## Converting between them
+
+Each API can be turned into the others. In Scala, tested on Spark 4.3.0:
+
+```scala
+import spark.implicits._
+
+case class Order(customerId: Long, amount: Double)
+
+val ds = Seq(Order(1, 10.0), Order(1, -1.0), Order(2, 5.0)).toDS() // Dataset[Order]
+val df = ds.toDF()                                                 // DataFrame = Dataset[Row]
+val typed = df.as[Order]                                           // back to Dataset[Order]
+val rdd = ds.rdd                                                   // RDD[Order]
+
+val totals = (rdd
+  .filter(_.amount > 0)
+  .map(o => (o.customerId, o.amount))
+  .reduceByKey(_ + _))                                             // RDD[(Long, Double)]
+```
+
+In PySpark, `df.rdd` returns an RDD of `Row` objects and `spark.createDataFrame(rdd)` builds a DataFrame from one; there is no Dataset.<Ref name="sqlguide" />
+
+```python
+rdd_totals = (
+    orders.rdd
+          .filter(lambda r: r.amount > 0)
+          .map(lambda r: (r.customer_id, r.amount))
+          .reduceByKey(lambda a, b: a + b)
+)
+```
+
+## See also
+
+- [RDD](/wiki/RDD)
+- [DataFrame](/wiki/DataFrame)
+- [Dataset (Spark)](</wiki/Dataset_(Spark)>)
+- [Encoder (Spark)](</wiki/Encoder_(Spark)>)
+- [DataFrame API vs Spark SQL](/wiki/DataFrame_API_vs_Spark_SQL)
+- [Scala vs PySpark](/wiki/Scala_vs_PySpark)
+- [MapReduce vs Apache Spark](/wiki/MapReduce_vs_Apache_Spark)
+
+## References
+
+<References />

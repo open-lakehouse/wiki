@@ -3,8 +3,8 @@ title: Time travel (SQL)
 description: Time travel in SQL is a query that reads a table as it was at an earlier version or point in time, written in Apache Spark SQL as SELECT...
 categories: [Concepts, Glossary terms, Apache Spark, Table formats]
 verified:
-  date: "2026-12-10"
-  against: the v4.3.0 tag of apache/spark (SqlBaseParser.g4, SQLConf.scala, TableCatalog.java, TimeTravelSpec.scala, DataFrameReader.scala, docs/sql-migration-guide.md), the Spark 3.3.0, 3.4.0, 4.0.0 and 4.3.0 release notes, Delta Lake batch reads and writes docs, Apache Iceberg 1.12.0 Spark queries and configuration docs, Apache Hudi 1.2.1 SQL queries and quick start docs, Trino 484 Iceberg and Delta Lake connector docs, the Snowflake AT/BEFORE reference and the BigQuery query syntax and time travel docs; on 2026-12-10, the Iceberg Spark integration at apache-iceberg-1.12.0 (SparkCatalog.java, SparkReadOptions.java, Spark3Util.java, IcebergSource.java and docs/docs/spark-queries.md) and apache/iceberg PR 15240
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (SqlBaseParser.g4, SQLConf.scala, TableCatalog.java, TimeTravelSpec.scala, DataFrameReader.scala, docs/sql-migration-guide.md), the Spark 3.3.0, 3.4.0, 4.0.0 and 4.3.0 release notes, Delta Lake batch reads and writes docs, Apache Iceberg 1.12.0 Spark queries and configuration docs, Apache Hudi 1.2.1 SQL queries and quick start docs, Trino 484 Iceberg and Delta Lake connector docs, the Snowflake AT/BEFORE reference and the BigQuery query syntax and time travel docs; on 2026-12-10, the Iceberg Spark integration at apache-iceberg-1.12.0 (SparkCatalog.java, SparkReadOptions.java, Spark3Util.java, IcebergSource.java and docs/docs/spark-queries.md) and apache/iceberg PR 15240; on 2026-12-15, DeltaHistoryManager.scala, PROTOCOL.md (In-Commit Timestamps), docs/src/content/docs/delta-batch.mdx and delta-error-classes.json at Delta Lake tag v4.5.0, docs/docs/spark-queries.md (time travel, history table) at apache-iceberg-1.12.0, and spark.sql.session.timeZone in SQLConf.scala at Spark v4.1.0
 infobox:
   type: concept
   also_known_as: AS OF query, temporal query, snapshot query
@@ -15,7 +15,7 @@ infobox:
 navbox: true
 ---
 
-**Time travel** in SQL is a query that reads a table as it was at an earlier version or point in time, written in [Apache Spark](/wiki/Apache_Spark) SQL as `SELECT ... FROM t VERSION AS OF v` or `SELECT ... FROM t TIMESTAMP AS OF ts`.<Ref name="grammar" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> Spark parses the clause, and the table format resolves it: [Delta Lake](/wiki/Delta_Lake) maps the version to a commit in its transaction log, and [Apache Iceberg](/wiki/Apache_Iceberg) maps it to a snapshot ID, branch or tag. Time travel is used to reproduce reports and models, audit changes and recover from bad writes, and it works only while the old data and metadata are still retained.<Ref name="delta" url="https://docs.delta.io/latest/delta-batch.html" title="Table batch reads and writes" publisher="Delta Lake (Linux Foundation)" accessDate="2026-11-23" />
+**Time travel** in SQL is a query that reads a table as it was at an earlier version or point in time, written in [Apache Spark](/wiki/Apache_Spark) SQL as `SELECT ... FROM t VERSION AS OF v` or `SELECT ... FROM t TIMESTAMP AS OF ts`.<Ref name="grammar" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4" title="SqlBaseParser.g4 (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> Spark parses the clause, and the table format resolves it: [Delta Lake](/wiki/Delta_Lake) maps the version to a commit in its transaction log, and [Apache Iceberg](/wiki/Apache_Iceberg) maps it to a snapshot ID, branch or tag. A timestamp selects the version that was current at that moment, the latest commit at or before it, so a result that looks like the wrong snapshot usually comes from the timestamp being read in a different time zone, from commit time differing from the time the data describes, or from an Iceberg name or unit that resolves differently than intended.<Ref name="dhm" url="https://github.com/delta-io/delta/blob/v4.5.0/spark/src/main/scala/org/apache/spark/sql/delta/DeltaHistoryManager.scala" title="DeltaHistoryManager.scala (v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /><Ref name="iceq2" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Time travel is used to reproduce reports and models, audit changes and recover from bad writes, and it works only while the old data and metadata are still retained.<Ref name="delta" url="https://docs.delta.io/latest/delta-batch.html" title="Table batch reads and writes" publisher="Delta Lake (Linux Foundation)" accessDate="2026-11-23" />
 
 ## What is the syntax in Apache Spark?
 
@@ -52,6 +52,30 @@ The same reads with the DataFrame API, where `spark.read.table` passes its optio
 df_v12 = spark.read.option("versionAsOf", 12).table("sales.orders")
 df_nov = spark.read.option("timestampAsOf", "2026-11-01 00:00:00").table("sales.orders")
 ```
+
+## Why does time travel return the wrong snapshot?
+
+| Cause | Effect | Check |
+|---|---|---|
+| **The timestamp is commit time, not data time** | Delta Lake returns the latest commit at or before the timestamp; Iceberg's `as-of-timestamp` selects the snapshot that was current at that time. Late-arriving data committed after the timestamp is not in the result<Ref name="dhm" /><Ref name="iceq2" /> | `DESCRIBE HISTORY` (Delta) or the `snapshots` and `history` metadata tables (Iceberg) |
+| **Time zone** | A timestamp string without an offset is read in the session time zone, `spark.sql.session.timeZone`, which defaults to the JVM's local zone<Ref name="sqlconf2" url="https://github.com/apache/spark/blob/v4.1.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.1.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Use a literal with an offset, such as `'2026-11-01T00:00:00Z'`, which Delta accepts<Ref name="deltabatch2" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-batch.mdx" title="Table batch reads and writes (docs at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> |
+| **Copied Delta table directory** | Without in-commit timestamps, a version's timestamp comes from its log file's modification time, which a copy can change; version numbers are unaffected<Ref name="deltabatch2" /><Ref name="dproto" url="https://github.com/delta-io/delta/blob/v4.5.0/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> | Query by version, or enable `delta.enableInCommitTimestamps`, which stores each commit's timestamp in the log<Ref name="dproto" /> |
+| **Iceberg branch or tag named like a snapshot ID** | `VERSION AS OF '1'` reads snapshot ID 1, not the tag `1`<Ref name="iceq2" /> | Prefix reference names, as the Iceberg documentation suggests (for example `snapshot-1`) |
+| **Seconds versus milliseconds in Iceberg** | SQL accepts a Unix timestamp in seconds; the DataFrame option `as-of-timestamp` takes milliseconds<Ref name="iceq2" /> | Compare the value with `committed_at` in the `snapshots` table |
+| **Iceberg rollback** | A rolled-back snapshot stays in the table but is no longer an ancestor of the current state; the `history` table marks it with `is_current_ancestor = false`<Ref name="iceq2" /> | `SELECT * FROM t.history` |
+| **Iceberg branch query** | A query on a branch uses the table's current schema, while a query by snapshot ID or timestamp uses that snapshot's schema<Ref name="iceq" /> | Compare with a query by snapshot ID |
+| **Timestamp outside the history** | Delta fails with `DELTA_TIMESTAMP_GREATER_THAN_COMMIT` after the latest commit, and `DELTA_TIMESTAMP_EARLIER_THAN_COMMIT_RETENTION` before the earliest available version<Ref name="derr" url="https://github.com/delta-io/delta/blob/v4.5.0/spark/src/main/resources/error/delta-error-classes.json" title="delta-error-classes.json (v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> | `DESCRIBE HISTORY` |
+
+```sql
+-- Delta Lake: find the version that was current at a moment, then read it by number
+DESCRIBE HISTORY sales.orders;
+SELECT * FROM sales.orders VERSION AS OF 12;
+
+-- Iceberg: see which snapshots were current, and when
+SELECT made_current_at, snapshot_id, is_current_ancestor FROM lake.sales.orders.history;
+```
+
+Reading by version number or snapshot ID avoids every timestamp-related cause in the table.
 
 ## How do table formats compare?
 
@@ -108,6 +132,8 @@ Reads between two snapshots, rather than at one, are [incremental reads](/wiki/I
 - [Iceberg incremental reads in Spark](/wiki/Iceberg_incremental_reads_in_Spark)
 - [Open table format](/wiki/Open_table_format)
 - [Catalog plugin API (Spark)](</wiki/Catalog_plugin_API_(Spark)>)
+- [Recovering a Delta table after a failed write](/wiki/Recovering_a_Delta_table_after_a_failed_write)
+- [Delta Lake vacuum](/wiki/Delta_Lake_vacuum)
 
 ## References
 

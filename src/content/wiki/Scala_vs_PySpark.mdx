@@ -1,0 +1,95 @@
+---
+title: Scala vs PySpark
+description: Scala and PySpark are two language APIs for Apache Spark. DataFrame and SQL code runs on the same engine from either; they differ in the typed Dataset API (Scala and Java only), in where user functions run, and in tooling, packaging and Python-only libraries.
+categories: [Concepts, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/index.md, docs/sql-programming-guide.md, docs/spark-connect-overview.md, python/docs/source/index.rst, python/docs/source/development/debugging.rst, python/docs/source/getting_started/install.rst, python/docs/source/user_guide/udfandudtf.ipynb, python/docs/source/tutorial/sql/arrow_pandas.rst, python/pyspark/sql/session.py, docs/cluster-overview.md, docs/sql-getting-started.md, SQLConf.scala), the SIGMOD 2015 Spark SQL paper, and a run of the examples in spark-shell and PySpark 4.3.0 (Scala 2.13.18, Java 21)
+infobox:
+  type: concept
+  field: Programming languages for Apache Spark
+  key_parts: Typed Dataset API, DataFrame and SQL API, user-defined functions, Python workers, Py4J, Spark Connect clients
+  implementations: "[Apache Spark](/wiki/Apache_Spark) Scala API and PySpark"
+  related: "[Dataset (Spark)](</wiki/Dataset_(Spark)>), [DataFrame](/wiki/DataFrame), [User-defined function (Spark)](</wiki/User-defined_function_(Spark)>), [Spark Connect Scala client](/wiki/Spark_Connect_Scala_client), [Python versions for PySpark](/wiki/Python_versions_for_PySpark)"
+navbox: true
+---
+
+**Scala vs PySpark** compares two language APIs of [Apache Spark](/wiki/Apache_Spark): the Scala API, which must use the Scala version Spark was compiled for, and PySpark, Spark's Python API.<Ref name="index" url="https://github.com/apache/spark/blob/v4.3.0/docs/index.md" title="Spark Overview (docs/index.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="pyov" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/index.rst" title="PySpark Overview (python/docs/source/index.rst at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> For [DataFrame](/wiki/DataFrame) and SQL code the choice does not change how the query runs: Spark SQL uses the same execution engine whichever API or language expresses the computation.<Ref name="sqlguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-programming-guide.md" title="Spark SQL, DataFrames and Datasets Guide (docs/sql-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The languages differ in the typed [Dataset](</wiki/Dataset_(Spark)>) API, which exists only in Scala and Java, in where user-written functions run, and in the libraries around them, such as pandas and [pandas UDFs](/wiki/Pandas_UDF) in Python.<Ref name="sqlguide" /><Ref name="debug" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/development/debugging.rst" title="Debugging PySpark (python/docs/source/development/debugging.rst at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Differences
+
+| | Scala API (Spark 4.3) | PySpark (Spark 4.3) |
+|---|---|---|
+| **Language versions** | Scala 2.13; applications must use the Scala version Spark was built for<Ref name="index" /> | Python 3.11 or later<Ref name="index" /> |
+| **Runtime** | Java 17, 21 or 25<Ref name="index" /> | A Python process; classic PySpark also launches a JVM driver and talks to it through Py4J<Ref name="debug" /> |
+| **Installation** | Maven coordinates<Ref name="index" /> | PyPI (`pip install pyspark`), or the pure-Python `pyspark-client` for Spark Connect<Ref name="index" /><Ref name="install" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/getting_started/install.rst" title="Installation (python/docs/source/getting_started/install.rst at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **APIs** | DataFrame, typed Dataset, SQL, RDD<Ref name="sqlguide" /> | DataFrame, SQL, RDD; no Dataset API<Ref name="sqlguide" /> |
+| **Libraries** | Spark SQL, [Structured Streaming](/wiki/Structured_Streaming), [MLlib](/wiki/MLlib), [GraphX](/wiki/GraphX)<Ref name="index" /> | Spark SQL, DataFrames, Structured Streaming, MLlib, Spark Core, plus [pandas API on Spark](/wiki/Pandas_API_on_Spark)<Ref name="pyov" /> |
+| **User functions run in** | The executor processes<Ref name="cluster" url="https://github.com/apache/spark/blob/v4.3.0/docs/cluster-overview.md" title="Cluster Mode Overview (docs/cluster-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Python worker processes on the executors, launched when Python functions or data must be handled<Ref name="debug" /> |
+| **Interactive shell** | `spark-shell`, a modified Scala shell<Ref name="index" /> | `pyspark` shell<Ref name="pyov" /> |
+| **Spark Connect client** | Yes; see [Spark Connect Scala client](/wiki/Spark_Connect_Scala_client)<Ref name="connect" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Yes<Ref name="connect" /> |
+
+## Does the language change performance?
+
+For DataFrame and SQL operations, the Python program only builds a plan. The 2015 paper that introduced Spark SQL explains that with the DataFrame API only the logical plan is constructed in Python, and all physical execution is compiled into JVM bytecode.<Ref name="paper" url="https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf" title="Spark SQL: Relational Data Processing in Spark (SIGMOD 2015)" author="Michael Armbrust, Reynold S. Xin, Cheng Lian, Yin Huai, Davies Liu, Joseph K. Bradley, Xiangrui Meng, Tomer Kaftan, Michael J. Franklin, Ali Ghodsi, Matei Zaharia" publisher="ACM SIGMOD 2015" date="2015" accessDate="2026-12-15" /> The same query written in Scala and in Python is optimized by the [Catalyst optimizer](/wiki/Catalyst_optimizer) into the same kind of physical plan.<Ref name="sqlguide" />
+
+The difference appears when the code passes Python functions to Spark: Python [user-defined functions](</wiki/User-defined_function_(Spark)>), pandas UDFs or the RDD API. Those functions run in separate Python worker processes on the executors, so rows move between the JVM and Python.<Ref name="debug" /> The PySpark user guide says that scalar Python UDFs serialized with cloudpickle meet performance bottlenecks with large inputs and outputs, which is why Spark added [Arrow-optimized Python UDFs](/wiki/Arrow-optimized_Python_UDF).<Ref name="udfguide" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/user_guide/udfandudtf.ipynb" title="Chapter 5: Unleashing UDFs and UDTFs (PySpark user guide, v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> In Spark 4.3.0, `spark.sql.execution.pythonUDF.arrow.enabled` defaults to `true`.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+The Spark SQL paper measured the gap for an aggregation on Spark 1.3: the DataFrame version ran 12 times faster than the same logic written with Python RDD functions, and 2 times faster than a Scala RDD version, which the authors attribute mainly to code generation.<Ref name="paper" /> The measurement is from 2015 and compares APIs more than languages; see [RDD vs DataFrame vs Dataset](/wiki/RDD_vs_DataFrame_vs_Dataset).
+
+## Type safety
+
+The Dataset API gives Scala and Java programs a typed collection, `Dataset[T]`, whose lambdas are checked by the compiler against the fields of `T`; Python does not have it, and the Spark guide notes that Python's dynamic nature already gives some of its benefits, such as reading a field as `row.columnName`.<Ref name="sqlguide" /> DataFrame code in either language refers to columns by name, and whether a name is a valid column is not known until Spark's analyzer looks up the table.<Ref name="paper" /> In classic Spark a temporary view used in `spark.sql` is resolved at once, while in [Spark Connect](/wiki/Spark_Connect) it is analyzed lazily; see [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark).<Ref name="session" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/session.py" title="python/pyspark/sql/session.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Example
+
+The same aggregation in both languages, tested on Spark 4.3.0. In Scala, `orders.filter(o => o.amount > 0)` is a typed lambda over a case class:
+
+```scala
+import org.apache.spark.sql.functions._
+import spark.implicits._
+
+case class Order(customerId: Long, amount: Double)
+
+val orders = Seq(Order(1, 10.0), Order(1, -1.0), Order(2, 5.0)).toDS()
+val positive = orders.filter(o => o.amount > 0)        // typed: checked by the compiler
+val totals = positive.groupBy($"customerId").agg(sum($"amount").as("amount"))
+totals.show()
+```
+
+```python
+from pyspark.sql import SparkSession, functions as F
+
+spark = SparkSession.builder.getOrCreate()
+orders = spark.createDataFrame(
+    [(1, 10.0), (1, -1.0), (2, 5.0)], "customerId LONG, amount DOUBLE"
+)
+totals = (
+    orders.filter(F.col("amount") > 0)                 # a Column expression, not a lambda
+          .groupBy("customerId")
+          .agg(F.sum("amount").alias("amount"))
+)
+totals.show()
+```
+
+## Choosing between them
+
+The trade-offs that the sources document are these:
+
+- **Python ecosystem.** PySpark converts to and from pandas and PyArrow, and offers pandas UDFs and the pandas API on Spark.<Ref name="arrow" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/tutorial/sql/arrow_pandas.rst" title="Apache Arrow in PySpark (arrow_pandas.rst at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [PySpark vs pandas](/wiki/PySpark_vs_pandas).
+- **JVM ecosystem.** Scala code can use the typed Dataset API and [encoders](</wiki/Encoder_(Spark)>), and must be compiled against Spark's Scala version (2.13 in every Spark 4 release); see [Scala 2.12 and 2.13 in Spark](/wiki/Scala_2.12_and_2.13_in_Spark).<Ref name="index" />
+- **Custom per-row logic.** Logic that cannot be written with built-in functions runs in Python worker processes when written in Python, with data passed between the JVM and Python.<Ref name="debug" />
+- **SQL from either.** Both APIs run SQL through `spark.sql`, which returns a DataFrame; see [DataFrame API vs Spark SQL](/wiki/DataFrame_API_vs_Spark_SQL).<Ref name="started" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-getting-started.md" title="Getting Started (docs/sql-getting-started.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## See also
+
+- [PySpark vs pandas](/wiki/PySpark_vs_pandas)
+- [DataFrame API vs Spark SQL](/wiki/DataFrame_API_vs_Spark_SQL)
+- [RDD vs DataFrame vs Dataset](/wiki/RDD_vs_DataFrame_vs_Dataset)
+- [Python versions for PySpark](/wiki/Python_versions_for_PySpark)
+- [Java versions for Spark](/wiki/Java_versions_for_Spark)
+- [Spark Connect Scala client](/wiki/Spark_Connect_Scala_client)
+
+## References
+
+<References />

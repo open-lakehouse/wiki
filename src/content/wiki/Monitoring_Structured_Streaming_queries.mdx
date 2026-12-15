@@ -1,0 +1,119 @@
+---
+title: Monitoring Structured Streaming queries
+description: Structured Streaming queries in Apache Spark are monitored through progress reports produced after each micro-batch, read interactively, received by a StreamingQueryListener, shown in the Spark UI, or exported as Dropwizard metrics. These reports are the inputs for lag alerts and streaming SLAs.
+categories: [Concepts, Apache Spark, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: docs/streaming/apis-on-dataframes-and-datasets.md (Managing and Monitoring Streaming Queries) and docs/web-ui.md at tag v4.3.0 of apache/spark, and StreamingQueryListener.scala, progress.scala, python/pyspark/sql/streaming/listener.py, KafkaMicroBatchStream.scala and SQLConf.scala at the same tag
+infobox:
+  type: concept
+  also_known_as: Streaming query metrics, StreamingQueryListener
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: "`StreamingQueryProgress`, `StreamingQueryStatus`, `StreamingQueryListener`, Structured Streaming tab of the Spark UI, Dropwizard metrics"
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark)"
+  related: "[Streaming query lag](/wiki/Streaming_query_lag), [Spark listener](/wiki/Spark_listener), [Spark UI](/wiki/Spark_UI), [Data SLA](/wiki/Data_SLA)"
+navbox: true
+---
+
+**Monitoring Structured Streaming queries** means reading the metrics that [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming) produces for each running query: a progress report after every micro-batch, and a status that says what the query is doing now. Spark offers four ways to get them: interactively from the `StreamingQuery` object, asynchronously through a `StreamingQueryListener`, in the Structured Streaming tab of the [Spark UI](/wiki/Spark_UI), and through Dropwizard metrics sinks.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="webui" url="https://github.com/apache/spark/blob/v4.3.0/docs/web-ui.md" title="Web UI: Structured Streaming Tab (docs/web-ui.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A streaming [SLA](/wiki/Data_SLA) or freshness alert is usually built on these reports, for example on input and processing rates, batch duration and offsets behind the latest.
+
+## What metrics does a streaming query report?
+
+The progress report, `StreamingQueryProgress`, has been part of Spark since 2.1.0. It describes one trigger of the query.<Ref name="progress" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/streaming/progress.scala" title="progress.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+| Field | Meaning |
+|---|---|
+| `id`, `runId`, `name` | The query id, which survives restarts from the same checkpoint; the run id, new at every start; the query name<Ref name="guide" /> |
+| `batchId`, `batchDuration`, `timestamp` | Which micro-batch, how long it took, when it started<Ref name="progress" /> |
+| `numInputRows`, `inputRowsPerSecond`, `processedRowsPerSecond` | Totals across all sources<Ref name="progress" /> |
+| `durationMs` | Time per phase; the Spark UI lists `addBatch`, `getBatch`, `latestOffset` and `getOffset`, `queryPlanning` and `walCommit`<Ref name="webui" /> |
+| `eventTime` | `min`, `max` and `avg` event time in the batch and the `watermark` used<Ref name="progress" /> |
+| `stateOperators` | Per stateful operator: `numRowsTotal`, `numRowsUpdated`, `numRowsRemoved`, `numRowsDroppedByWatermark`, `memoryUsedBytes`, `commitTimeMs`, `numShufflePartitions`, `numStateStoreInstances` and custom metrics<Ref name="progress" /> |
+| `sources` | Per source: `startOffset`, `endOffset`, `latestOffset`, row counts, rates and source-specific `metrics`<Ref name="progress" /> |
+| `sink` | Sink description and `numOutputRows`<Ref name="progress" /> |
+| `observedMetrics` | Named metrics defined in the query with `observe`<Ref name="progress" /> |
+
+For a Kafka source, `metrics` contains `minOffsetsBehindLatest`, `maxOffsetsBehindLatest` and `avgOffsetsBehindLatest`, computed per partition from the latest available offset and the consumed offset.<Ref name="kms" url="https://github.com/apache/spark/blob/v4.3.0/connector/kafka-0-10-sql/src/main/scala/org/apache/spark/sql/kafka010/KafkaMicroBatchStream.scala" title="KafkaMicroBatchStream.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Streaming query lag](/wiki/Streaming_query_lag).
+
+## Ways to read the metrics
+
+| Interface | How | Scope | Notes |
+|---|---|---|---|
+| `query.lastProgress`, `query.recentProgress` | Call on a `StreamingQuery` | One query | Python returns dictionaries; Scala and Java return `StreamingQueryProgress` objects<Ref name="guide" />. 100 updates are kept by default (`spark.sql.streaming.numRecentProgressUpdates`)<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| `query.status` | Call on a `StreamingQuery` | One query | Whether a trigger is active and data is available, and a status message<Ref name="guide" /> |
+| `StreamingQueryListener` | `spark.streams.addListener(...)` | All queries of the `SparkSession` | Callbacks for start, progress, idle and termination<Ref name="guide" /><Ref name="listener" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/streaming/StreamingQueryListener.scala" title="StreamingQueryListener.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Spark UI, Structured Streaming tab | Web UI of the application | Micro-batch queries | Charts of input rate, process rate, input rows, batch duration, operation durations, global watermark gap and aggregated state metrics<Ref name="webui" /> |
+| Dropwizard metrics | `spark.sql.streaming.metricsEnabled=true` | Queries started after the setting | Sent to the configured Spark metrics sinks, such as JMX or Graphite; default `false`<Ref name="guide" /><Ref name="sqlconf" /> |
+
+The Spark web UI documentation describes the statistics page of the Structured Streaming tab as an early-release version that is still under development.<Ref name="webui" />
+
+## How does StreamingQueryListener work?
+
+`StreamingQueryListener` is an abstract class with four callbacks:<Ref name="listener" />
+
+| Callback | Event | Since |
+|---|---|---|
+| `onQueryStarted` | `QueryStartedEvent` (id, run id, name, timestamp) | 2.0.0 |
+| `onQueryProgress` | `QueryProgressEvent`, which carries a `StreamingQueryProgress` | 2.0.0 |
+| `onQueryIdle` | `QueryIdleEvent` (id, run id, timestamp) | 3.5.0 |
+| `onQueryTerminated` | `QueryTerminatedEvent`, with the exception if the query failed | 2.0.0 |
+
+`onQueryStarted` is called synchronously with `DataStreamWriter.start()`, so a slow listener delays the start of the query. `onQueryProgress` is asynchronous: by the time it runs, the query may already have moved on or terminated.<Ref name="pylistener" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/streaming/listener.py" title="python/pyspark/sql/streaming/listener.py (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="listener" /> An idle event follows when a query has had no data for `spark.sql.streaming.noDataProgressEventInterval`, by default 10 seconds.<Ref name="sqlconf" />
+
+The Python `StreamingQueryListener` was added in PySpark 3.4.0. `onQueryIdle` is not abstract in Python, so listeners written before 3.5 still work.<Ref name="pylistener" />
+
+### Example
+
+A listener for Spark 4.3 that forwards the numbers an SLA alert needs. `send_metric` stands for any metrics client.
+
+```python
+from pyspark.sql.streaming import StreamingQueryListener
+
+
+class SlaListener(StreamingQueryListener):
+    def onQueryStarted(self, event):
+        send_metric("stream.started", 1, query=str(event.id))
+
+    def onQueryProgress(self, event):
+        p = event.progress
+        tags = {"query": p.name or str(p.id)}
+        send_metric("stream.batch_duration_ms", p.batchDuration, **tags)
+        send_metric("stream.input_rps", p.inputRowsPerSecond, **tags)
+        send_metric("stream.processed_rps", p.processedRowsPerSecond, **tags)
+        for s in p.sources:
+            behind = s.metrics.get("maxOffsetsBehindLatest")
+            if behind is not None:
+                send_metric("stream.max_offsets_behind", int(behind), **tags)
+
+    def onQueryTerminated(self, event):
+        send_metric("stream.failed", 1 if event.exception else 0, query=str(event.id))
+
+
+spark.streams.addListener(SlaListener())
+```
+
+## Monitoring for a streaming SLA
+
+A [data SLA](/wiki/Data_SLA) for a stream is usually stated as freshness: how old the newest data in the output may be. The progress report gives several indicators that can back such an objective; which one fits depends on the promise.
+
+| Indicator | Built from | What it catches |
+|---|---|---|
+| Throughput deficit | `processedRowsPerSecond` below `inputRowsPerSecond` over several batches<Ref name="progress" /> | Lag that will keep growing |
+| Backlog | Kafka `maxOffsetsBehindLatest`, or `endOffset` vs `latestOffset`<Ref name="kms" /><Ref name="progress" /> | How much input is waiting |
+| Batch duration | `batchDuration` against the trigger interval<Ref name="progress" /> | Batches that miss their interval |
+| Event-time delay | Batch `timestamp` minus `eventTime.max` or `eventTime.watermark`<Ref name="progress" /> | How old the processed data is |
+| Liveness | Time since the last progress or idle event<Ref name="listener" /> | Hung or stopped queries |
+| Failure | `onQueryTerminated` with an exception<Ref name="listener" /> | Crashed queries |
+
+## See also
+
+- [Streaming query lag](/wiki/Streaming_query_lag)
+- [Data SLA](/wiki/Data_SLA)
+- [Spark listener](/wiki/Spark_listener)
+- [Spark UI](/wiki/Spark_UI)
+- [Data observability](/wiki/Data_observability)
+- [Sizing a Structured Streaming cluster](/wiki/Sizing_a_Structured_Streaming_cluster)
+
+## References
+
+<References />
