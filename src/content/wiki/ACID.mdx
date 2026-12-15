@@ -1,10 +1,10 @@
 ---
 title: ACID
-description: ACID is the set of four properties that a database transaction guarantees; open table formats provide the atomicity part for files on object storage by making each commit a single metadata step.
+description: ACID is the set of four properties that a database transaction guarantees. On a data lake, ACID transactions come from an open table format such as Delta Lake, Apache Iceberg or Apache Hudi, which makes each write visible as one atomic commit in table metadata.
 categories: [Concepts, Glossary terms, Table formats]
 verified:
-  date: "2026-12-08"
-  against: the PostgreSQL current documentation (glossary), the Delta Lake PROTOCOL.md and storage documentation at v4.4.1, the Apache Iceberg 1.12.0 table spec (site/docs/spec.md), and the Apache Hudi 1.2.1 concurrency control and timeline documentation
+  date: "2026-12-15"
+  against: "Re-checked on 2026-12-15: the Delta Lake concurrency control documentation, the Apache Iceberg 1.12.0 table spec (Goals, Optimistic Concurrency), the Apache Hudi 1.2.1 concurrency control documentation and the Apache ORC v2.3.1 ACID page. Checked on 2026-12-08: the PostgreSQL current documentation (glossary), the Delta Lake PROTOCOL.md and storage documentation at v4.4.1, the Apache Iceberg 1.12.0 table spec (site/docs/spec.md), and the Apache Hudi 1.2.1 concurrency control and timeline documentation"
 infobox:
   type: concept
   also_known_as: ACID transactions, ACID properties
@@ -15,13 +15,29 @@ infobox:
 navbox: true
 ---
 
-**ACID** is the set of four properties that a database transaction guarantees: atomicity, consistency, isolation and durability.<Ref name="pg-glossary" url="https://www.postgresql.org/docs/current/glossary.html" title="Glossary (PostgreSQL documentation)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" /> In an [open table format](/wiki/Open_table_format), ACID describes a table whose writes become visible as one unit at a single commit, and whose readers always see a consistent state of the table.
+**ACID** is the set of four properties that a database transaction guarantees: atomicity, consistency, isolation and durability.<Ref name="pg-glossary" url="https://www.postgresql.org/docs/current/glossary.html" title="Glossary (PostgreSQL documentation)" publisher="PostgreSQL Global Development Group" accessDate="2026-12-08" /> A [data lake](/wiki/Data_lake) of plain files has no transactions of its own; ACID transactions on a data lake come from an [open table format](/wiki/Open_table_format), such as [Delta Lake](/wiki/Delta_Lake), [Apache Iceberg](/wiki/Apache_Iceberg) or [Apache Hudi](/wiki/Apache_Hudi), that records which files belong to the table and makes each write visible as one atomic commit. Readers of such a table always see one consistent, committed state of it.<Ref name="delta-cc" url="https://docs.delta.io/concurrency-control/" title="Concurrency control (Delta Lake documentation)" publisher="Delta Lake project" accessDate="2026-12-15" /><Ref name="iceberg-spec-1215" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
 
 This page covers the single-table case. The property set is defined for database transactions; the table formats apply it to files that live on object storage.
 
 ## The four properties
 
 The PostgreSQL glossary describes atomicity as the property that a transaction's operations "complete as a single unit or none do", and says that after a system failure no partial results are visible.<Ref name="pg-glossary" /> Isolation, the rule for what a transaction sees while other transactions run, is covered by [Snapshot isolation](/wiki/Snapshot_isolation) and [Serializable isolation](/wiki/Serializable_isolation).
+
+## Why a plain data lake is not ACID
+
+A data lake that is only a directory of [Apache Parquet](/wiki/Apache_Parquet) or ORC files has no record of which files form the current table. The Apache ORC documentation describes the situation in Apache Hive before Hive ACID tables: the only atomic way to add data was to add a new partition, and updating or deleting data meant removing a partition and adding it back, which was not atomic.<Ref name="orc-acid" url="https://github.com/apache/orc/blob/v2.3.1/site/_docs/acid.md" title="ACID support (Apache ORC v2.3.1 documentation source)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The difference between the data files and the layer that groups them into a table is covered in [File format vs table format](/wiki/File_format_vs_table_format).
+
+## How do data lakes get ACID transactions?
+
+Each open table format keeps a log or tree of metadata next to the data files, and a write becomes part of the table only when a new metadata version is committed. The table compares how the three formats describe their guarantees.
+
+| | Delta Lake | Apache Iceberg | Apache Hudi |
+|---|---|---|---|
+| **Commit point** | A new entry in the transaction log<Ref name="delta-proto-450" url="https://github.com/delta-io/delta/blob/v4.5.0/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> | An atomic swap of one table metadata file for another<Ref name="iceberg-spec-1215" /> | A commit published atomically to the timeline<Ref name="hudi-cc-1215" url="https://hudi.apache.org/docs/concurrency_control" title="Concurrency Control (Apache Hudi 1.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Concurrent writers** | Optimistic concurrency control; a conflicting write fails with a concurrent modification exception<Ref name="delta-cc" /> | Optimistic; a writer whose base version is no longer current retries against the new version<Ref name="iceberg-spec-1215" /> | Optimistic concurrency control (OCC), or non-blocking concurrency control (NBCC) for streaming writers<Ref name="hudi-cc-1215" /> |
+| **Isolation as documented** | Readers keep the consistent snapshot their job started with; concurrent writes get a serial order<Ref name="delta-cc" /> | Serializable isolation; readers use a committed snapshot and take no locks<Ref name="iceberg-spec-1215" /> | Snapshot isolation between writers, table services and readers<Ref name="hudi-cc-1215" /> |
+
+The isolation levels themselves are explained in [Snapshot isolation](/wiki/Snapshot_isolation) and [Serializable isolation](/wiki/Serializable_isolation). For a side-by-side view of the two most used formats, see [Delta Lake vs Apache Iceberg](/wiki/Delta_Lake_vs_Apache_Iceberg).
 
 ## Why files on object storage need a commit step
 
@@ -45,7 +61,9 @@ A commit does not delete the files it replaces. Files that no retained table ver
 
 ## What the term is not
 
-Storing Parquet files in a folder does not make a table ACID. The guarantee comes from the commit protocol in the table format, not from the data file format.
+Storing Parquet files in a folder does not make a table ACID. The guarantee comes from the commit protocol in the table format, not from the data file format; see [Delta Lake vs Parquet](/wiki/Delta_Lake_vs_Parquet).
+
+ACID on a lakehouse table also does not make the table a transactional (OLTP) database. The Apache ORC documentation says of Hive ACID tables that they can update millions of rows in one transaction but cannot support millions of transactions an hour.<Ref name="orc-acid" />
 
 ## See also
 
@@ -56,6 +74,8 @@ Storing Parquet files in a folder does not make a table ACID. The guarantee come
 - [Delta Lake](/wiki/Delta_Lake)
 - [Apache Iceberg](/wiki/Apache_Iceberg)
 - [Apache Hudi](/wiki/Apache_Hudi)
+- [File format vs table format](/wiki/File_format_vs_table_format)
+- [Lakehouse vs data lake](/wiki/Lakehouse_vs_data_lake)
 
 ## References
 

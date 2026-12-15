@@ -3,8 +3,8 @@ title: File format vs table format
 description: A file format defines how data is laid out inside one file; a table format defines which files make up a table, at which version, with which schema and partitioning.
 categories: [Concepts, Glossary terms, Table formats, File formats, Comparisons]
 verified:
-  date: "2026-12-08"
-  against: the parquet-format README at apache-parquet-format-2.14.0, the Apache ORC docs at v2.3.1 (acid.md), the Avro specification at release-1.12.2, the Apache Iceberg spec at apache-iceberg-1.12.0, the Delta Lake protocol at v4.4.1, HoodieFileFormat.java at Apache Hudi release-1.2.1, and the Lance format specification at v15.0.0
+  date: "2026-12-15"
+  against: "Re-checked on 2026-12-15: the Apache Iceberg spec at apache-iceberg-1.12.0 (Goals), the Apache ORC docs at v2.3.1 (acid.md) and the Delta Lake protocol at v4.5.0. Checked on 2026-12-08: the parquet-format README at apache-parquet-format-2.14.0, the Apache ORC docs at v2.3.1 (acid.md), the Avro specification at release-1.12.2, the Apache Iceberg spec at apache-iceberg-1.12.0, the Delta Lake protocol at v4.4.1, HoodieFileFormat.java at Apache Hudi release-1.2.1, and the Lance format specification at v15.0.0"
 infobox:
   type: concept
   field: Data storage formats
@@ -14,7 +14,7 @@ infobox:
 navbox: true
 ---
 
-A **file format** defines how data is laid out inside one file; a **table format** defines which files make up a table, at which version, with which schema and partitioning. [Apache Parquet](/wiki/Apache_Parquet), [Apache ORC](/wiki/Apache_ORC) and [Apache Avro](/wiki/Apache_Avro) are file formats. [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) and [Apache Hudi](/wiki/Apache_Hudi) are table formats, and they store their data in files of one of those file formats. The two words are often confused because both are called "formats" and because some projects, such as [Lance](/wiki/Lance_file_format), define both layers.
+A **file format** defines how data is laid out inside one file; a **table format** defines which files make up a table, at which version, with which schema and partitioning. [Apache Parquet](/wiki/Apache_Parquet), [Apache ORC](/wiki/Apache_ORC) and [Apache Avro](/wiki/Apache_Avro) are file formats. [Apache Iceberg](/wiki/Apache_Iceberg), [Delta Lake](/wiki/Delta_Lake) and [Apache Hudi](/wiki/Apache_Hudi) are table formats, and they store their data in files of one of those file formats. A table format does not replace a file format: it adds a metadata layer over the data files that gives a set of files [ACID](/wiki/ACID) commits, versions and schema evolution. The two words are often confused because both are called "formats" and because some projects, such as [Lance](/wiki/Lance_file_format), define both layers.
 
 ## What each layer defines
 
@@ -22,7 +22,7 @@ A file format answers questions about one file: how values are encoded and compr
 
 A table format answers questions about many files over time: which files belong to the current version of the table, how a change is committed atomically, how the schema and partitioning evolve, and how readers see a consistent snapshot. The Iceberg specification states its goals as serializable isolation, scan planning with a constant number of remote calls, and full schema and partition evolution.<Ref name="iceberg" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In Delta Lake, readers see one consistent snapshot of a table by using the transaction log to choose which data files to process.<Ref name="delta" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (v4.4.1)" publisher="Delta Lake project" accessDate="2026-12-08" />
 
-## Comparison
+## Differences between a file format and a table format
 
 |  | File format | Table format |
 |---|---|---|
@@ -31,6 +31,19 @@ A table format answers questions about many files over time: which files belong 
 | **Statistics** | Per file, row group or page (for example Parquet column statistics)<Ref name="pqreadme" /> | Per file, kept in table metadata so that planners can skip files (for example Iceberg manifests)<Ref name="iceberg" /> |
 | **Concurrency** | None; a file is written once | Atomic commits, optimistic concurrency |
 | **Examples** | Parquet, ORC, Avro, Lance file, Vortex | Iceberg, Delta Lake, Hudi, Lance table |
+
+## When is a table format needed?
+
+A table format matters when more than one file, more than one writer or more than one version of the data is involved. The Iceberg spec, for example, sets out to make writes that add and remove files in one operation and are never partially visible, to plan scans without listing every partition or file, and to let tables evolve their schema and partitioning.<Ref name="iceberg-1215" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A single Parquet file, or a directory of files written once and only read, needs none of this, and engines can read such files directly.
+
+| Need | File format alone | With a table format |
+|---|---|---|
+| Atomic multi-file writes | Not defined; in Hive, only adding a partition was atomic<Ref name="orcacid-1215" url="https://github.com/apache/orc/blob/v2.3.1/site/_docs/acid.md" title="ACID support (Apache ORC v2.3.1)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Defined by the commit protocol<Ref name="iceberg-1215" /><Ref name="delta-450" url="https://github.com/delta-io/delta/blob/v4.5.0/PROTOCOL.md" title="Delta Transaction Log Protocol (v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> |
+| Row-level update or delete | Rewrite the file or partition<Ref name="orcacid-1215" /> | Delete files or deletion vectors, depending on the format<Ref name="iceberg-1215" /><Ref name="delta-450" /> |
+| Schema change across files | Each file carries its own schema | One table schema in metadata, with rules for older files; see [Schema evolution](/wiki/Schema_evolution) |
+| Earlier versions of the data | Not tracked | Snapshots or table versions<Ref name="iceberg-1215" /><Ref name="delta-450" /> |
+
+The trade-off between Delta Lake and plain Parquet files is set out in [Delta Lake vs Parquet](/wiki/Delta_Lake_vs_Parquet).
 
 ## Which file formats each table format uses
 
@@ -62,6 +75,8 @@ The same Parquet file can be part of tables in more than one table format, which
 - [Apache Avro](/wiki/Apache_Avro)
 - [Lance file format](/wiki/Lance_file_format)
 - [Vortex file format](/wiki/Vortex_file_format)
+- [Delta Lake vs Parquet](/wiki/Delta_Lake_vs_Parquet)
+- [ACID](/wiki/ACID)
 
 ## References
 
