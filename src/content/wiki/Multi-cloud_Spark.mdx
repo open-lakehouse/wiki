@@ -1,0 +1,84 @@
+---
+title: Multi-cloud Spark
+description: Multi-cloud Spark is the practice of running Apache Spark workloads on more than one cloud provider, with the same code and often the same tables, using each cloud's object storage, open table formats and shared catalogs.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/cloud-integration.md, docs/running-on-kubernetes.md, docs/spark-connect-overview.md), the Apache Iceberg FileIO docs and the REST catalog OpenAPI spec at apache-iceberg-1.10.0, the Delta Lake storage configuration docs, the delta-io/delta-sharing README, the Amazon EMR Release Guide (emr-spark-8.2.0), the AWS Glue versions page, the Google Cloud Managed Service for Apache Spark overview and 4.0.x image versions, Apache Spark runtimes in Fabric, the Amazon S3 pricing page and the AWS data transfer charges guide
+infobox:
+  type: concept
+  also_known_as: Cross-cloud Spark
+  field: Distributed data processing, cloud architecture
+  key_parts: Object storage connectors, open table formats, shared catalogs, portable compute (Kubernetes, Spark Connect), egress costs
+  related: "[Data gravity](/wiki/Data_gravity), [Egress costs](/wiki/Egress_costs), [Open lakehouse](/wiki/Open_lakehouse), [Spark on Kubernetes](/wiki/Spark_on_Kubernetes)"
+navbox: true
+---
+
+**Multi-cloud Spark** is the practice of running [Apache Spark](/wiki/Apache_Spark) workloads on more than one cloud provider, with the same application code and often the same tables. It is possible because Spark reads and writes each cloud's object store through filesystem connectors (`s3a` for Amazon S3, `abfs` for Azure Data Lake Storage Gen2, `gs` for Google Cloud Storage), and because [open table formats](/wiki/Open_table_format) and shared catalogs let engines in different clouds agree on what a table contains.<Ref name="cloud" url="https://github.com/apache/spark/blob/v4.3.0/docs/cloud-integration.md" title="Integration with Cloud Infrastructures (docs/cloud-integration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The main constraints are not in Spark: they are the charges for moving data between clouds ([egress costs](/wiki/Egress_costs)), the pull of large datasets on the compute around them ([data gravity](/wiki/Data_gravity)), and differences between the managed Spark runtimes of each provider.
+
+## How does Spark work across clouds?
+
+Spark treats each object store as a Hadoop-compatible file system, chosen by the scheme of the path. The connectors make object stores look "almost" like file systems, but their behavior differs, most visibly for directory renames, which Spark's classic output committers rely on.<Ref name="cloud" />
+
+| Store | Connector | Directory rename safety | Rename performance |
+|---|---|---|---|
+| Amazon S3 | `s3a` | Unsafe | O(data) |
+| Azure Storage | `wasb` | Safe | O(files) |
+| Azure Data Lake Storage Gen2 | `abfs` | Safe | O(1) |
+| Google Cloud Storage | `gs` | Mixed | O(files) |
+
+Source: Spark 4.3.0 cloud integration documentation.<Ref name="cloud" /> To use the connectors, an application adds Spark's `hadoop-cloud` module; the documentation notes that commercial Spark products generally set up this classpath for their own cloud already.<Ref name="cloud" /> See [Atomic rename and object storage](/wiki/Atomic_rename_and_object_storage) for why rename behavior matters.
+
+```properties
+# One Spark 4.3 application with credentials for two clouds
+spark.hadoop.fs.s3a.aws.credentials.provider=org.apache.hadoop.fs.s3a.auth.IAMInstanceCredentialsProvider
+spark.hadoop.fs.gs.auth.type=APPLICATION_DEFAULT
+```
+
+The paths then name the store directly, for example `s3a://bucket-a/sales/` and `gs://bucket-b/events/`. Each connector documents its own properties: `fs.s3a.aws.credentials.provider` belongs to the Hadoop S3A connector (Spark 4.3.0 builds against Hadoop 3.5.0), and `fs.gs.auth.type`, whose values include `APPLICATION_DEFAULT`, belongs to Google's Cloud Storage connector for Hadoop.<Ref name="cloud" /><Ref url="https://github.com/apache/spark/blob/v4.3.0/pom.xml" title="pom.xml (apache/spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref url="https://github.com/apache/hadoop/blob/rel/release-3.5.0/hadoop-tools/hadoop-aws/src/site/markdown/tools/hadoop-aws/index.md" title="Hadoop-AWS module: Integration with Amazon Web Services (rel/release-3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref url="https://github.com/GoogleCloudDataproc/hadoop-connectors/blob/master/gcs/CONFIGURATION.md" title="Cloud Storage connector configuration" publisher="GoogleCloudDataproc/hadoop-connectors on GitHub" accessDate="2026-12-15" />
+
+## Sharing tables across clouds
+
+**Table formats.** [Apache Iceberg](/wiki/Apache_Iceberg) reaches storage through its `FileIO` interface and ships implementations for Amazon S3, Google Cloud Storage and any Hadoop file system; table changes are made by writing new metadata files and never by renaming files.<Ref name="fileio" url="https://iceberg.apache.org/docs/latest/fileio/" title="Iceberg FileIO" publisher="Apache Software Foundation" accessDate="2026-12-15" /> [Delta Lake](/wiki/Delta_Lake) chooses a `LogStore` implementation by path scheme, and different schemes can be configured in one application to read and write several storage systems at once. On S3, Delta's default mode supports concurrent writes only from a single Spark driver; multi-cluster writes need extra setup.<Ref name="deltastore" url="https://docs.delta.io/latest/delta-storage.html" title="Storage configuration" publisher="Delta Lake" accessDate="2026-12-15" />
+
+**Catalogs.** A catalog that every engine can reach lets clusters in different clouds resolve the same table name to the same metadata. The [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) is defined by an OpenAPI specification published in the Iceberg repository, so any engine with a REST client can use it.<Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/open-api/rest-catalog-open-api.yaml" title="rest-catalog-open-api.yaml (apache-iceberg-1.10.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Data catalog](/wiki/Data_catalog).
+
+**Sharing protocols.** [Delta Sharing](/wiki/Delta_Sharing) is an open REST protocol in which a recipient reads shared data directly from cloud storage such as S3, ADLS or GCS, with connectors for pandas, Apache Spark and other clients.<Ref url="https://github.com/delta-io/delta-sharing/blob/main/README.md" title="Delta Sharing README" publisher="delta-io/delta-sharing on GitHub" accessDate="2026-12-15" />
+
+## Where does the compute run?
+
+**Spark on Kubernetes.** Spark runs on clusters managed by Kubernetes through its native scheduler backend, so the same container image and submission can target Kubernetes clusters in different clouds.<Ref name="k8s" url="https://github.com/apache/spark/blob/v4.3.0/docs/running-on-kubernetes.md" title="Running Spark on Kubernetes (docs/running-on-kubernetes.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Spark on Kubernetes](/wiki/Spark_on_Kubernetes).
+
+**Spark Connect.** Since Spark 3.4, [Spark Connect](/wiki/Spark_Connect) separates a thin client from the Spark server, with the client sending unresolved logical plans over gRPC.<Ref url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A client can then switch between servers in different clouds by changing the connection string, as long as each server supports the APIs the client uses.
+
+**Managed services.** Each cloud has its own managed Spark services, and their newest runtimes carry different Apache Spark releases at any given time:
+
+| Cloud | Service and runtime | Apache Spark version |
+|---|---|---|
+| AWS | Amazon EMR, emr-spark-8.2.0 | 4.1.3-amzn-0<Ref url="https://docs.aws.amazon.com/emr/latest/ReleaseGuide/emr-spark820-release.html" title="AWS runtime for Apache Spark (emr-spark-8.2.0)" publisher="Amazon Web Services" accessDate="2026-12-15" /> |
+| AWS | AWS Glue 6.0 | 4.1.1<Ref url="https://docs.aws.amazon.com/glue/latest/dg/release-notes.html" title="AWS Glue versions" publisher="Amazon Web Services" accessDate="2026-12-15" /> |
+| Google Cloud | Managed Service for Apache Spark (formerly Dataproc on Compute Engine), image 4.0.0 | 4.2.0<Ref url="https://docs.cloud.google.com/managed-spark/docs/concepts/versioning/image-release-4.0" title="4.0.x release image versions" publisher="Google Cloud" accessDate="2026-12-15" /><Ref url="https://cloud.google.com/dataproc/docs/concepts/overview" title="Managed Service for Apache Spark on clusters overview" publisher="Google Cloud" accessDate="2026-12-15" /> |
+| Microsoft Azure | Microsoft Fabric, Runtime 2.0 | 4.1<Ref url="https://learn.microsoft.com/en-us/fabric/data-engineering/runtime" title="Apache Spark runtimes in Fabric" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+
+Versions as checked on 15 December 2026. [Spark Matrix](https://openlakehouse.io/spark-matrix), an open dataset that compares Apache Spark features across managed Spark platforms with each cell traced to the Apache Spark source or a vendor statement, tracks these runtimes and the Spark features each one has in its [comparison table](https://openlakehouse.io/spark-matrix/table). A job that runs on several of them is limited to the features and the Spark version they share. See [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services).
+
+## What are the costs and limits?
+
+- **Egress.** Reads that cross clouds pay the storage provider's transfer-out charges. On AWS, transfer in from the internet is free and transfer from S3 to AWS services in the same region is free, while transfer out to the internet beyond the first 100 GB a month is charged.<Ref url="https://docs.aws.amazon.com/cur/latest/userguide/cur-data-transfers-charges.html" title="Understanding data transfer charges" publisher="Amazon Web Services" accessDate="2026-12-15" /><Ref url="https://aws.amazon.com/s3/pricing/" title="Amazon S3 pricing" publisher="Amazon Web Services" accessDate="2026-12-15" /> Multi-cloud designs therefore keep compute next to each copy of the data and replicate the tables that are read from several clouds; see [Egress costs](/wiki/Egress_costs).
+- **Concurrent writers.** Writers in different clouds that commit to one table need a commit mechanism that all of them use, such as a shared catalog; Delta Lake's default S3 mode, for example, allows only one writing driver.<Ref name="deltastore" />
+- **Identity and configuration.** Each cloud has its own credentials and connector settings, which a Spark application must carry for every store it touches.<Ref name="cloud" />
+- **Runtime differences.** Managed runtimes add vendor libraries and defaults on top of Apache Spark, so code tested on one service is not guaranteed to behave the same on another. See [Managed vs self-managed Spark](/wiki/Managed_vs_self-managed_Spark).
+
+## See also
+
+- [Spark Matrix](/wiki/Spark_Matrix)
+- [Data gravity](/wiki/Data_gravity)
+- [Egress costs](/wiki/Egress_costs)
+- [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services)
+- [Spark on Kubernetes](/wiki/Spark_on_Kubernetes)
+- [Spark Connect](/wiki/Spark_Connect)
+- [Open lakehouse](/wiki/Open_lakehouse)
+
+## References
+
+<References />

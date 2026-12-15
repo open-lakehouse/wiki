@@ -1,0 +1,117 @@
+---
+title: Learning Apache Spark
+description: Learning Apache Spark means learning to write Spark SQL and DataFrame programs, most often in Python with PySpark, and to understand how Spark runs them on a cluster. All of it can be practiced on one machine with the open source release and other open source data tools.
+categories: [Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 documentation (overview, quick start, cluster mode overview, submitting applications, Spark Connect overview), the PySpark 4.3.0 installation page, the Spark community and contributing pages, the Databricks Certified Associate Developer for Apache Spark page, the Delta Lake, Apache Iceberg, Apache Airflow and Apache Kafka home pages, and the GitHub repositories of Delta Lake, Iceberg, Airflow, Kafka, dbt Core and DuckDB; the example was run with PySpark 4.3.0
+infobox:
+  type: concept
+  also_known_as: Spark skills, Spark training
+  field: Data engineering
+  key_parts: DataFrame API, Spark SQL, architecture, Structured Streaming, tuning, Spark Connect
+  related: "[Apache Spark](/wiki/Apache_Spark), [Spark on a laptop](/wiki/Spark_on_a_laptop), [Local development lakehouse](/wiki/Local_development_lakehouse)"
+navbox: true
+---
+
+**Learning Apache Spark** usually means learning to write Spark SQL and DataFrame programs, most often in Python with PySpark, and to understand how [Apache Spark](/wiki/Apache_Spark) runs them across a cluster. The skills that Spark documentation and certification exams cover center on the DataFrame API, Spark SQL, Spark's architecture of a driver and executors, [Structured Streaming](/wiki/Structured_Streaming), and troubleshooting and tuning.<Ref name="index" url="https://spark.apache.org/docs/4.3.0/" title="Spark Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="cert" url="https://www.databricks.com/learn/certification/apache-spark-developer-associate" title="Databricks Certified Associate Developer for Apache Spark" publisher="Databricks" accessDate="2026-12-15" /> All of it can be practiced on one machine: PySpark installs from PyPI and runs in [local mode](/wiki/Spark_local_mode) with only Python and Java.<Ref name="pyinstall" url="https://spark.apache.org/docs/4.3.0/api/python/getting_started/install.html" title="Installation (PySpark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## What skills does Spark work involve?
+
+Apache Spark provides APIs in Java, Scala, Python and R, and higher-level tools including Spark SQL, the pandas API on Spark, MLlib and Structured Streaming.<Ref name="index" /> In practice the skills group into a few areas:
+
+| Skill area | What it covers | Official starting point |
+|---|---|---|
+| **DataFrame API** | Reading, selecting, filtering, joining and aggregating data; writing results | [Quick start](https://spark.apache.org/docs/4.3.0/quick-start.html), the [PySpark DataFrame quickstart](https://spark.apache.org/docs/4.3.0/api/python/getting_started/quickstart_df.html) |
+| **Spark SQL** | SQL queries over tables and views, built-in functions | [SQL, DataFrames and Datasets guide](https://spark.apache.org/docs/4.3.0/sql-programming-guide.html) |
+| **Architecture** | The [driver](</wiki/Driver_(Apache_Spark)>), [executors](/wiki/Executor), cluster managers, and how a program becomes [jobs, stages and tasks](/wiki/Job,_stage_and_task) | [Cluster mode overview](https://spark.apache.org/docs/4.3.0/cluster-overview.html) |
+| **Streaming** | Incremental processing with [Structured Streaming](/wiki/Structured_Streaming) | [Structured Streaming guide](https://spark.apache.org/docs/4.3.0/streaming/index.html) |
+| **Tuning and troubleshooting** | [Shuffle](/wiki/Shuffle), partitioning, [memory](/wiki/Spark_memory_management), the [Spark UI](/wiki/Spark_UI) | [Tuning guide](https://spark.apache.org/docs/4.3.0/tuning.html) |
+| **Deployment** | [spark-submit](/wiki/Spark-submit), [Spark on Kubernetes](/wiki/Spark_on_Kubernetes), [Spark Connect](/wiki/Spark_Connect) | [Submitting applications](https://spark.apache.org/docs/4.3.0/submitting-applications.html) |
+
+The architecture is the part that most separates Spark from single-machine tools. A Spark application runs as a driver program, which coordinates the work, and executors on the cluster's nodes, which run computations and store data for the application; the driver sends tasks to the executors.<Ref name="cluster" url="https://spark.apache.org/docs/4.3.0/cluster-overview.html" title="Cluster Mode Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## How to start learning Spark on one machine
+
+Spark 4.3.0 runs on Java 17, 21 or 25, Scala 2.13 and Python 3.11 or later, and running it locally needs only Java on the `PATH` or `JAVA_HOME` set.<Ref name="index" /> PySpark installs from PyPI with `pip install pyspark`; extras such as `pyspark[connect]` add the dependencies for one component.<Ref name="pyinstall" />
+
+```bash
+pip install pyspark==4.3.0
+```
+
+The master URL `local[*]` runs Spark in one process with as many worker threads as the machine has logical cores.<Ref name="submit" url="https://spark.apache.org/docs/4.3.0/submitting-applications.html" title="Submitting Applications (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A first program can do the same aggregation with the DataFrame API and with SQL:
+
+```python
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as sf
+
+spark = SparkSession.builder.master("local[*]").appName("first-app").getOrCreate()
+
+orders = spark.createDataFrame(
+    [("2026-12-01", "books", 12.50), ("2026-12-01", "games", 40.00), ("2026-12-02", "books", 7.25)],
+    ["order_date", "category", "amount"],
+)
+
+# DataFrame API
+orders.groupBy("category").agg(sf.sum("amount").alias("revenue")).orderBy("category").show()
+
+# The same data through Spark SQL
+orders.createOrReplaceTempView("orders")
+spark.sql("""
+    SELECT order_date, count(*) AS order_count
+    FROM orders
+    GROUP BY order_date
+    ORDER BY order_date
+""").show()
+
+spark.stop()
+```
+
+With PySpark installed by pip, the program runs with the regular Python interpreter (`python first_app.py`) or with `spark-submit`, and the `pyspark` command starts an interactive shell.<Ref name="quick" url="https://spark.apache.org/docs/4.3.0/quick-start.html" title="Quick Start (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> While it runs, the [Spark UI](/wiki/Spark_UI) shows the jobs, stages and tasks the program created. More on local set-ups is in [Spark on a laptop](/wiki/Spark_on_a_laptop) and [Spark local mode](/wiki/Spark_local_mode).
+
+## Learning Spark Connect
+
+[Spark Connect](/wiki/Spark_Connect), added in Spark 3.4, is a client-server architecture in which a thin client sends unresolved logical plans to a Spark server.<Ref name="connect" url="https://spark.apache.org/docs/4.3.0/spark-connect-overview.html" title="Spark Connect Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> It can be tried locally by starting a server from a Spark download with `./sbin/start-connect-server.sh` and connecting a PySpark shell to it:<Ref name="connect" />
+
+```bash
+./sbin/start-connect-server.sh
+./bin/pyspark --remote "sc://localhost"
+```
+
+The differences between a Spark Connect session and a classic driver are covered in [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark).
+
+## Certifications
+
+Vendor certifications are one way that Spark skills are assessed in hiring. Databricks offers the Databricks Certified Associate Developer for Apache Spark exam. Its published outline weights Apache Spark architecture and components at 20%, Spark SQL at 20%, DataFrame and Dataset API applications at 30%, troubleshooting and tuning at 10%, Structured Streaming at 10%, Spark Connect at 5% and the pandas API on Spark at 5%.<Ref name="cert" /> The exam has 45 scored multiple-choice questions in 90 minutes, all code is in Python, the registration fee is $200, and the certification is valid for two years.<Ref name="cert" />
+
+## Open source tools to practice with
+
+Spark is usually one part of a data engineering stack, and the other parts have open source versions that run locally. Combinations of them can be set up with a [Docker Compose lakehouse](/wiki/Docker_Compose_lakehouse) or a [local development lakehouse](/wiki/Local_development_lakehouse).
+
+| Tool | What it is | License |
+|---|---|---|
+| [Delta Lake](/wiki/Delta_Lake) | An open source storage framework for lakehouse tables, with APIs for Scala, Java, Rust and Python<Ref name="delta" url="https://delta.io/" title="Delta Lake" publisher="Delta Lake project" accessDate="2026-12-15" /> | Apache License 2.0<Ref name="delta-gh" url="https://github.com/delta-io/delta" title="delta-io/delta" publisher="GitHub" accessDate="2026-12-15" /> |
+| [Apache Iceberg](/wiki/Apache_Iceberg) | An open table format for analytic datasets, used from engines including Spark, Trino and Flink<Ref name="iceberg" url="https://iceberg.apache.org/" title="Apache Iceberg" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Apache License 2.0<Ref name="iceberg-gh" url="https://github.com/apache/iceberg" title="apache/iceberg" publisher="GitHub" accessDate="2026-12-15" /> |
+| [Apache Airflow](/wiki/Apache_Airflow) | A platform to programmatically author, schedule and monitor workflows<Ref name="airflow" url="https://airflow.apache.org/" title="Apache Airflow" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Apache License 2.0<Ref name="airflow-gh" url="https://github.com/apache/airflow" title="apache/airflow" publisher="GitHub" accessDate="2026-12-15" /> |
+| [dbt](/wiki/Dbt) | A tool for transforming data with software engineering practices<Ref name="dbt" url="https://github.com/dbt-labs/dbt-core" title="dbt-labs/dbt-core" publisher="GitHub" accessDate="2026-12-15" /> | Apache License 2.0 (dbt Core)<Ref name="dbt" /> |
+| [Apache Kafka](/wiki/Apache_Kafka) | A distributed event streaming platform<Ref name="kafka" url="https://kafka.apache.org/" title="Apache Kafka" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Apache License 2.0<Ref name="kafka-gh" url="https://github.com/apache/kafka" title="apache/kafka" publisher="GitHub" accessDate="2026-12-15" /> |
+| [DuckDB](/wiki/DuckDB) | An analytical database system that runs in-process<Ref name="duckdb" url="https://github.com/duckdb/duckdb" title="duckdb/duckdb" publisher="GitHub" accessDate="2026-12-15" /> | MIT License<Ref name="duckdb" /> |
+
+Comparing Spark with a single-node engine on the same data shows where each fits; see [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data).
+
+## Community and contributing
+
+The Spark project points usage questions to the `user@spark.apache.org` mailing list and to Stack Overflow under the `apache-spark` tag, and contribution discussion to `dev@spark.apache.org`.<Ref name="community" url="https://spark.apache.org/community.html" title="Community" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Changes to Spark's source are proposed, reviewed and committed through GitHub pull requests, and the contributing guide names reviewing others' changes as a way to learn how the change process works and to see activity across the code base.<Ref name="contrib" url="https://spark.apache.org/contributing.html" title="Contributing to Spark" publisher="Apache Software Foundation" accessDate="2026-12-15" /> It also suggests that new contributors start by helping answer other users' questions.<Ref name="contrib" />
+
+## See also
+
+- [Apache Spark](/wiki/Apache_Spark)
+- [Spark on a laptop](/wiki/Spark_on_a_laptop)
+- [Spark Connect](/wiki/Spark_Connect)
+- [Local development lakehouse](/wiki/Local_development_lakehouse)
+- [Evaluating a Spark platform](/wiki/Evaluating_a_Spark_platform)
+- [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services)
+
+## References
+
+<References />

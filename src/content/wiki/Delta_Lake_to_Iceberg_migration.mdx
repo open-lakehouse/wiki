@@ -1,0 +1,109 @@
+---
+title: Delta Lake to Iceberg migration
+description: Delta Lake to Iceberg migration is the work of making a Delta Lake table available as an Apache Iceberg table, by copying its data, by creating Iceberg metadata over its existing Parquet files, or by keeping both formats' metadata in sync.
+categories: [Concepts, Table formats]
+verified:
+  date: "2026-12-15"
+  against: docs/docs/table-migration.md and docs/docs/delta-lake-migration.md, SnapshotDeltaLakeTable.java, BaseSnapshotDeltaLakeTableAction.java and spark-ddl.md at tag apache-iceberg-1.12.0; the delta-uniform, versioning and delta-batch documentation sources at Delta Lake tag v4.5.0; the Apache XTable features and limitations page and GitHub releases
+infobox:
+  type: concept
+  also_known_as: Converting Delta tables to Iceberg
+  field: Table formats
+  key_parts: Full data migration, in-place metadata migration, snapshotDeltaLakeTable, Delta UniForm, Apache XTable
+  implementations: "[Apache Iceberg](/wiki/Apache_Iceberg) (iceberg-delta-lake module), [Delta Lake](/wiki/Delta_Lake) (UniForm), [Apache XTable](/wiki/Apache_XTable)"
+  related: "[Table format interoperability](/wiki/Table_format_interoperability), [Delta UniForm](/wiki/Delta_UniForm), [Hadoop migration to a lakehouse](/wiki/Hadoop_migration_to_a_lakehouse)"
+navbox: true
+---
+
+**Delta Lake to Iceberg migration** is the work of making a [Delta Lake](/wiki/Delta_Lake) table available as an [Apache Iceberg](/wiki/Apache_Iceberg) table. Because both formats store data in [Apache Parquet](/wiki/Apache_Parquet) files and differ in their metadata, there are three approaches: copy the data into a new Iceberg table, create Iceberg metadata over the existing Parquet files with the Iceberg project's `snapshotDeltaLakeTable` action, or keep Iceberg metadata in sync with the Delta table through [Delta UniForm](/wiki/Delta_UniForm) or [Apache XTable](/wiki/Apache_XTable).<Ref name="tm" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/table-migration.md" title="Table Migration (docs/docs/table-migration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="uniform" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-uniform.mdx" title="Universal Format (UniForm) (documentation source at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> The first two end with an Iceberg table that Iceberg engines can write; with UniForm and XTable the Delta table stays the source and Iceberg clients read it.
+
+## Approaches compared
+
+| | Full data migration | `snapshotDeltaLakeTable` (Iceberg) | Delta UniForm | Apache XTable |
+|---|---|---|---|---|
+| **What it does** | Copies all data into a new Iceberg table<Ref name="tm" /> | Creates an Iceberg table whose metadata points at the Delta table's data files<Ref name="dlm" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/delta-lake-migration.md" title="Delta Lake Table Migration (docs/docs/delta-lake-migration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Delta Lake writes Iceberg metadata after each Delta commit<Ref name="uniform" /> | Translates the Delta metadata into Iceberg metadata on each sync<Ref name="xt" url="https://xtable.apache.org/docs/features-and-limitations/" title="Features and Limitations" publisher="Apache XTable (Incubating)" accessDate="2026-12-15" /> |
+| **Data copied** | Yes; the documentation notes it doubles the space<Ref name="tm" /> | No<Ref name="dlm" /> | No<Ref name="uniform" /> | No<Ref name="xt" /> |
+| **Source table afterwards** | Independent of the new table<Ref name="tm" /> | Unchanged, but shares data files with the Iceberg table<Ref name="dlm" /> | Remains the table that is written<Ref name="uniform" /> | Remains the table that is written<Ref name="xt" /> |
+| **Iceberg writes** | Yes | Yes, to the new table<Ref name="dlm" /> | Not supported<Ref name="uniform" /> | Not described; the Delta table stays the source of each sync<Ref name="xt" /> |
+| **Tooling** | Any engine: `CREATE TABLE AS SELECT`, `INSERT`, change-data-capture pipelines<Ref name="tm" /> | Java API in the `iceberg-delta-lake` module<Ref name="dlm" /> | Delta table properties<Ref name="uniform" /> | XTable utilities, run separately<Ref name="xt" /> |
+
+## How the Iceberg snapshot action works
+
+The Iceberg project describes two methods for table migration: full data migration, which copies the data, and in-place metadata migration, which keeps the data files and adds Iceberg metadata on top. In-place migration is faster and avoids duplicate data, but the two tables are not isolated: if a process vacuums data files from the source table, the Iceberg table is affected too.<Ref name="tm" />
+
+For Delta Lake, Iceberg supports the Snapshot Table action, `snapshotDeltaLakeTable`. It reads the Delta table's transactions and commits them, in order, to a new Iceberg table with the same schema and partitioning; the Delta table is left unchanged.<Ref name="dlm" /> The implementation starts from the earliest Delta version still available and converts the add-file and remove-file actions of each version.<Ref name="base" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/delta-lake/src/main/java/org/apache/iceberg/delta/BaseSnapshotDeltaLakeTableAction.java" title="BaseSnapshotDeltaLakeTableAction.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The existing data files are read through a name mapping built from the Delta schema, stored in the table property `schema.name-mapping.default`; the action also sets `snapshot_source` to `delta` and `original_location` to the Delta table's path.<Ref name="dlm" />
+
+The `iceberg-delta-lake` module is not bundled with the Iceberg runtimes for Spark and Flink, so it has to be added to the classpath with its Delta dependencies.<Ref name="dlm" /> The example below follows the documented API; the catalog and Hadoop configuration come from the engine, for example a Spark session.<Ref name="dlm" /><Ref name="api" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/delta-lake/src/main/java/org/apache/iceberg/delta/SnapshotDeltaLakeTable.java" title="SnapshotDeltaLakeTable.java (apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+```java
+import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.delta.DeltaLakeToIcebergMigrationActionsProvider;
+import org.apache.iceberg.delta.SnapshotDeltaLakeTable;
+
+// icebergCatalog: an org.apache.iceberg.catalog.Catalog
+// hadoopConf: an org.apache.hadoop.conf.Configuration that can read the Delta table
+SnapshotDeltaLakeTable.Result result =
+    DeltaLakeToIcebergMigrationActionsProvider.defaultActions()
+        .snapshotDeltaLakeTable("s3://example-bucket/delta/events")
+        .as(TableIdentifier.of("analytics", "events"))
+        .icebergCatalog(icebergCatalog)
+        .tableLocation("s3://example-bucket/iceberg/events")
+        .deltaLakeConfiguration(hadoopConf)
+        .execute();
+
+long files = result.snapshotDataFilesCount();
+```
+
+### Limits of the snapshot action
+
+- **Shared data files.** The snapshot table does not own its data files, so Iceberg actions that physically delete files, such as `expire_snapshots`, are not allowed on it. A `DELETE` on the original Delta table that removes data files leaves the Iceberg table unable to read them.<Ref name="dlm" />
+- **Protocol versions.** The documentation says the module is built and tested with Delta Standalone 0.6.0 and supports Delta tables with `minReaderVersion` 1 and `minWriterVersion` 2.<Ref name="dlm" /> In the Delta protocol, those are the versions of basic functionality; column mapping needs reader version 2, and deletion vectors need reader version 3.<Ref name="ver" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/versioning.mdx" title="How does Delta Lake manage feature compatibility? (documentation source at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> See [Delta column mapping](/wiki/Delta_column_mapping) and [Deletion vector](/wiki/Deletion_vector).
+- **Later Delta commits.** Data added to the Delta table after the snapshot is meant to be brought over with an Add Transaction action, which the documentation describes as still under development.<Ref name="dlm" />
+
+## Full data migration with Spark
+
+A full copy reads the Delta table and writes a new Iceberg table, so the result has no dependency on the Delta files. In Spark SQL, with the Delta Lake and Iceberg catalogs both configured, a `CREATE TABLE ... AS SELECT` can read the Delta table by path and create the Iceberg table:<Ref name="tm" /><Ref url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-ddl.md" title="Spark DDL (docs/docs/spark-ddl.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-batch.mdx" title="Table batch reads and writes (documentation source at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />
+
+```sql
+CREATE TABLE ice.analytics.events
+USING iceberg
+AS SELECT * FROM delta.`s3://example-bucket/delta/events`;
+```
+
+The copy holds only the current version. Delta history, such as older versions for time travel, is not carried over, unlike the snapshot action, which replays the available transactions.<Ref name="dlm" />
+
+## Reading a Delta table as Iceberg without migrating
+
+### Delta UniForm
+
+With UniForm, Delta Lake generates Iceberg metadata asynchronously after Delta commits. It is enabled with the table properties `delta.enableIcebergCompatV2` and `delta.universalFormat.enabledFormats`, and it uses a Hive Metastore as the Iceberg catalog.<Ref name="uniform" /> The Delta Lake documentation lists these limits:<Ref name="uniform" />
+
+- Iceberg clients can only read a UniForm table. The documentation warns that this cannot be enforced, and that an external Iceberg writer may destroy the Delta table and cause data loss.
+- UniForm does not work on tables with deletion vectors enabled; `REORG TABLE ... APPLY (UPGRADE UNIFORM(ICEBERG_COMPAT_VERSION=2))` rewrites such tables.
+- Change data feed and Delta Sharing work for Delta clients but have no Iceberg support.
+
+### Apache XTable
+
+XTable reads the Delta metadata and writes Iceberg metadata next to the same data files, either incrementally or as a full sync.<Ref name="xt" /> Its documentation states that only the Parquet files are synced: deletion vectors from Delta tables are not captured.<Ref name="xt" /> XTable is an incubating Apache project; its latest release is 0.5.0-incubating.<Ref url="https://github.com/apache/incubator-xtable/releases" title="Releases (apache/incubator-xtable)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Choosing between the approaches
+
+The approaches trade storage, isolation and who writes the table:
+
+- **Copying** costs storage and compute once, and gives an independent Iceberg table.<Ref name="tm" />
+- **Snapshotting** avoids the copy, but ties the Iceberg table to files that the Delta table can still delete, and is documented for basic-protocol Delta tables only.<Ref name="dlm" />
+- **UniForm and XTable** keep a single writer in Delta and give Iceberg readers access; neither produces a table that Iceberg engines write.<Ref name="uniform" /><Ref name="xt" />
+
+Moving writers from Delta to Iceberg also means moving the [catalog](/wiki/Data_catalog) entries, jobs and engine settings that refer to the table. See [Table format interoperability](/wiki/Table_format_interoperability) for formats used side by side.
+
+## See also
+
+- [Delta UniForm](/wiki/Delta_UniForm)
+- [Apache XTable](/wiki/Apache_XTable)
+- [Table format interoperability](/wiki/Table_format_interoperability)
+- [Iceberg Spark procedures](/wiki/Iceberg_Spark_procedures)
+- [Hadoop migration to a lakehouse](/wiki/Hadoop_migration_to_a_lakehouse)
+
+## References
+
+<References />
