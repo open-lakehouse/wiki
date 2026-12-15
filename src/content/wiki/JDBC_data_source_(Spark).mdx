@@ -1,0 +1,143 @@
+---
+title: JDBC data source (Spark)
+description: The JDBC data source is the built-in Apache Spark SQL connector that reads tables or query results from a relational database into a DataFrame, and writes DataFrames back, through the database's JDBC driver.
+categories: [Concepts, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/sql-data-sources-jdbc.md, python/pyspark/sql/readwriter.py)
+infobox:
+  type: concept
+  also_known_as: "`spark.read.jdbc`, `format(\"jdbc\")`, JDBC to other databases"
+  field: Data integration
+  key_parts: "`url`, `dbtable` or `query`, `partitionColumn`, `lowerBound`, `upperBound`, `numPartitions`, `fetchsize`, push-down options"
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Predicate pushdown](/wiki/Predicate_pushdown), [Data Source V2](/wiki/Data_Source_V2), [Spark Thrift Server](/wiki/Spark_Thrift_Server)"
+navbox: true
+---
+
+The **JDBC data source** is the built-in [Apache Spark](/wiki/Apache_Spark) SQL connector that reads a table or the result of a query from a relational database into a [DataFrame](/wiki/DataFrame), and writes DataFrames back, through the database's JDBC driver.<Ref name="jdbc" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-jdbc.html" title="JDBC To Other Databases (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Spark reads a JDBC table in parallel only when it is told how to split it: with `partitionColumn`, `lowerBound`, `upperBound` and `numPartitions`, or with a list of `predicates`, each partition is read by its own query.<Ref name="jdbc" /><Ref name="rw" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/readwriter.py" title="python/pyspark/sql/readwriter.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Filters, aggregates, limits and offsets can be pushed down into the database. The JDBC data source is different from the [Spark Thrift Server](/wiki/Spark_Thrift_Server), which lets other applications query Spark over JDBC.<Ref name="jdbc" />
+
+## How a JDBC read works
+
+The database's JDBC driver must be on the Spark classpath, for example with `--jars` and `--driver-class-path` on `spark-shell` or [spark-submit](/wiki/Spark-submit).<Ref name="jdbc" /> Options are set with `.option()` on `DataFrameReader` and `DataFrameWriter`, or in the `OPTIONS` clause of `CREATE TABLE ... USING`; option names are case insensitive. The user name and password are normally passed as the `user` and `password` connection properties.<Ref name="jdbc" />
+
+The source is named with either `dbtable` or `query`, never both:<Ref name="jdbc" />
+
+- `dbtable` accepts anything valid in a SQL `FROM` clause, such as a table name or a subquery in parentheses with an alias.
+- `query` takes a query that Spark wraps as a subquery: `SELECT <columns> FROM (<query>) spark_gen_alias`. It cannot be combined with `partitionColumn`.
+- `prepareQuery` adds a prefix before that generated query, for databases that do not accept some clauses (such as `WITH`) inside subqueries.
+
+```python
+df = (spark.read.format("jdbc")
+      .option("url", "jdbc:postgresql://db.example.com:5432/shop")
+      .option("dbtable", "public.orders")
+      .option("user", "reader")
+      .option("password", "...")
+      .load())
+```
+
+## Parallel reads
+
+There are two ways to split a JDBC read into partitions.
+
+**By a column range.** `partitionColumn`, `lowerBound` and `upperBound` must all be given together, with `numPartitions`. The column must be numeric, date or timestamp. The bounds only set the stride of each partition's range; they do not filter rows, so all rows of the table are read.<Ref name="jdbc" />
+
+```python
+orders = (spark.read.format("jdbc")
+          .option("url", jdbc_url)
+          .option("dbtable", "(SELECT order_id, customer_id, total FROM orders) AS o")
+          .option("partitionColumn", "order_id")
+          .option("lowerBound", "1")
+          .option("upperBound", "10000000")
+          .option("numPartitions", "16")
+          .option("user", "reader")
+          .option("password", "...")
+          .load())
+```
+
+**By a list of predicates.** `DataFrameReader.jdbc()` takes `predicates`, a list of expressions for a `WHERE` clause; each expression defines one partition. If both a column and predicates are given, the column is used.<Ref name="rw" />
+
+```python
+parts = [
+    "region = 'EU'",
+    "region = 'US'",
+    "region NOT IN ('EU', 'US') OR region IS NULL",
+]
+customers = spark.read.jdbc(
+    url=jdbc_url,
+    table="customers",
+    predicates=parts,
+    properties={"user": "reader", "password": "..."},
+)
+```
+
+`numPartitions` is also the maximum number of concurrent JDBC connections.<Ref name="jdbc" /> The PySpark documentation warns against creating too many partitions in parallel on a large cluster, because the load can crash the external database.<Ref name="rw" />
+
+## Fetch size and other read options
+
+| Option | Default | What it does |
+|---|---|---|
+| `fetchsize` | `0` | Rows fetched per round trip. Helps with drivers that default to a low fetch size, such as Oracle with 10 rows<Ref name="jdbc" /> |
+| `queryTimeout` | `0` (no limit) | Seconds the driver waits for a statement to execute<Ref name="jdbc" /> |
+| `customSchema` | none | Spark SQL types to use for some or all columns instead of the default type mapping, for example `"id DECIMAL(38, 0)"`<Ref name="jdbc" /> |
+| `sessionInitStatement` | none | A SQL statement or PL/SQL block run after each database session opens and before reading<Ref name="jdbc" /> |
+| `preferTimestampNTZ` | `false` | Infer `TIMESTAMP WITHOUT TIME ZONE` columns as Spark's `TIMESTAMP_NTZ` type<Ref name="jdbc" /> |
+| `hint` | none | A hint comment (`/*+ ... */`) added to the read query; supported only by the MySQL, Oracle and Databricks dialects<Ref name="jdbc" /> |
+
+## Push-down to the database
+
+[Predicate pushdown](/wiki/Predicate_pushdown) and related push-downs let the database do part of the work and send back fewer rows. Each is controlled by an option, all `true` by default:<Ref name="jdbc" />
+
+| Option | Pushes down | Notes from the Spark documentation |
+|---|---|---|
+| `pushDownPredicate` | Filters | With `false`, all filters run in Spark |
+| `pushDownAggregate` | Aggregates (V2 JDBC source) | Only when all aggregate functions and related filters can be pushed down. With `numPartitions` 1, or a group-by key equal to `partitionColumn`, Spark does not apply a final aggregate |
+| `pushDownLimit` | `LIMIT`, and `LIMIT` with `SORT` (Top N) (V2 JDBC source) | With more than one partition, Spark still applies the limit to the result |
+| `pushDownOffset` | `OFFSET` (V2 JDBC source) | Only pushed down when `numPartitions` is 1 |
+| `pushDownTableSample` | `TABLESAMPLE` (V2 JDBC source) | |
+
+The documentation notes that a push-down is usually turned off when Spark performs the operation faster than the database.<Ref name="jdbc" />
+
+## Writing to a database
+
+`df.write.format("jdbc")` or `df.write.jdbc()` writes a DataFrame to a table named by `dbtable`. Write options include:<Ref name="jdbc" />
+
+| Option | Default | What it does |
+|---|---|---|
+| `batchsize` | `1000` | Rows inserted per round trip |
+| `isolationLevel` | `READ_UNCOMMITTED` | Transaction isolation level of the connection: `NONE`, `READ_COMMITTED`, `READ_UNCOMMITTED`, `REPEATABLE_READ` or `SERIALIZABLE` |
+| `truncate` | `false` | In overwrite mode, truncate the existing table instead of dropping and recreating it, which keeps metadata such as indexes. Supported by the MySQL, DB2, SQL Server, Derby and Oracle dialects, not by the PostgreSQL or default dialect |
+| `createTableOptions` | empty | Database-specific table options added to `CREATE TABLE`, such as `ENGINE=InnoDB` |
+| `createTableColumnTypes` | none | Database column types to use instead of the defaults when creating the table |
+| `numPartitions` | none | If the DataFrame has more partitions, Spark reduces them with `coalesce(numPartitions)` before writing |
+
+```python
+(orders_summary.write.format("jdbc")
+    .option("url", jdbc_url)
+    .option("dbtable", "reporting.orders_summary")
+    .option("user", "writer")
+    .option("password", "...")
+    .option("batchsize", "5000")
+    .mode("overwrite")
+    .option("truncate", "true")
+    .save())
+```
+
+The `coalesce` used to limit write parallelism is described in [Repartition vs coalesce](/wiki/Repartition_vs_coalesce).
+
+## Authentication and connection providers
+
+Kerberos authentication uses the `keytab` and `principal` options, and needs a JDBC driver that supports keytab authentication and a built-in connection provider for the database. Spark 4.3.0 has built-in providers for Databricks, DB2, Derby (deprecated), H2, MariaDB and MySQL, Microsoft SQL Server, Oracle, PostgreSQL, Snowflake and Teradata; other cases use the `JdbcConnectionProvider` developer API.<Ref name="jdbc" />
+
+## See also
+
+- [Predicate pushdown](/wiki/Predicate_pushdown)
+- [Data Source V2](/wiki/Data_Source_V2)
+- [Spark Thrift Server](/wiki/Spark_Thrift_Server)
+- [File formats for Apache Spark](/wiki/File_formats_for_Apache_Spark)
+- [Repartition vs coalesce](/wiki/Repartition_vs_coalesce)
+- [Running SQL from PySpark](/wiki/Running_SQL_from_PySpark)
+
+## References
+
+<References />

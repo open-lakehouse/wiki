@@ -1,0 +1,119 @@
+---
+title: Reading Parquet in PySpark
+description: In PySpark, Parquet files are read with spark.read.parquet(path), which returns a DataFrame whose schema comes from the files. Options control schema merging, file selection and partition discovery.
+categories: [Concepts, Apache Spark, Apache Parquet, File formats]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (python/pyspark/sql/readwriter.py, docs/sql-data-sources-parquet.md) and the Spark 4.3.0 "Parquet Files", "Generic File Source Options" and "Generic Load/Save Functions" pages
+infobox:
+  type: concept
+  also_known_as: "`spark.read.parquet`, `DataFrameReader.parquet`"
+  field: Distributed data processing
+  introduced: "`DataFrameReader.parquet` in Apache Spark 1.4.0"
+  key_parts: Paths, data source options, partition discovery, schema merging, vectorized reader
+  implementations: "[Apache Spark](/wiki/Apache_Spark) (PySpark)"
+  related: "[Apache Parquet](/wiki/Apache_Parquet), [DataFrame](/wiki/DataFrame), [Hive-style partitioning](/wiki/Hive-style_partitioning), [Writing partitioned data in Spark](/wiki/Writing_partitioned_data_in_Spark)"
+navbox: true
+---
+
+**Reading Parquet in PySpark** is done with `spark.read.parquet(*paths, **options)`, which loads one or more [Apache Parquet](/wiki/Apache_Parquet) files or directories and returns a [DataFrame](/wiki/DataFrame).<Ref name="rw" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/readwriter.py" title="python/pyspark/sql/readwriter.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Spark reads the schema from the files themselves, and when reading, all columns are converted to nullable for compatibility.<Ref name="parquet" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-parquet.html" title="Parquet Files (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A directory laid out as `column=value` subdirectories is read as a partitioned dataset, with the partition values added as columns.<Ref name="parquet" />
+
+## How to read a Parquet file
+
+The method was added in Spark 1.4.0 and has supported [Spark Connect](/wiki/Spark_Connect) since 3.4.0.<Ref name="rw" /> The examples run on PySpark 4.3.0; `spark` is a [SparkSession](/wiki/SparkSession).
+
+```python
+# One file or directory
+df = spark.read.parquet("data/events")
+
+# Several paths at once
+df = spark.read.parquet("data/events/2026-01", "data/events/2026-02")
+
+# The generic form; Parquet is also the default format
+df = spark.read.format("parquet").load("data/events")
+df = spark.read.load("data/events")
+
+# Read only some columns by giving a schema
+names = spark.read.schema("name string").parquet("data/people")
+
+# SQL directly on the files
+df = spark.sql("SELECT * FROM parquet.`data/events`")
+```
+
+`load()` without a format uses the default data source, which is Parquet unless `spark.sql.sources.default` is changed. The `parquet.` prefix in SQL queries a file without creating a table.<Ref name="loadsave" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-load-save-functions.html" title="Generic Load/Save Functions (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> To query the DataFrame with SQL by name, see [Running SQL from PySpark](/wiki/Running_SQL_from_PySpark).
+
+## Read options
+
+Options are set with `.option()` or `.options()` on the reader, or in the `OPTIONS` clause of `CREATE TABLE ... USING parquet`.<Ref name="parquet" /> In PySpark 4.3.0, `parquet()` itself accepts only some of them as keyword arguments: `mergeSchema`, `pathGlobFilter`, `recursiveFileLookup`, `modifiedBefore`, `modifiedAfter`, `datetimeRebaseMode` and `int96RebaseMode`. Others, such as `basePath`, go through `.option()`.<Ref name="rw" />
+
+| Option | Default | What it does |
+|---|---|---|
+| `mergeSchema` | Value of `spark.sql.parquet.mergeSchema` (`false`) | Merges the schemas of all part-files<Ref name="parquet" /> |
+| `basePath` | None | Directory from which partition discovery starts<Ref name="parquet" /> |
+| `pathGlobFilter` | None | Reads only files whose names match a glob; partition discovery is unchanged<Ref name="generic" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-generic-options.html" title="Generic File Source Options (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| `recursiveFileLookup` | `false` | Reads files in all subdirectories and turns off partition inference<Ref name="generic" /> |
+| `modifiedBefore`, `modifiedAfter` | None | Reads only files modified before or after a timestamp<Ref name="generic" /> |
+| `ignoreCorruptFiles`, `ignoreMissingFiles` | Values of `spark.sql.files.ignoreCorruptFiles` and `spark.sql.files.ignoreMissingFiles` | Skips corrupt or deleted files instead of failing<Ref name="generic" /> |
+| `datetimeRebaseMode` | Value of `spark.sql.parquet.datetimeRebaseModeInRead` | `EXCEPTION`, `CORRECTED` or `LEGACY` handling of old dates between the Julian and Proleptic Gregorian calendars<Ref name="parquet" /> |
+| `int96RebaseMode` | Value of `spark.sql.parquet.int96RebaseModeInRead` | The same, for INT96 timestamps<Ref name="parquet" /> |
+
+```python
+df = (
+    spark.read
+    .option("pathGlobFilter", "*.parquet")
+    .option("recursiveFileLookup", "true")
+    .parquet("data/landing")
+)
+```
+
+## Reading partitioned directories
+
+All built-in file sources, Parquet included, discover partitions from paths such as `table/gender=male/country=US/`. Reading `table/` gives a DataFrame with `gender` and `country` columns, whose types are inferred for numeric, date, timestamp and string values; setting `spark.sql.sources.partitionColumnTypeInference.enabled` to `false` reads them as strings.<Ref name="parquet" /> This layout is described in [Hive-style partitioning](/wiki/Hive-style_partitioning), and how Spark writes it is in [Writing partitioned data in Spark](/wiki/Writing_partitioned_data_in_Spark).
+
+Since Spark 1.6.0, discovery only finds partitions under the given path. Reading `table/gender=male` directly does not produce a `gender` column unless `basePath` is set to `table/`.<Ref name="parquet" />
+
+```python
+males = spark.read.option("basePath", "data/table/").parquet("data/table/gender=male")
+```
+
+A filter on a partition column lets Spark skip whole directories; see [Partition pruning](/wiki/Partition_pruning).
+
+## Schema merging
+
+Parquet files written over time can have different but compatible schemas. Spark merges them only when asked, because merging is a relatively expensive operation; it has been off by default since Spark 1.5.0. It is turned on per read with `mergeSchema` or for the session with `spark.sql.parquet.mergeSchema`.<Ref name="parquet" /> When it is off, the schema comes from a summary file or from a random data file if there is no summary file.<Ref name="parquet" />
+
+```python
+df = spark.read.option("mergeSchema", "true").parquet("data/v1", "data/v2")
+```
+
+Columns missing from some files are filled with nulls in the merged result.<Ref name="rw" />
+
+## Reader settings
+
+These session settings affect how Spark reads Parquet in 4.3.0:<Ref name="parquet" />
+
+| Setting | Default | Effect |
+|---|---|---|
+| `spark.sql.parquet.filterPushdown` | `true` | Pushes filters down to the Parquet reader; see [Predicate pushdown](/wiki/Predicate_pushdown) |
+| `spark.sql.parquet.enableVectorizedReader` | `true` | Enables vectorized Parquet decoding |
+| `spark.sql.parquet.enableNestedColumnVectorizedReader` | `true` | Extends vectorized decoding to structs, lists and maps |
+| `spark.sql.parquet.columnarReaderBatchSize` | 4096 | Rows per vectorized reader batch |
+| `spark.sql.parquet.aggregatePushdown` | `false` | Answers `MIN`, `MAX` and `COUNT` from Parquet footer statistics; fails if a footer lacks statistics |
+| `spark.sql.parquet.binaryAsString` | `false` | Reads binary columns as strings, for files from systems that do not distinguish them |
+| `spark.sql.parquet.int96AsTimestamp` | `true` | Reads INT96 values as timestamps |
+
+How Parquet stores row groups, statistics and pages is described in [Apache Parquet](/wiki/Apache_Parquet) and [Parquet footer](/wiki/Parquet_footer). The choice between Parquet and other formats is covered in [File formats for Apache Spark](/wiki/File_formats_for_Apache_Spark).
+
+## See also
+
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Writing partitioned data in Spark](/wiki/Writing_partitioned_data_in_Spark)
+- [File formats for Apache Spark](/wiki/File_formats_for_Apache_Spark)
+- [Hive-style partitioning](/wiki/Hive-style_partitioning)
+- [Predicate pushdown](/wiki/Predicate_pushdown)
+- [Column pruning](/wiki/Column_pruning)
+- [Running SQL from PySpark](/wiki/Running_SQL_from_PySpark)
+
+## References
+
+<References />

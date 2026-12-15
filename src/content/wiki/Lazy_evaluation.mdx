@@ -3,8 +3,8 @@ title: Lazy evaluation
 description: In Apache Spark, lazy evaluation means that transformations such as filter, select or map do not compute anything when they are called; Spark only records them in a plan, and runs the plan when an action such as collect, count or a write needs a result.
 categories: [Concepts, Glossary terms, Apache Spark]
 verified:
-  date: "2026-11-23"
-  against: the v4.3.0 tag of apache/spark (docs/rdd-programming-guide.md, docs/spark-connect-gotchas.md, docs/spark-connect-overview.md) and a PySpark 4.3.0 run (ANSI mode default, analysis and runtime errors)
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (re-checked on 2026-12-15, docs/rdd-programming-guide.md, docs/spark-connect-gotchas.md, sql/api Dataset.scala and python/pyspark/sql/dataframe.py; checked on 2026-11-23, docs/spark-connect-overview.md) and a PySpark 4.3.0 run (ANSI mode default, analysis and runtime errors)
 infobox:
   type: concept
   also_known_as: Lazy execution, deferred execution
@@ -15,7 +15,36 @@ infobox:
 navbox: true
 ---
 
-In [Apache Spark](/wiki/Apache_Spark), **lazy evaluation** means that transformations such as `filter`, `select` or `map` do not compute anything when they are called; Spark only records them in a plan, and runs the plan when an action such as `collect`, `count` or a write needs a result.<Ref name="rddguide" url="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html" title="RDD Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> Deferring the work lets Spark see the whole computation before running it, so it can combine steps and return only what the action needs. It also means that many errors appear at the action, far from the line that caused them.
+In [Apache Spark](/wiki/Apache_Spark), **lazy evaluation** means that transformations such as `filter`, `select` or `map` do not compute anything when they are called; Spark only records them in a plan, and runs the plan when an action such as `collect`, `count` or a write needs a result.<Ref name="rddguide" url="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html" title="RDD Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> For DataFrames and SQL, the recorded plan is a logical plan, which Spark's query optimizer turns into a physical plan when the action runs.<Ref name="dataset" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/Dataset.scala" title="Dataset.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Deferring the work lets Spark see the whole computation before running it, so it can combine steps and return only what the action needs. It also means that many errors appear at the action, far from the line that caused them.
+
+## How lazy evaluation works
+
+A DataFrame or Dataset does not hold data. Internally it represents a logical plan that describes the computation needed to produce the data; each transformation returns a new Dataset with a larger plan. When an action is invoked, the optimizer optimizes the logical plan and generates a physical plan for parallel, distributed execution.<Ref name="dataset" /> The `explain` function prints the logical plan and the optimized physical plan.<Ref name="dataset" />
+
+```python
+from pyspark.sql import functions as sf
+
+df = (spark.range(1_000_000)
+      .withColumn("bucket", sf.col("id") % 10)
+      .filter(sf.col("bucket") == 3)
+      .groupBy("bucket").count())    # nothing has run yet
+
+df.explain(mode="extended")          # prints the logical and physical plans
+df.show()                            # the action: Spark runs a job now
+```
+
+In PySpark, `explain` takes a `mode` of `simple` (physical plan only), `extended` (logical and physical plans), `codegen`, `cost` or `formatted`.<Ref name="pydf" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py" title="dataframe.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> How the plan is turned into stages and tasks is covered in [Directed acyclic graph (Spark)](</wiki/Directed_acyclic_graph_(Spark)>).
+
+## Why does Spark use lazy evaluation?
+
+The Spark guide states that the design lets Spark run more efficiently. Its example is a dataset created by `map` and then used in a `reduce`: because nothing ran at the `map`, Spark can return only the result of the `reduce` to the driver, rather than the larger mapped dataset.<Ref name="rddguide" /> For DataFrames, waiting until the action also gives the [Catalyst optimizer](/wiki/Catalyst_optimizer) the complete plan to optimize.<Ref name="dataset" />
+
+| Effect | What it means in practice |
+|---|---|
+| Whole-plan optimization | Filters, projections and joins are optimized together when the action runs<Ref name="dataset" /> |
+| Less data returned | Only what the action needs reaches the driver<Ref name="rddguide" /> |
+| Late runtime errors | A bad value or a failing UDF is reported at the action, not at the transformation (see below) |
+| Recomputation | Each action reruns the transformations unless the data is persisted<Ref name="rddguide" /> |
 
 ## Transformations vs actions
 
@@ -27,7 +56,7 @@ Spark divides operations into two kinds. A **transformation** creates a new data
 | Action | `collect`, `count`, `show`, `take`, `toPandas`, `write...save` | `collect`, `count`, `reduce`, `saveAsTextFile` | Immediately |
 | SQL command | `spark.sql("INSERT ...")`, `spark.sql("CREATE ...")` | (none) | Immediately<Ref name="gotchas" url="https://spark.apache.org/docs/4.3.0/spark-connect-gotchas.html" title="Eager vs Lazy: Spark Connect vs Spark Classic (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> |
 
-Each action runs the full chain of transformations again unless the data is cached. Without `persist()` or `cache()`, each transformed RDD may be recomputed every time an action runs on it.<Ref name="rddguide" />
+Each action runs the full chain of transformations again unless the data is cached. Without `persist()` or `cache()`, each transformed RDD may be recomputed every time an action runs on it.<Ref name="rddguide" /> See [Caching and persistence](/wiki/Caching_and_persistence) and [Caching vs checkpointing in Spark](/wiki/Caching_vs_checkpointing_in_Spark).
 
 ## Why do errors appear late?
 
@@ -72,6 +101,8 @@ Code that calls `df.columns` or `df.schema` many times, for example in a loop th
 - [Spark Connect](/wiki/Spark_Connect)
 - [SparkSession](/wiki/SparkSession)
 - [Narrow and wide transformations](/wiki/Narrow_and_wide_transformations)
+- [Caching and persistence](/wiki/Caching_and_persistence)
+- [Shuffle](/wiki/Shuffle)
 
 ## References
 
