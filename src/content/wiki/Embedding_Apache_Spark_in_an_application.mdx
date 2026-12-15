@@ -1,0 +1,118 @@
+---
+title: Embedding Apache Spark in an application
+description: Embedding Apache Spark in an application means using Spark from inside another program, such as a web service, a tool or a test suite. The documented ways are a Spark session in the program's own process, a Spark Connect client talking to a separate server, or launching Spark applications from the program.
+categories: [Concepts, Glossary terms, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: "the v4.3.0 tag of apache/spark (docs/spark-connect-overview.md, docs/quick-start.md, docs/rdd-programming-guide.md, python/docs/source/getting_started/install.rst, launcher SparkLauncher.java, InProcessLauncher.java, AbstractLauncher.java and SparkAppHandle.java, sql/connect/client/jdbc NonRegisteringSparkConnectDriver.scala), the Spark 4.1.0 release notes, the Apache Livy website and the Databricks Connect overview"
+infobox:
+  type: concept
+  also_known_as: Spark as a library, embedded Spark
+  field: Distributed data processing, software development
+  key_parts: "In-process `SparkSession`, Spark Connect client, `SparkLauncher` and `InProcessLauncher`, REST services such as Apache Livy, JDBC"
+  related: "[Spark Connect](/wiki/Spark_Connect), [Spark local mode](/wiki/Spark_local_mode), [Spark-submit](/wiki/Spark-submit), [Spark Connect vs Apache Livy](/wiki/Spark_Connect_vs_Apache_Livy)"
+navbox: true
+---
+
+**Embedding Apache Spark in an application** means using [Apache Spark](/wiki/Apache_Spark) from inside another program, such as a web service, a desktop or command-line tool, or a test suite, rather than packaging the program as a Spark application for [spark-submit](/wiki/Spark-submit). Apache Spark documents three ways to do it: run a Spark session inside the program's own process, connect to a separate Spark server as a [Spark Connect](/wiki/Spark_Connect) client, or start Spark applications from the program with the launcher library.<Ref name="quickstart" url="https://github.com/apache/spark/blob/v4.3.0/docs/quick-start.md" title="Quick Start (docs/quick-start.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="overview" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="rddguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> They differ in where the Spark driver runs: inside the application, in a separate long-running server, or in a child process or cluster that the application starts.
+
+## Ways to embed Spark
+
+| Approach | Where the Spark driver runs | Spark APIs available to the application | Languages |
+|---|---|---|---|
+| In-process `SparkSession` (classic Spark) | Inside the application process; with a `local[*]` master, the executors too<Ref name="submit" url="https://github.com/apache/spark/blob/v4.3.0/docs/submitting-applications.md" title="Submitting Applications (docs/submitting-applications.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | All, including `SparkContext` and RDDs | Scala, Java, Python (with Java 17 or later)<Ref name="install" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/getting_started/install.rst" title="Installation (python/docs/source/getting_started/install.rst, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> |
+| [Spark Connect client](/wiki/Spark_Connect_client) | A separate Spark Connect server | DataFrame, SQL and most streaming APIs; no `SparkContext` or RDDs<Ref name="overview" /> | Python and Scala in Apache Spark; Go, Swift, Rust and others as separate clients |
+| Spark Connect JDBC driver | A separate Spark Connect server | SQL through JDBC (URLs starting `jdbc:sc://`)<Ref name="jdbc" url="https://github.com/apache/spark/blob/v4.3.0/sql/connect/client/jdbc/src/main/scala/org/apache/spark/sql/connect/client/jdbc/NonRegisteringSparkConnectDriver.scala" title="NonRegisteringSparkConnectDriver.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | Any JVM language; added in Spark 4.1.0<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| `SparkLauncher` | A child process started by the application, or a cluster<Ref name="launcher" url="https://github.com/apache/spark/blob/v4.3.0/launcher/src/main/java/org/apache/spark/launcher/SparkLauncher.java" title="SparkLauncher.java (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | Whatever the launched application uses; the caller gets a handle, not a session | Java API |
+| `InProcessLauncher` | The application's own process (cluster mode recommended)<Ref name="inproc" url="https://github.com/apache/spark/blob/v4.3.0/launcher/src/main/java/org/apache/spark/launcher/InProcessLauncher.java" title="InProcessLauncher.java (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | Same as `SparkLauncher` | Java API |
+| REST service, such as [Apache Livy](/wiki/Apache_Livy) | Spark applications that the service starts on the cluster<Ref name="livy" url="https://livy.apache.org/" title="Apache Livy: A REST Service for Apache Spark" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Code snippets and batch jobs submitted over HTTP | Any language with an HTTP client |
+
+## Spark inside the application process
+
+A program that depends on Spark's libraries can create a `SparkSession` directly. The Spark quick start builds a self-contained application with a `spark-sql` dependency in sbt or Maven, or with `pyspark` from pip, and notes that a pip-installed PySpark application can run with the regular Python interpreter instead of `spark-submit`.<Ref name="quickstart" /> With a `local[K]` or `local[*]` master URL, Spark runs locally with that many worker threads, so no cluster is needed.<Ref name="submit" /> See [Spark local mode](/wiki/Spark_local_mode).
+
+```scala
+// build.sbt: libraryDependencies += "org.apache.spark" %% "spark-sql" % "4.3.0"
+import org.apache.spark.sql.SparkSession
+
+val spark = SparkSession.builder()
+  .appName("embedded")
+  .master("local[*]")
+  .getOrCreate()
+try {
+  spark.range(10).selectExpr("sum(id)").show()
+} finally {
+  spark.stop()
+}
+```
+
+The program and the Spark driver then share one process. Spark supports only one active `SparkContext` per JVM, which the launcher documentation gives as the reason to take care when starting applications in-process.<Ref name="inproc" /> The Spark programming guide uses the same pattern for unit tests: create the context with a `local` master in the test and stop it in a `finally` block or the test framework's tear-down method.<Ref name="rddguide" />
+
+## Spark Connect client in the application
+
+With Spark Connect, the application holds only a client library, and the Spark driver is a separate server. The Spark documentation describes the client as a thin API that can be embedded in application servers, IDEs, notebooks and programming languages.<Ref name="overview" /> It lists these consequences of running the application in its own process:<Ref name="overview" />
+
+- An application that uses too much memory affects only its own process.
+- The application's dependencies are its own and do not conflict with the Spark driver's.
+- The Spark server can be upgraded separately from the applications, as long as the RPC definitions stay backward compatible; see [Spark Connect version compatibility](/wiki/Spark_Connect_version_compatibility).
+- The application can be debugged in an IDE and monitored with its own metrics and logging libraries.
+
+```python
+# pip install pyspark-client==4.3.0
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://spark-server:15002").getOrCreate()
+rows = spark.sql("SELECT 1 AS ok").collect()
+```
+
+The trade-off is the API surface: the client cannot reach the driver JVM, the `SparkContext` or the static configuration, and RDDs are not supported.<Ref name="overview" /> In Scala, UDFs and lambdas in `filter` or `map` need a registered `ClassFinder`, and JAR dependencies must be uploaded with `addArtifact`.<Ref name="overview" /> Which client libraries exist, and how complete each one is, is covered on [Spark Connect client](/wiki/Spark_Connect_client).
+
+Managed platforms offer their own clients built on the same protocol. For example, [Databricks Connect](/wiki/Databricks_Connect) is described by Databricks as a library that can be embedded in any application to work with Databricks compute.<Ref name="dbc" url="https://docs.databricks.com/aws/en/dev-tools/databricks-connect/" title="Databricks Connect" publisher="Databricks" accessDate="2026-12-15" />
+
+## Launching Spark applications from the application
+
+The `org.apache.spark.launcher` package starts Spark applications as child processes through a Java API.<Ref name="rddguide" /> `SparkLauncher` is configured with a builder, and `startApplication()`, available since Spark 1.6.0, returns a `SparkAppHandle` for monitoring and controlling the child application; the documentation prefers it to the older `launch()`, which returns a plain `Process`.<Ref name="launcher" /> The handle reports a state such as `SUBMITTED`, `RUNNING`, `FINISHED`, `FAILED` or `KILLED`, and has `stop()` and `kill()` methods.<Ref name="handle" url="https://github.com/apache/spark/blob/v4.3.0/launcher/src/main/java/org/apache/spark/launcher/SparkAppHandle.java" title="SparkAppHandle.java (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" />
+
+```java
+// Spark 4.3.0 launcher library (org.apache.spark:spark-launcher_2.13)
+import org.apache.spark.launcher.SparkAppHandle;
+import org.apache.spark.launcher.SparkLauncher;
+
+SparkAppHandle handle = new SparkLauncher()
+    .setSparkHome("/opt/spark")
+    .setAppResource("/jobs/etl.jar")
+    .setMainClass("com.example.Etl")
+    .setMaster("yarn")
+    .setDeployMode("cluster")
+    .startApplication();
+```
+
+`InProcessLauncher` has the same builder methods but runs the application in the caller's process. Its documentation recommends using it only for applications in cluster mode, because of the one-`SparkContext`-per-JVM limit.<Ref name="inproc" /> The builder methods `setAppResource`, `setMainClass`, `setMaster` and `setDeployMode` are shared by both launchers.<Ref name="abl" url="https://github.com/apache/spark/blob/v4.3.0/launcher/src/main/java/org/apache/spark/launcher/AbstractLauncher.java" title="AbstractLauncher.java (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" />
+
+A REST service is another way to start Spark work from an application without Spark libraries. Apache Livy, for example, accepts code snippets and batch jobs over HTTP and runs them in Spark applications on the cluster; [Spark Connect vs Apache Livy](/wiki/Spark_Connect_vs_Apache_Livy) compares it with Spark Connect.<Ref name="livy" />
+
+## Choosing between them
+
+The approaches answer different needs, and the facts above suggest the questions to ask:
+
+| Question | In-process session | Spark Connect client | Launcher or REST service |
+|---|---|---|---|
+| Does the application need RDDs or the `SparkContext`? | Available | Not available<Ref name="overview" /> | Available to the launched application |
+| Must the application avoid a JVM or Spark dependency? | No; it carries Spark and, for Python, needs Java<Ref name="install" /> | `pyspark-client` is pure Python with no JAR or JRE dependency<Ref name="install" /> | A REST client needs neither |
+| Does the application get query results back directly? | Yes | Yes, as Arrow batches<Ref name="overview" /> | Not from `SparkLauncher`; Livy returns statement output |
+| Can Spark be upgraded without rebuilding the application? | No; they share a process | The server can be upgraded separately, within the compatibility limits<Ref name="overview" /> | Depends on the launched application |
+
+## See also
+
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [Spark local mode](/wiki/Spark_local_mode)
+- [Spark-submit](/wiki/Spark-submit)
+- [Spark Connect vs Apache Livy](/wiki/Spark_Connect_vs_Apache_Livy)
+- [Spark Connect in notebooks and IDEs](/wiki/Spark_Connect_in_notebooks_and_IDEs)
+- [Databricks Connect](/wiki/Databricks_Connect)
+- [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark)
+
+## References
+
+<References />
