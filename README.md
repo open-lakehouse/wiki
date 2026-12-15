@@ -39,6 +39,8 @@ bun run build:glossary      # rebuild the Glossary after adding or editing a con
 
 Special pages and missing pages are marked `noindex`.
 
+After each production deploy, `.github/workflows/indexnow.yml` sends the pages that changed to [IndexNow](https://www.indexnow.org) (`scripts/indexnow.ts`), which Bing, Yandex, Seznam, Naver and Yep read. Its key file is `public/wiki/<key>.txt`; keep it, or IndexNow rejects the submissions. Google doesn't take IndexNow: it re-reads the sitemap, which only needs submitting once in Search Console (and once in Bing Webmaster Tools).
+
 ## 🔒 Dependencies
 
 Bun only (`bun.lock`; there is no `package-lock.json`), with exact versions. A local install may go through a private registry proxy, so `postinstall` and a pre-commit hook (`git config core.hooksPath .githooks`) strip proxy URLs from `bun.lock`. Run `bun run strip-lock-proxy:check` before opening a pull request; see [`.agents/rules/bun-clean-lock-rule.mdc`](.agents/rules/bun-clean-lock-rule.mdc).

@@ -1,0 +1,61 @@
+# After Vercel finishes a production deploy of main, tells the IndexNow search
+# engines which pages changed (scripts/indexnow.ts). Vercel reports deploys as
+# a commit status named "Vercel", so this runs on status events; a success on
+# a commit in main is the production deploy.
+#
+# The sitemap last submitted is kept in the Actions cache, so each run submits
+# only what changed since. If the cache is gone (GitHub drops entries unused
+# for 7 days), the script falls back to pages changed in the last 14 days.
+name: IndexNow
+
+on:
+  status:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: List the changed pages without submitting them
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One at a time, so each run starts from the sitemap the previous one saved.
+concurrency:
+  group: indexnow
+  cancel-in-progress: false
+
+jobs:
+  submit:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.context == 'Vercel' && github.event.state == 'success' &&
+      contains(github.event.branches.*.name, 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .indexnow/sitemap.xml
+          key: indexnow-sitemap-${{ github.run_id }}
+          restore-keys: indexnow-sitemap-
+
+      - name: Submit changed pages
+        env:
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: bun scripts/indexnow.ts --previous .indexnow/sitemap.xml --save .indexnow/sitemap.xml $DRY_RUN
+
+      - if: ${{ !inputs.dry_run }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .indexnow/sitemap.xml
+          key: indexnow-sitemap-${{ github.run_id }}
