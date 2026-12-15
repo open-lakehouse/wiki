@@ -3,8 +3,8 @@ title: Narrow and wide transformations
 description: In Apache Spark, a narrow transformation is one where each output partition depends on a single input partition, so it runs inside the same task as the step before it; a wide transformation needs data from many input partitions and therefore causes a shuffle and a new stage.
 categories: [Concepts, Glossary terms, Apache Spark, Comparisons]
 verified:
-  date: "2026-11-23"
-  against: the v4.3.0 tag of apache/spark (core DAGScheduler.scala, EnsureRequirements.scala, docs/rdd-programming-guide.md, docs/sql-performance-tuning.md), the Apache Iceberg 1.12.0 Spark configuration page and physical plans of 18 DataFrame operations from a PySpark 4.3.0 run
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (re-checked on 2026-12-15, docs/rdd-programming-guide.md, core Dependency.scala, UnionRDD.scala and CoalescedRDD.scala; checked on 2026-11-23, core DAGScheduler.scala, EnsureRequirements.scala and docs/sql-performance-tuning.md), the Apache Iceberg 1.12.0 Spark configuration page and physical plans of 18 DataFrame operations from a PySpark 4.3.0 run
 infobox:
   type: concept
   also_known_as: Narrow and shuffle dependencies
@@ -15,9 +15,9 @@ infobox:
 navbox: true
 ---
 
-In [Apache Spark](/wiki/Apache_Spark), a **narrow transformation** is one where each output [partition](/wiki/Partition) depends on a single input partition, so it runs inside the same task as the step before it; a **wide transformation** needs data from many input partitions and therefore causes a [shuffle](/wiki/Shuffle) and a new stage.<Ref name="dag" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala" title="DAGScheduler.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref name="rddguide" url="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html" title="RDD Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> The distinction decides how Spark splits a job into stages. Narrow steps are cheap and are pipelined together; wide steps write shuffle files to disk and send them over the network, which makes them the main cost in most jobs.
+In [Apache Spark](/wiki/Apache_Spark), a **narrow transformation** is one where each output [partition](/wiki/Partition) depends on a single input partition, so it runs inside the same task as the step before it; a **wide transformation** needs data from many input partitions and therefore causes a [shuffle](/wiki/Shuffle) and a new stage.<Ref name="dag" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala" title="DAGScheduler.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref name="rddguide" url="https://spark.apache.org/docs/4.3.0/rdd-programming-guide.html" title="RDD Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> `filter`, `select`, `map` and `union` are narrow; `groupBy`, `join`, `distinct`, `orderBy` and `repartition` are wide. The distinction decides how Spark splits a job into stages: narrow steps are pipelined together in one set of tasks, while each wide step writes shuffle files and reads them in a new stage, which involves disk I/O, serialization and network I/O.<Ref name="rddguide" />
 
-## How do narrow and wide transformations differ?
+## Narrow vs wide: how do they differ?
 
 Spark's scheduler states the rule directly. RDD operations with narrow dependencies, like `map()` and `filter()`, are pipelined into one set of tasks in each stage, while operations with shuffle dependencies need two stages: one to write a set of map output files and another to read them after a barrier.<Ref name="dag" />
 
@@ -29,7 +29,22 @@ A wide transformation exists because a task works on one partition at a time. Fo
 | **Data movement** | None; the task reads its own partition | A shuffle across executors |
 | **Effect on stages** | Pipelined into the current stage | Ends a stage and starts a new one<Ref name="dag" /> |
 | **In a DataFrame physical plan** | No `Exchange` node | An `Exchange` node (or a `BroadcastExchange` for a [broadcast join](/wiki/Broadcast_join)) |
-| **Number of output partitions** | Same as the input (or fewer, for `coalesce`) | For DataFrame and SQL, `spark.sql.shuffle.partitions` (default 200) unless set explicitly or changed by [Adaptive Query Execution](/wiki/Adaptive_Query_Execution)<Ref name="perf" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> |
+| **Number of output partitions** | Same as the input (or fewer, for `coalesce`; see [Repartition vs coalesce](/wiki/Repartition_vs_coalesce)) | For DataFrame and SQL, `spark.sql.shuffle.partitions` (default 200) unless set explicitly or changed by [Adaptive Query Execution](/wiki/Adaptive_Query_Execution)<Ref name="perf" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> |
+
+## Narrow and shuffle dependencies in the scheduler
+
+Inside Spark, the two kinds are classes in `org.apache.spark.Dependency`. A `NarrowDependency` is one where each partition of the child RDD depends on a small number of partitions of the parent, and its documentation states that narrow dependencies allow pipelined execution. A `ShuffleDependency` represents a dependency on the output of a shuffle stage.<Ref name="deps" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/Dependency.scala" title="Dependency.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+| Class | Meaning | Example operation |
+|---|---|---|
+| `OneToOneDependency` | Child partition *i* depends on parent partition *i* | `map`, `filter` |
+| `RangeDependency` | A range of child partitions maps one to one to a range of parent partitions | `union`, which adds one `RangeDependency` per parent RDD<Ref name="union" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/rdd/UnionRDD.scala" title="UnionRDD.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Other `NarrowDependency` | Each child partition depends on several, but not all, parent partitions | `coalesce` without a shuffle<Ref name="coalesced" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/rdd/CoalescedRDD.scala" title="CoalescedRDD.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| `ShuffleDependency` | Child partitions read the shuffle output of all parent partitions | `reduceByKey`, `groupByKey`, `join` on differently partitioned inputs |
+
+<small>Source: Dependency.scala at the v4.3.0 tag, unless noted.<Ref name="deps" /></small>
+
+The [DAG scheduler](</wiki/Directed_acyclic_graph_(Spark)>) walks these dependencies to build stages: it keeps narrow dependencies inside a stage and starts a new stage at each shuffle dependency.<Ref name="dag" /> The same split appears in [jobs, stages and tasks](/wiki/Job,_stage_and_task) in the [Spark UI](/wiki/Spark_UI).
 
 ## Which operators shuffle?
 
@@ -87,6 +102,8 @@ Tables stored with a matching layout can avoid the shuffle entirely. Storage-par
 ## See also
 
 - [Shuffle](/wiki/Shuffle)
+- [Repartition vs coalesce](/wiki/Repartition_vs_coalesce)
+- [Lazy evaluation](/wiki/Lazy_evaluation)
 - [Job, stage and task](/wiki/Job,_stage_and_task)
 - [Directed acyclic graph (Spark)](</wiki/Directed_acyclic_graph_(Spark)>)
 - [Partition](/wiki/Partition)
