@@ -1,0 +1,95 @@
+---
+title: Managed vs self-managed Iceberg
+description: Managed Iceberg tables are Apache Iceberg tables whose catalog and table maintenance are run by a service, such as Databricks, Amazon S3 Tables, BigQuery or Snowflake; self-managed Iceberg tables are run with a catalog and maintenance jobs that the table owner operates.
+categories: [Concepts, Table formats, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Apache Iceberg maintenance and Spark procedures docs at tag apache-iceberg-1.12.0; the Apache Polaris policy docs at tag apache-polaris-1.9.1; the Unity Catalog OSS Iceberg REST API docs at tag v0.8.0; the Databricks pages "What is Apache Iceberg in Databricks?" and "Access Databricks tables from Apache Iceberg clients"; the Amazon S3 Tables overview and maintenance pages; the BigQuery Iceberg managed tables page; and the Snowflake Apache Iceberg tables page
+infobox:
+  type: concept
+  also_known_as: Managed Iceberg tables, self-hosted Iceberg
+  field: Table formats, data platform operations
+  key_parts: Catalog operation, snapshot expiration, orphan file removal, compaction, metadata cleanup
+  implementations: "Managed: Databricks Unity Catalog, Amazon S3 Tables, BigQuery, [Snowflake](/wiki/Snowflake). Self-managed: [Apache Polaris](/wiki/Apache_Polaris), [Unity Catalog](/wiki/Unity_Catalog) OSS, [Lakekeeper](/wiki/Lakekeeper), [Hive Metastore](/wiki/Hive_Metastore) with engine-run maintenance"
+  related: "[Apache Iceberg](/wiki/Apache_Iceberg), [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures), [Comparison of lakehouse catalogs](/wiki/Comparison_of_lakehouse_catalogs), [Lakehouse lock-in](/wiki/Lakehouse_lock-in)"
+navbox: true
+---
+
+**Managed Iceberg** refers to [Apache Iceberg](/wiki/Apache_Iceberg) tables whose catalog and routine table maintenance are run by a service, while **self-managed Iceberg** refers to tables whose owner operates the catalog and schedules the maintenance jobs. The difference matters because an Iceberg table does not maintain itself: the Iceberg project recommends regular snapshot expiration, cleanup of old metadata files and removal of orphan files, and describes compaction as optional maintenance for tables with many small files.<Ref name="maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> In both models the table follows the same open specification; what changes is who runs this work, which table settings the owner can change, and what external engines are allowed to do.
+
+The word "managed" also has a narrower meaning inside a catalog, where a managed table is one whose storage location the catalog controls, as opposed to an external table. Unity Catalog OSS, for example, distinguishes `MANAGED` and external Iceberg tables.<Ref name="uciceberg" url="https://github.com/unitycatalog/unitycatalog/blob/v0.8.0/docs/usage/api/iceberg.md" title="UC Iceberg REST API (docs at tag v0.8.0)" publisher="Unity Catalog project" accessDate="2026-12-15" /> This page uses "managed" in the wider sense of a service that also runs maintenance.
+
+## What maintenance an Iceberg table needs
+
+The Iceberg documentation lists these operations:<Ref name="maint" />
+
+| Operation | Why | Notes in the Iceberg docs |
+|---|---|---|
+| Expire snapshots | Each write creates a snapshot; data files are not deleted while a retained snapshot references them | Recommended |
+| Remove old metadata files | Each commit writes a new metadata JSON file | `write.metadata.delete-after-commit.enabled` defaults to `false`; `write.metadata.previous-versions-max` defaults to 100 |
+| Delete orphan files | Failed tasks can leave files that no metadata references | Recommended; a retention shorter than the longest write can corrupt the table; default interval 3 days |
+| Compact data files | Small files add metadata and file-open cost | Optional |
+| Rewrite manifests | Regroup data files when the write pattern does not match query filters | Optional |
+
+In a self-managed deployment these run as engine jobs. With Apache Spark and Iceberg 1.12.0 they are available as stored procedures:<Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+```sql
+-- Spark SQL with the Iceberg 1.12.0 runtime and SQL extensions
+CALL catalog_name.system.expire_snapshots(table => 'db.sample', older_than => TIMESTAMP '2026-12-01 00:00:00', retain_last => 10);
+CALL catalog_name.system.remove_orphan_files(table => 'db.sample', dry_run => true);
+CALL catalog_name.system.rewrite_data_files(table => 'db.sample');
+CALL catalog_name.system.rewrite_manifests('db.sample');
+```
+
+When `older_than` and `retain_last` are omitted, `expire_snapshots` uses the table's expiration properties; the procedure documents defaults of 5 days ago and 1 retained snapshot. `remove_orphan_files` defaults to files older than 3 days.<Ref name="procs" /> See [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures).
+
+Some self-hosted catalogs record maintenance intent without running it. Apache Polaris defines policy types for data compaction, metadata compaction, orphan file removal and snapshot expiry, but its documentation states that Polaris stores and resolves these policies and that external engines or services perform the work.<Ref name="polpolicy" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/policy.md" title="Policy (Polaris docs, tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Differences
+
+| | Managed Iceberg | Self-managed Iceberg |
+|---|---|---|
+| **Catalog** | Run by the service | Run by the table owner, for example [Apache Polaris](/wiki/Apache_Polaris), [Unity Catalog](/wiki/Unity_Catalog) OSS, [Lakekeeper](/wiki/Lakekeeper) or the [Hive Metastore](/wiki/Hive_Metastore); see [Comparison of lakehouse catalogs](/wiki/Comparison_of_lakehouse_catalogs) |
+| **Maintenance** | Scheduled by the service, with service-specific settings | Scheduled by the owner with engine jobs or procedures<Ref name="procs" /> |
+| **Table properties** | Some are reserved or ignored by the service | Set by the owner, within what the engines support |
+| **External writers** | Allowed, restricted or not allowed, depending on the service | Any engine the catalog authorizes |
+| **Iceberg features** | The subset the service documents | The subset the chosen engines and catalog support |
+
+The cells for managed services vary; the next section lists what four services document.
+
+## Managed Iceberg services
+
+| Service | Where data files live | Maintenance run by the service | Documented limits |
+|---|---|---|---|
+| **Databricks Unity Catalog** (managed Iceberg tables) | The managed storage location of the schema or catalog that contains the table<Ref name="dbmanaged" url="https://docs.databricks.com/aws/en/tables/managed" title="Unity Catalog managed tables for Delta Lake and Apache Iceberg" publisher="Databricks" date="2026-12-03" accessDate="2026-12-15" /> | Snapshot expiration and file compaction; predictive optimization runs `OPTIMIZE`<Ref name="dbiceberg" url="https://docs.databricks.com/aws/en/iceberg/" title="What is Apache Iceberg in Databricks?" publisher="Databricks" date="2026-12-11" accessDate="2026-12-15" /> | External clients cannot run maintenance such as expiring snapshots or removing orphan files;<Ref name="dbext" url="https://docs.databricks.com/aws/en/external-access/iceberg" title="Access Databricks tables from Apache Iceberg clients" publisher="Databricks" date="2026-12-04" accessDate="2026-12-15" /> properties such as `write.data.path` and `write.format.default` are set by Unity Catalog; expression-based partitioning is not supported<Ref name="dbiceberg" /> |
+| **Amazon S3 Tables** | Table buckets, a separate S3 bucket type<Ref name="s3t" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables.html" title="Working with Amazon S3 Tables and table buckets" publisher="Amazon Web Services" accessDate="2026-12-15" /> | Compaction (default target 512 MB, configurable from 64 MB to 512 MB), snapshot management (by default at least 1 snapshot, maximum age 120 hours) and unreferenced file removal; on by default and can be disabled<Ref name="s3tm" url="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-maintenance.html" title="Maintenance for tables (Amazon S3 Tables)" publisher="Amazon Web Services" accessDate="2026-12-15" /> | Snapshot management fails for a table that has user-defined tags or branches, or that sets `history.expire.max-snapshot-age-ms` or `history.expire.min-snapshots-to-keep`<Ref name="s3tm" /> |
+| **BigQuery** (Iceberg managed tables) | A Cloud Storage bucket the customer owns<Ref name="bq" url="https://docs.cloud.google.com/bigquery/docs/iceberg-tables" title="Apache Iceberg managed tables (BigQuery)" publisher="Google Cloud" accessDate="2026-12-15" /> | Automatic compaction and clustering; data files garbage collected after the time travel window<Ref name="bq" /> | Changing or adding files in the bucket outside BigQuery can cause data loss; no rename, clone, copy or `TRUNCATE TABLE`; one concurrent mutating DML statement per table<Ref name="bq" /> |
+| **[Snowflake](/wiki/Snowflake)** (Snowflake as catalog) | Snowflake storage or an external volume in the customer's cloud storage<Ref name="sf" url="https://docs.snowflake.com/en/user-guide/tables-iceberg" title="Apache Iceberg tables" publisher="Snowflake" accessDate="2026-12-15" /> | All lifecycle maintenance, such as compaction, which can be disabled<Ref name="sf" /> | Third-party clients cannot append to, delete from or upsert into tables that use Snowflake as the catalog<Ref name="sf" /> |
+
+Snowflake also supports Iceberg tables that use an external catalog; for those, its documentation states that Snowflake does not assume any lifecycle management.<Ref name="sf" /> A service can therefore offer both models for the same table format.
+
+## Choosing between them
+
+The trade-off is between operating work and control. A managed service takes over catalog operation and maintenance scheduling, and in return sets its own limits on table properties, features and external writers, as the table above shows. A self-managed deployment keeps every Iceberg setting and engine open to the owner, who then has to run and monitor the jobs that the Iceberg documentation recommends.<Ref name="maint" />
+
+Questions that separate the options include:
+
+- **Which engines must write the table?** Some managed services restrict or forbid writes from outside engines.<Ref name="sf" /><Ref name="bq" />
+- **Which Iceberg features are needed?** Branches and tags, for example, are not supported for Databricks managed Iceberg tables and stop S3 Tables snapshot management.<Ref name="dbiceberg" /><Ref name="s3tm" />
+- **How are files in storage protected?** In both models, removing orphan files or changing files behind the catalog's back can lose data.<Ref name="maint" /><Ref name="bq" />
+- **How hard is it to move the table later?** The data and metadata files follow the Iceberg spec in both models; moving between catalogs is covered in [Lakehouse lock-in](/wiki/Lakehouse_lock-in).
+
+## See also
+
+- [Apache Iceberg](/wiki/Apache_Iceberg)
+- [Iceberg maintenance procedures](/wiki/Iceberg_maintenance_procedures)
+- [Snapshot expiration](/wiki/Snapshot_expiration)
+- [Orphan files](/wiki/Orphan_files)
+- [Compaction](/wiki/Compaction)
+- [Iceberg support in Unity Catalog](/wiki/Iceberg_support_in_Unity_Catalog)
+- [Comparison of lakehouse catalogs](/wiki/Comparison_of_lakehouse_catalogs)
+- [Lakehouse lock-in](/wiki/Lakehouse_lock-in)
+
+## References
+
+<References />

@@ -1,0 +1,97 @@
+---
+title: Comparison of lakehouse catalogs
+description: A comparison of open source lakehouse catalogs (Unity Catalog OSS, Apache Polaris, the Hive Metastore, Lakekeeper, Apache Gravitino and Project Nessie) by license, governance, APIs, table formats, metadata store, storage access and authorization.
+categories: [Concepts, Catalogs, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the GitHub releases and repository metadata of unitycatalog/unitycatalog, apache/polaris, lakekeeper/lakekeeper, apache/gravitino and projectnessie/nessie; the Unity Catalog docs at tag v0.8.0 and its 0.8.0 release notes; the Apache Polaris docs at tag apache-polaris-1.9.1 and the Polaris downloads page; the Apache Hive downloads page, home page and MetastoreConf.java at rel/release-4.2.1; the Lakekeeper README; the Gravitino docs at tag v2.0.0; the Nessie Iceberg REST guide at nessie-0.110.1; and rest-catalog-open-api.yaml at apache-iceberg-1.12.0
+infobox:
+  type: concept
+  also_known_as: Unity Catalog vs Iceberg REST catalog vs Hive Metastore; open source data catalog comparison
+  field: Data management, data governance
+  key_parts: Catalog API, table formats, metadata store, credential vending, authorization
+  implementations: "[Unity Catalog](/wiki/Unity_Catalog), [Apache Polaris](/wiki/Apache_Polaris), [Hive Metastore](/wiki/Hive_Metastore), [Lakekeeper](/wiki/Lakekeeper), [Apache Gravitino](/wiki/Apache_Gravitino), [Project Nessie](/wiki/Project_Nessie)"
+  related: "[Data catalog](/wiki/Data_catalog), [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Unity Catalog OSS vs Apache Polaris](/wiki/Unity_Catalog_OSS_vs_Apache_Polaris), [Managed vs self-managed Iceberg](/wiki/Managed_vs_self-managed_Iceberg)"
+navbox: true
+---
+
+A **lakehouse catalog** is the service that maps table names to table metadata, makes commits atomic and decides who may read or write each table; this page compares the open source catalogs most often used for that role. [Unity Catalog](/wiki/Unity_Catalog) OSS, [Apache Polaris](/wiki/Apache_Polaris), [Lakekeeper](/wiki/Lakekeeper), [Apache Gravitino](/wiki/Apache_Gravitino) and [Project Nessie](/wiki/Project_Nessie) all serve the [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) API, and the [Hive Metastore](/wiki/Hive_Metastore) serves its own Thrift API and, since Hive 4.1, a REST catalog endpoint as well.<Ref name="hivedl" url="https://hive.apache.org/general/downloads/" title="Downloads (Apache Hive news and releases)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> All six are licensed under the Apache License 2.0; they differ in which table formats they hold, which APIs they add to the Iceberg REST protocol, where they store their own state, and how they control access.<Ref name="ghmeta">License and primary language as reported by the GitHub repository metadata of unitycatalog/unitycatalog, apache/polaris, apache/hive, lakekeeper/lakekeeper, apache/gravitino and projectnessie/nessie, retrieved 2026-12-15.</Ref> No catalog is a superset of the others, so "which open source catalog is best" has no single answer; the tables below list the documented facts that a choice depends on.
+
+## What a lakehouse catalog does
+
+For an [Apache Iceberg](/wiki/Apache_Iceberg) table, the catalog stores a pointer from the table name to the table's current metadata file and must be able to swap that pointer atomically when a new version is committed. The Polaris documentation lists these two tasks as the minimum a catalog must support.<Ref name="polindex" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/_index.md" title="Apache Polaris documentation overview (tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The [Iceberg REST catalog](/wiki/Iceberg_REST_catalog) specification standardizes these operations over HTTP, along with optional parts such as multi-table commits (`/v1/{prefix}/transactions/commit`), vended storage credentials and remote signing of storage requests.<Ref name="restspec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/open-api/rest-catalog-open-api.yaml" title="Apache Iceberg REST Catalog API (rest-catalog-open-api.yaml at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Data catalog](/wiki/Data_catalog) for the general role.
+
+## Overview
+
+| Catalog | Governance | Written in | Latest release | Catalog APIs |
+|---|---|---|---|---|
+| [Unity Catalog](/wiki/Unity_Catalog) OSS | LF AI & Data Foundation sandbox project<Ref name="ucreadme" url="https://github.com/unitycatalog/unitycatalog/blob/v0.8.0/docs/index.md" title="Unity Catalog documentation index (tag v0.8.0)" publisher="Unity Catalog project" accessDate="2026-12-15" /> | Java<Ref name="ghmeta" /> | 0.8.0, 10 December 2026<Ref name="ucrel" url="https://github.com/unitycatalog/unitycatalog/releases/tag/v0.8.0" title="UnityCatalog 0.8.0" publisher="GitHub" accessDate="2026-12-15" /> | Unity Catalog REST API, UC Delta API, Iceberg REST at `/api/2.1/unity-catalog/iceberg`<Ref name="uciceberg" url="https://github.com/unitycatalog/unitycatalog/blob/v0.8.0/docs/usage/api/iceberg.md" title="UC Iceberg REST API (docs at tag v0.8.0)" publisher="Unity Catalog project" accessDate="2026-12-15" /><Ref name="ucdelta" url="https://github.com/unitycatalog/unitycatalog/blob/v0.8.0/docs/usage/api/delta.md" title="UC Delta API (docs at tag v0.8.0)" publisher="Unity Catalog project" accessDate="2026-12-15" /> |
+| [Apache Polaris](/wiki/Apache_Polaris) | Apache Software Foundation top-level project<Ref name="polgrad" url="https://polaris.apache.org/blog/2026/02/19/apache-polaris-graduates-to-top-level-project/" title="Apache Polaris Graduates to Top Level Project!" publisher="Apache Polaris" date="2026-02-19" accessDate="2026-12-15" /> | Java<Ref name="ghmeta" /> | 1.9.1, 29 November 2026<Ref name="poldl" url="https://polaris.apache.org/downloads/" title="Apache Polaris Releases" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Iceberg REST, Polaris management API, generic table API<Ref name="polgeneric" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/generic-table.md" title="Generic Table (Polaris docs, tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| [Hive Metastore](/wiki/Hive_Metastore) | Part of [Apache Hive](/wiki/Apache_Hive), an ASF top-level project since September 2010<Ref name="asfcomm" url="https://whimsy.apache.org/public/committee-info.json" title="Public committee data" publisher="Apache Software Foundation (Whimsy)" accessDate="2026-12-15" /> | Java<Ref name="ghmeta" /> | 4.2.1, 24 August 2026<Ref name="hivedl" /> | Thrift, port 9083 by default; REST catalog servlet, off by default<Ref name="mconf" url="https://github.com/apache/hive/blob/rel/release-4.2.1/standalone-metastore/metastore-common/src/main/java/org/apache/hadoop/hive/metastore/conf/MetastoreConf.java" title="MetastoreConf.java (rel/release-4.2.1)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| [Lakekeeper](/wiki/Lakekeeper) | Project in the `lakekeeper` GitHub organization | Rust<Ref name="ghmeta" /> | 0.15.3, 11 December 2026<Ref name="lkrel" url="https://github.com/lakekeeper/lakekeeper/releases" title="Releases: lakekeeper/lakekeeper" publisher="GitHub" accessDate="2026-12-15" /> | Iceberg REST, Lakekeeper management API<Ref name="lkreadme" url="https://github.com/lakekeeper/lakekeeper" title="lakekeeper/lakekeeper README" publisher="GitHub" accessDate="2026-12-15" /> |
+| [Apache Gravitino](/wiki/Apache_Gravitino) | Apache Software Foundation top-level project, established May 2025<Ref name="asfcomm" /> | Java<Ref name="ghmeta" /> | 2.0.0, 7 December 2026<Ref name="gvrel" url="https://github.com/apache/gravitino/releases/tag/v2.0.0" title="Apache Gravitino 2.0.0" publisher="GitHub" accessDate="2026-12-15" /> | Gravitino REST API; Iceberg REST service at `/iceberg/`<Ref name="gvirc" url="https://github.com/apache/gravitino/blob/v2.0.0/docs/iceberg-rest-service.md" title="Iceberg REST Catalog Service (Gravitino docs, tag v2.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| [Project Nessie](/wiki/Project_Nessie) | Project in the `projectnessie` GitHub organization | Java<Ref name="ghmeta" /> | 0.110.1, 21 November 2026<Ref name="nsrel" url="https://github.com/projectnessie/nessie/releases" title="Releases: projectnessie/nessie" publisher="GitHub" accessDate="2026-12-15" /> | Nessie API; Iceberg REST at `/iceberg`, marked experimental<Ref name="nsirc" url="https://github.com/projectnessie/nessie/blob/nessie-0.110.1/site/docs/guides/iceberg-rest.md" title="Iceberg REST (Nessie guide, tag nessie-0.110.1)" publisher="Project Nessie" accessDate="2026-12-15" /> |
+
+## Table formats and objects
+
+| Catalog | Iceberg tables | Other table formats | Other objects |
+|---|---|---|---|
+| Unity Catalog OSS | Read and write through Iceberg REST, managed and external; no Iceberg views, no nested namespaces<Ref name="uciceberg" /> | Managed and external [Delta Lake](/wiki/Delta_Lake) tables; Delta tables with [UniForm](/wiki/Delta_UniForm) served read-only to Iceberg clients; Parquet, ORC, JSON, CSV, Avro and text registered as external tables<Ref name="uciceberg" /><Ref name="ucformats" url="https://github.com/unitycatalog/unitycatalog/blob/v0.8.0/docs/usage/tables/formats.md" title="Table Formats (docs at tag v0.8.0)" publisher="Unity Catalog project" accessDate="2026-12-15" /> | Volumes, functions, registered models, metric views<Ref name="ucreadme" /> |
+| Apache Polaris | Tables and views; nested namespaces<Ref name="polentities" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/entities.md" title="Entities (Polaris docs, tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Generic tables with a format such as `delta` or `csv`, in beta; Polaris stores the entry and leaves the properties to clients<Ref name="polgeneric" /> | Policies, principals and roles<Ref name="polentities" /> |
+| Hive Metastore | Through Iceberg's `hive` catalog type;<Ref name="icesparkconf" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-configuration.md" title="Spark Configuration (Iceberg docs, apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> REST endpoint since 4.1<Ref name="hivedl" /> | Hive tables over files and partitions<Ref name="hivehome" url="https://hive.apache.org/" title="Apache Hive" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Databases, partitions |
+| Lakekeeper | Tables and views<Ref name="lkconcepts" url="https://github.com/lakekeeper/lakekeeper/blob/v0.15.3/docs/docs/concepts.md" title="Concepts (Lakekeeper docs, tag v0.15.3)" publisher="Lakekeeper" accessDate="2026-12-15" /> | Not covered in the concepts page | Projects and warehouses above namespaces<Ref name="lkconcepts" /> |
+| Apache Gravitino | The Iceberg REST service manages Iceberg tables only; no multi-table transactions or view registration<Ref name="gvirc" /> | Federates Hive, Hudi, Paimon and JDBC catalogs through its own API<Ref name="gvirc" /> | Filesets, Kafka topics, models<Ref name="gvoverview" url="https://github.com/apache/gravitino/blob/v2.0.0/docs/overview.md" title="Overview (Gravitino docs, tag v2.0.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Project Nessie | Tables, reached on a chosen branch or tag<Ref name="nsirc" /> | Not covered in the Iceberg REST guide | Git-like branches and tags; see [Project Nessie](/wiki/Project_Nessie) |
+
+## Storage access and authorization
+
+| Catalog | Metadata store | Storage access for engines | Authorization |
+|---|---|---|---|
+| Unity Catalog OSS | H2 for a single server; PostgreSQL or MySQL for several<Ref name="ucdeploy" url="https://github.com/unitycatalog/unitycatalog/blob/v0.8.0/docs/server/deployment.md" title="Deployment (docs at tag v0.8.0)" publisher="Unity Catalog project" accessDate="2026-12-15" /> | Temporary credentials through `loadCredentials`; 0.8.0 adds path-scoped STS credentials on S3-compatible stores and tokens for Google Cloud Storage<Ref name="uciceberg" /><Ref name="ucrel" /> | Built-in grants (Casbin by default) or Open Policy Agent<Ref name="ucauth" url="https://github.com/unitycatalog/unitycatalog/blob/v0.8.0/docs/server/auth.md" title="Unity Catalog Authentication and Authorization (docs at tag v0.8.0)" publisher="Unity Catalog project" accessDate="2026-12-15" /> |
+| Apache Polaris | PostgreSQL (JDBC) or MongoDB, DynamoDB experimental; in-memory for tests<Ref name="polmeta" url="https://polaris.apache.org/releases/1.9.1/metastores/" title="Metastores (Apache Polaris 1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Vended credentials for S3 (STS), Azure (user delegation SAS) and Google Cloud Storage (downscoped token)<Ref name="polvend" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/vended-credentials.md" title="Vended Credentials Reference (Polaris docs, tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Built-in RBAC with principal roles and catalog roles, or an external policy decision point such as OPA<Ref name="polindex" /><Ref name="polpdp" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/managing-security/external-pdp/_index.md" title="External Policy Decision Point (Polaris docs, tag apache-polaris-1.9.1)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Hive Metastore | A relational database; embedded Apache Derby by default<Ref name="mconf" /> | Not part of the Thrift API; engines are configured with their own storage access | Delegated to Apache Ranger<Ref name="hivehome" /> |
+| Lakekeeper | PostgreSQL 15 or later<Ref name="lkreadme" /> | Vended credentials; remote signing for S3<Ref name="lkreadme" /> | OpenFGA by default, pluggable<Ref name="lkreadme" /> |
+| Apache Gravitino | Hive, JDBC or REST catalog backend for the Iceberg service<Ref name="gvirc" /> | Vended credentials for S3, GCS, OSS and ADLS<Ref name="gvirc" /> | Access control in auxiliary-service mode only<Ref name="gvirc" /> |
+| Project Nessie | See [Project Nessie](/wiki/Project_Nessie) | Vended credentials or S3 request signing<Ref name="nsirc" /> | Not compared here |
+
+The Hive Metastore's role is different from the others: it was built for Hive tables and stores a pointer for Iceberg tables, while the other catalogs were designed around the Iceberg REST protocol or, in Unity Catalog's case, around several table formats at once. Since 4.1.0, Hive releases include "a REST-based catalog server backed by the Hive Metastore".<Ref name="hivedl" />
+
+## Unity Catalog vs Iceberg REST catalog vs Hive Metastore
+
+These three names are often compared, but they are not the same kind of thing. The Iceberg REST catalog is a protocol, not a server; Unity Catalog OSS and the Hive Metastore are servers, and both can speak that protocol.<Ref name="restspec" /><Ref name="uciceberg" /><Ref name="hivedl" />
+
+| | Unity Catalog OSS | Iceberg REST catalog | Hive Metastore |
+|---|---|---|---|
+| **What it is** | A catalog server | An OpenAPI specification for an HTTP catalog interface<Ref name="restspec" /> | A metadata service of Apache Hive<Ref name="hivehome" /> |
+| **Speaks Iceberg REST** | Yes<Ref name="uciceberg" /> | Defines it | Yes, since 4.1.0, off by default<Ref name="hivedl" /><Ref name="mconf" /> |
+| **Other protocols** | Unity Catalog REST API, UC Delta API<Ref name="ucdelta" />; the docs state compatibility with Hive's metastore API<Ref name="ucreadme" /> | None | Thrift<Ref name="mconf" /> |
+| **Table formats** | Delta Lake, Iceberg, and registered file formats<Ref name="ucformats" /> | Iceberg tables and views<Ref name="restspec" /> | Hive tables; Iceberg through a pointer |
+| **Release line** | 0.8.0 (December 2026)<Ref name="ucrel" /> | Maintained in the Apache Iceberg repository; latest Iceberg release 1.12.0<Ref name="icerel" url="https://github.com/apache/iceberg/releases/tag/apache-iceberg-1.12.0" title="Apache Iceberg 1.12.0" publisher="GitHub" accessDate="2026-12-15" /> | 4.2.x; all other lines end of life<Ref name="hivedl" /> |
+
+## Choosing between them
+
+The open source catalogs above make different trade-offs, and the documentation of each one states what it covers. Questions that separate them include:
+
+- **Which table formats must the catalog hold?** Delta tables with commits coordinated by the catalog are covered by the UC Delta API.<Ref name="ucdelta" /> Polaris records non-Iceberg tables as generic tables without interpreting them.<Ref name="polgeneric" /> Gravitino federates other catalogs instead of storing their tables.<Ref name="gvoverview" />
+- **Are views, nested namespaces or branches needed?** Unity Catalog's Iceberg endpoint supports neither views nor nested namespaces; Polaris supports both; Nessie adds branches and tags across tables.<Ref name="uciceberg" /><Ref name="polentities" /><Ref name="nsirc" />
+- **How do engines reach storage?** Unity Catalog, Polaris, Lakekeeper, Gravitino and Nessie document [credential vending](/wiki/Credential_vending); Lakekeeper and Nessie also document [remote signing](/wiki/Remote_signing) for S3.<Ref name="polvend" /><Ref name="gvirc" /><Ref name="lkreadme" /><Ref name="nsirc" />
+- **Which authorization model fits?** Polaris uses role-based access control; Unity Catalog grants privileges such as `USE CATALOG` on catalogs, schemas and other objects;<Ref name="ucpriv" url="https://github.com/unitycatalog/unitycatalog/blob/v0.8.0/docs/server/users-privileges.md" title="Users and Privileges (docs at tag v0.8.0)" publisher="Unity Catalog project" accessDate="2026-12-15" /> Lakekeeper uses OpenFGA; Unity Catalog and Polaris can both delegate decisions to OPA.<Ref name="polindex" /><Ref name="ucauth" /><Ref name="lkreadme" /><Ref name="polpdp" />
+- **Which database will hold the catalog?** The options range from PostgreSQL only (Lakekeeper) to PostgreSQL, MongoDB or DynamoDB (Polaris) and H2, PostgreSQL or MySQL (Unity Catalog).<Ref name="lkreadme" /><Ref name="polmeta" /><Ref name="ucdeploy" />
+- **Who governs the project?** See [Vendor neutrality](/wiki/Vendor_neutrality) for how foundation governance differs from a single-company project.
+
+Managed catalog services, such as the AWS Glue Data Catalog, are outside the scope of this comparison; see [Managed vs self-managed Iceberg](/wiki/Managed_vs_self-managed_Iceberg).
+
+## See also
+
+- [Data catalog](/wiki/Data_catalog)
+- [Iceberg REST catalog](/wiki/Iceberg_REST_catalog)
+- [Unity Catalog OSS vs Apache Polaris](/wiki/Unity_Catalog_OSS_vs_Apache_Polaris)
+- [Iceberg support in Unity Catalog](/wiki/Iceberg_support_in_Unity_Catalog)
+- [Managed vs self-managed Iceberg](/wiki/Managed_vs_self-managed_Iceberg)
+- [Catalog federation](/wiki/Catalog_federation)
+- [Lakehouse lock-in](/wiki/Lakehouse_lock-in)
+- [Delta Lake vs Apache Iceberg](/wiki/Delta_Lake_vs_Apache_Iceberg)
+
+## References
+
+<References />
