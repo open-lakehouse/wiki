@@ -1,0 +1,89 @@
+---
+title: Spark Declarative Pipelines vs SSIS
+description: A comparison of Spark Declarative Pipelines, the open source pipeline framework in Apache Spark, and SQL Server Integration Services (SSIS), Microsoft's graphical ETL platform that runs packages of control flow and data flow on SQL Server, Linux or the Azure-SSIS integration runtime.
+categories: [Pipelines and orchestration, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide, the Spark 4.1.0 and 4.3.0 release notes and the LICENSE file at tag v4.3.0 of apache/spark; the Microsoft Learn SSIS pages "SQL Server Integration Services", "Control Flow", "Data Flow", "Data Flow Performance Features", "Restart Packages by Using Checkpoints", "SSIS Designer", "SSIS Catalog", "SQL Server Agent Jobs for Packages" and "Extract, Transform, and Load Data on Linux with SSIS"; the Azure Data Factory "Integration runtime" page; and the Databricks page "Apache Spark Declarative Pipelines"
+infobox:
+  type: concept
+  field: Data integration, ETL
+  key_parts: Authoring model, execution engine, scheduling, restart after failure, slowly changing dimensions
+  related: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines), [ELT vs ETL](/wiki/ELT_vs_ETL)"
+navbox: true
+---
+
+**Spark Declarative Pipelines vs SSIS** compares [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), the open source pipeline framework added in [Apache Spark](/wiki/Apache_Spark) 4.1.0,<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> with SQL Server Integration Services (SSIS), Microsoft's platform for extracting, transforming and loading data, which is installed as part of SQL Server.<Ref name="ssis" url="https://learn.microsoft.com/en-us/sql/integration-services/sql-server-integration-services" title="SQL Server Integration Services" publisher="Microsoft Learn" accessDate="2026-12-15" /><Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> An SSIS package is a graphical workflow of tasks joined by precedence constraints, with data flows that move rows from sources through transformations to destinations.<Ref name="cf" url="https://learn.microsoft.com/en-us/sql/integration-services/control-flow/control-flow" title="Control Flow (SSIS)" publisher="Microsoft Learn" accessDate="2026-12-15" /> An SDP pipeline is a set of dataset definitions in Python or SQL, from which Spark works out the execution order and runs batch and streaming queries.<Ref name="guide" /> The question "Lakeflow vs SSIS" usually refers to Lakeflow pipelines, the [Databricks](/wiki/Databricks) product built on SDP; this page compares the open source engine, and the Databricks additions are in [Spark Declarative Pipelines vs Lakeflow Declarative Pipelines](/wiki/Spark_Declarative_Pipelines_vs_Lakeflow_Declarative_Pipelines).<Ref name="ldp" url="https://docs.databricks.com/aws/en/ldp/concepts/spark-declarative-pipelines" title="Apache Spark Declarative Pipelines" publisher="Databricks documentation" accessDate="2026-12-15" />
+
+## Comparison
+
+| | Spark Declarative Pipelines (Spark 4.3.0) | SQL Server Integration Services |
+|---|---|---|
+| **License** | Apache License 2.0<Ref url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | Part of Microsoft SQL Server, installed with SQL Server setup<Ref name="ssis" /> |
+| **Authoring** | Python or SQL source files listed in a YAML pipeline spec<Ref name="guide" /> | SSIS Designer, a graphical tool in SQL Server Data Tools (SSDT); packages can also be built through the SSIS object model<Ref name="designer" url="https://learn.microsoft.com/en-us/sql/integration-services/ssis-designer" title="SSIS Designer" publisher="Microsoft Learn" accessDate="2026-12-15" /><Ref name="ssis" /> |
+| **Unit of work** | A pipeline of datasets (streaming tables, materialized views, temporary views) and the flows that write them<Ref name="guide" /> | A package: a control flow and, optionally, one or more data flows<Ref name="cf" /> |
+| **Execution order** | Inferred from the tables each query reads<Ref name="guide" /> | Drawn explicitly as precedence constraints between tasks and containers<Ref name="cf" /> |
+| **Row processing** | Spark DataFrame queries, distributed over the Spark cluster | Data flow engine with in-memory buffers; default buffer size 10 MB and at most 10,000 rows per buffer<Ref name="perf" url="https://learn.microsoft.com/en-us/sql/integration-services/data-flow/data-flow-performance-features" title="Data Flow Performance Features (SSIS)" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Parallelism** | Spark runs independent flows of the graph at the same time<Ref name="guide" /> | `MaxConcurrentExecutables` (tasks at once, default processors plus 2) and `EngineThreads` per data flow (default 10)<Ref name="perf" /> |
+| **Streaming** | Streaming tables are [Structured Streaming](/wiki/Structured_Streaming) queries that process only new input<Ref name="guide" /> | Packages run when started, by a schedule or on demand<Ref name="agent" url="https://learn.microsoft.com/en-us/sql/integration-services/packages/sql-server-agent-jobs-for-packages" title="SQL Server Agent Jobs for Packages" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Where it runs** | Any Spark deployment the `spark-pipelines` CLI can reach<Ref name="guide" /> | SQL Server on Windows; Linux, with packages run by `dtexec` from the file system;<Ref name="linux" url="https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-migrate-ssis" title="Extract, Transform, and Load Data on Linux with SSIS" publisher="Microsoft Learn" accessDate="2026-12-15" /> the Azure-SSIS integration runtime in Azure Data Factory<Ref name="ir" url="https://learn.microsoft.com/en-us/azure/data-factory/concepts-integration-runtime" title="Integration runtime (Azure Data Factory and Azure Synapse)" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Scheduling** | None built in; `spark-pipelines run` runs the pipeline until it completes, so a scheduler or orchestrator starts it<Ref name="guide" /> | SQL Server Agent jobs; `cron` on Linux, where SQL Server Agent cannot schedule packages<Ref name="agent" /><Ref name="linux" /> |
+| **Deployment and parameters** | The spec file sets `name`, `libraries`, `storage`, and optionally `catalog`, `database` and Spark `configuration`<Ref name="guide" /> | The SSISDB catalog stores projects, packages, parameters, environments and operational history<Ref name="catalog" url="https://learn.microsoft.com/en-us/sql/integration-services/catalog/ssis-catalog" title="SSIS Catalog" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Restart after failure** | Streaming checkpoints in the pipeline's `storage` directory record which input was processed<Ref name="guide" /> | Package checkpoints restart from the failed task or container; a package cannot restart in the middle of a data flow<Ref name="ckpt" url="https://learn.microsoft.com/en-us/sql/integration-services/packages/restart-packages-by-using-checkpoints" title="Restart Packages by Using Checkpoints" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Validation without running** | `spark-pipelines dry-run`<Ref name="guide" /> | `dtexec /Validate`<Ref name="agent" /> |
+| **Bad rows** | No built-in expectations in open source SDP; Databricks lists data quality expectations as a Lakeflow-only feature<Ref name="ldp" /> | Error outputs on sources, transformations and destinations redirect failing rows<Ref name="df" url="https://learn.microsoft.com/en-us/sql/integration-services/data-flow/data-flow" title="Data Flow (SSIS)" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Slowly changing dimensions** | [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) flows, SCD type 1 and type 2<Ref name="guide" /><Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Slowly Changing Dimension wizard and transformation<Ref name="perf" /> |
+
+## How SSIS works
+
+An SSIS package has a control flow of three kinds of element: tasks that do work, containers that group or loop over tasks, and precedence constraints that connect them and decide what runs next and under which condition, for example only after the previous task succeeded.<Ref name="cf" /> A package that moves data needs at least one Data Flow task.<Ref name="cf" /> Inside it, a data flow connects sources, transformations and destinations with paths. Sources read from relational tables, flat files, XML and Excel; transformations such as Lookup, Derived Column, Conditional Split or Sort change the rows; destinations write them.<Ref name="df" /> Connection managers hold the connections that tasks and components use.<Ref name="cf" />
+
+Packages are designed in SSIS Designer, a graphical tool in SQL Server Data Tools, by dragging tasks and components onto a design surface and connecting them.<Ref name="designer" /> The design tools are Windows applications; packages can run on Linux, but are created and maintained on Windows.<Ref name="linux" /> Deployed projects are stored in the SSISDB catalog, where parameters and environments supply values at run time.<Ref name="catalog" />
+
+For the cloud, Azure Data Factory has an Azure-SSIS integration runtime, a managed cluster of Azure virtual machines that runs existing SSIS packages, with SSISDB hosted in Azure SQL Database or SQL Managed Instance. Microsoft describes it as a way to lift and shift SSIS workloads.<Ref name="ir" />
+
+## How Spark Declarative Pipelines works
+
+An SDP pipeline is defined by the datasets it should produce. Each dataset is a [streaming table](/wiki/Streaming_table), a [materialized view](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>) or a temporary view, and each is filled by a flow, a query that reads from sources or from other datasets.<Ref name="guide" /> SDP analyzes the references between queries to build a [dataflow graph](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>), then decides the order and which flows run in parallel; there are no explicit arrows between steps.<Ref name="guide" /> The pipeline runs on a Spark cluster through the [`spark-pipelines` CLI](/wiki/Spark-pipelines_CLI).<Ref name="guide" />
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+from pyspark.sql.functions import col
+
+@dp.materialized_view
+def large_orders() -> DataFrame:
+    return spark.table("orders").where(col("amount") > 1000)
+```
+
+The function above declares a materialized view named after the function; SDP knows from the query that it depends on `orders`.<Ref name="guide" /> See [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines) for the difference in approach.
+
+## Differences in practice
+
+**Graph versus workflow.** In SSIS, the developer draws the order of tasks and the sequence of components within a data flow.<Ref name="df" /> In SDP, the order follows from the data: a query that reads table A runs after the flow that writes A.<Ref name="guide" /> SSIS therefore also covers non-data tasks in the same package, such as file transfers or sending e-mail;<Ref name="linux" /> in SDP such steps belong to an orchestrator such as [Apache Airflow](/wiki/Apache_Airflow).
+
+**Scale.** SSIS parallelism is set per package and per data flow, through concurrent tasks and engine threads on the machine that runs the package;<Ref name="perf" /> the Azure-SSIS integration runtime scales out by adding nodes.<Ref name="ir" /> SDP queries are Spark jobs, so a single transformation is split into [tasks](/wiki/Job,_stage_and_task) that run across the cluster's executors.
+
+**Incremental loads.** In SSIS, incremental loading is designed into the package, for example with lookups against the target or the Slowly Changing Dimension transformation; Microsoft notes that the wizard-generated SCD data flow updates one row at a time and suggests set-based updates for performance.<Ref name="perf" /> In SDP, a streaming table processes only input that arrived since the last run, and AUTO CDC applies change events by key and sequence value as SCD type 1 or, since Spark 4.3.0, type 2.<Ref name="guide" /><Ref name="r430" />
+
+**Recovery.** An SSIS package configured with checkpoints restarts at the task or container that failed, but a failed data flow reruns from its start.<Ref name="ckpt" /> An SDP streaming flow resumes from the offsets in its [streaming checkpoint](/wiki/Streaming_checkpoint).<Ref name="guide" />
+
+**Targets.** SSIS destinations write to databases, files and in-memory datasets.<Ref name="df" /> SDP writes to tables in a Spark catalog, which can be [Apache Iceberg](/wiki/Apache_Iceberg) or [Delta Lake](/wiki/Delta_Lake) tables on [object storage](/wiki/Object_storage); SCD type 2 needs a target catalog with DSv2 row-level operations, such as Iceberg.<Ref name="r430" />
+
+## Migration
+
+Moving SSIS packages to Spark means rewriting their logic as Spark code. Control flow maps to an orchestrator, data flows to DataFrame or SQL queries, Lookup transformations to joins, and SCD transformations to [`MERGE INTO`](</wiki/MERGE_INTO_(Spark_SQL)>) or AUTO CDC. The same approach applies to other graphical ETL tools; see [Migrating from Informatica or Talend to Apache Spark](/wiki/Migrating_from_Informatica_or_Talend_to_Apache_Spark).
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Spark Declarative Pipelines vs Lakeflow Declarative Pipelines](/wiki/Spark_Declarative_Pipelines_vs_Lakeflow_Declarative_Pipelines)
+- [Spark Declarative Pipelines vs Azure Data Factory](/wiki/Spark_Declarative_Pipelines_vs_Azure_Data_Factory)
+- [Spark Declarative Pipelines vs Informatica](/wiki/Spark_Declarative_Pipelines_vs_Informatica)
+- [Comparison of data pipeline tools](/wiki/Comparison_of_data_pipeline_tools)
+- [ELT vs ETL](/wiki/ELT_vs_ETL)
+- [Slowly changing dimension](/wiki/Slowly_changing_dimension)
+
+## References
+
+<References />
