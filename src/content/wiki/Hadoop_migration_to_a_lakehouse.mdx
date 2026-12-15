@@ -1,0 +1,101 @@
+---
+title: Hadoop migration to a lakehouse
+description: Hadoop migration to a lakehouse is the move of an Apache Hadoop data platform (HDFS storage, Hive tables and the Hive Metastore, YARN and Hive or MapReduce jobs) to object storage, an open table format and engines such as Apache Spark, often from on-premises clusters to the cloud.
+categories: [Concepts, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Hadoop 3.5.0 DistCp and hadoop-aws (S3A) documentation, the v4.3.0 tag of apache/spark (docs/cloud-integration.md, docs/sql-data-sources-hive-tables.md, docs/sql-migration-guide.md, docs/job-scheduling.md, docs/running-on-kubernetes.md), docs/docs/table-migration.md, hive-migration.md and spark-procedures.md at tag apache-iceberg-1.12.0, the Delta Lake utility documentation at tag v4.5.0, HIVE-26134 and the Hadoop releases page
+infobox:
+  type: concept
+  also_known_as: Hadoop to cloud migration, on-premises to cloud data migration, Hive to Spark migration
+  field: Data platform architecture
+  key_parts: Storage (HDFS to object storage), tables (Hive to an open table format), metastore and catalog, SQL and jobs (Hive to Spark SQL), cluster manager (YARN to Kubernetes or a managed service)
+  related: "[HDFS](/wiki/HDFS), [Apache Hive](/wiki/Apache_Hive), [Hive Metastore](/wiki/Hive_Metastore), [Open lakehouse](/wiki/Open_lakehouse), [Storage and compute separation](/wiki/Storage_and_compute_separation)"
+navbox: true
+---
+
+**Hadoop migration to a lakehouse** is the move of an Apache Hadoop data platform to a lakehouse: data in [HDFS](/wiki/HDFS) moves to [object storage](/wiki/Object_storage), [Apache Hive](/wiki/Apache_Hive) tables become [open table format](/wiki/Open_table_format) tables such as [Apache Iceberg](/wiki/Apache_Iceberg) or [Delta Lake](/wiki/Delta_Lake), and Hive or MapReduce jobs move to an engine such as [Apache Spark](/wiki/Apache_Spark). It is often also a move from on-premises clusters to the cloud. Each layer can move separately: Spark SQL reads Hive tables through the [Hive Metastore](/wiki/Hive_Metastore), and Iceberg and Delta Lake can adopt existing Parquet files in place instead of copying them.<Ref name="hivetables" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-data-sources-hive-tables.md" title="Hive Tables (docs/sql-data-sources-hive-tables.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="tm" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/table-migration.md" title="Table Migration (docs/docs/table-migration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## What changes in each layer?
+
+| Layer | On a Hadoop cluster | In a lakehouse |
+|---|---|---|
+| **Storage** | [HDFS](/wiki/HDFS) | Object storage (Amazon S3, Azure Storage, Google Cloud Storage or an S3-compatible store), read through Hadoop connectors such as S3A, ABFS and GCS<Ref name="cloud" url="https://github.com/apache/spark/blob/v4.3.0/docs/cloud-integration.md" title="Integration with Cloud Infrastructures (docs/cloud-integration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Tables** | Hive tables in ORC, Parquet, Avro or text | Iceberg, Delta Lake or [Apache Hudi](/wiki/Apache_Hudi) tables over Parquet files |
+| **Metadata** | [Hive Metastore](/wiki/Hive_Metastore) | Hive Metastore, or a [catalog](/wiki/Data_catalog) such as an [Iceberg REST catalog](/wiki/Iceberg_REST_catalog), [Unity Catalog](/wiki/Unity_Catalog) or [Apache Polaris](/wiki/Apache_Polaris) |
+| **SQL and jobs** | HiveQL on MapReduce or Tez, MapReduce programs | Spark SQL and DataFrames, or other engines that read the same tables |
+| **Cluster manager** | YARN ([Spark on YARN](/wiki/Spark_on_YARN)) | [Spark on Kubernetes](/wiki/Spark_on_Kubernetes), YARN in the cloud, or a managed or serverless Spark service |
+
+## Moving data from HDFS to object storage
+
+Hadoop's DistCp is the project's tool for large copies between and within clusters; it runs as a MapReduce job that splits the file list across map tasks.<Ref name="distcp" url="https://hadoop.apache.org/docs/r3.5.0/hadoop-distcp/DistCp.html" title="DistCp Guide (Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Hadoop 3.5.0, released on 2 April 2026, is the latest Hadoop release.<Ref url="https://hadoop.apache.org/releases.html" title="Releases" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The S3A documentation gives this form for copying a directory to S3; `-skipcrccheck` turns off checksum verification, which otherwise makes DistCp between HDFS and S3 fail when S3A is set to return object etags as checksums:<Ref name="s3a" url="https://hadoop.apache.org/docs/r3.5.0/hadoop-aws/tools/hadoop-aws/index.html" title="Hadoop-AWS module: Integration with Amazon Web Services (Hadoop 3.5.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+```bash
+hadoop distcp -update -skipcrccheck -numListstatusThreads 40 \
+  /user/alice/datasets s3a://alice-backup/datasets
+```
+
+DistCp's documentation warns that a copy will likely fail if another client is still writing to a source file, and that its snapshot-diff sync mode does not work well with most cloud providers.<Ref name="distcp" />
+
+Object storage does not behave like HDFS. The Spark documentation states that cloud object stores are not real file systems and cannot replace HDFS except where stated: directory operations are emulated, and renames can be slow and leave the store in an unknown state on failure.<Ref name="cloud" /> On S3A, directory renames are not atomic, so commit algorithms cannot rely on them.<Ref name="s3a" /> Hive tables and Spark jobs that depend on rename-based commits need a different committer, or a table format that commits through its own metadata; see [Atomic rename and object storage](/wiki/Atomic_rename_and_object_storage).
+
+## Converting Hive tables to Iceberg or Delta Lake
+
+The Iceberg project describes two methods. Full data migration copies the data into a new table, for example with `CREATE TABLE AS SELECT`, and doubles the storage. In-place metadata migration keeps the existing data files and writes Iceberg metadata over them; it is faster, but the new table depends on the old files.<Ref name="tm" />
+
+For Hive tables, Iceberg's Spark procedures provide three in-place actions, bundled in the Iceberg Spark runtime jar:<Ref name="hivemig" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/hive-migration.md" title="Hive Table Migration (docs/docs/hive-migration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="procs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+| Procedure | Source table afterwards | Documented limits |
+|---|---|---|
+| `snapshot` | Unchanged; a new Iceberg table shares its data files | Iceberg actions that delete files, such as `expire_snapshots`, are not allowed; a `DELETE` on the Hive table can remove files the snapshot needs |
+| `migrate` | Replaced by the Iceberg table; kept as a backup named `table_BACKUP_` unless `drop_backup` is true | Fails if a partition uses a format other than Avro, Parquet or ORC, or if the table is bucketed |
+| `add_files` | Unchanged; its files are added to an existing Iceberg table | Used after `snapshot` or `migrate` to bring in files written during the migration |
+
+```sql
+-- Test: an Iceberg table over the Hive table's files, Hive table untouched
+CALL spark_catalog.system.snapshot('db.sales', 'db.sales_iceberg');
+
+-- Cut over: replace the Hive table with an Iceberg table
+CALL spark_catalog.system.migrate('db.sales');
+```
+
+Delta Lake converts Parquet data in place with `CONVERT TO DELTA`, which lists the files, writes a Delta transaction log over them and infers the schema from the Parquet footers; partition columns must be given as a DDL string. The Delta documentation warns against updating or appending data files during the conversion, and says all writes must go through Delta Lake afterwards.<Ref name="deltaconv" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-utility/index.mdx" title="Table utility commands (documentation source at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />
+
+```sql
+CONVERT TO DELTA parquet.`s3://example-bucket/warehouse/sales` PARTITIONED BY (sale_date DATE)
+```
+
+The in-place conversions the Delta documentation describes are from Parquet and from Iceberg tables; Hive tables stored as ORC or text are not among them and are copied instead.<Ref name="deltaconv" /> See [Delta Lake to Iceberg migration](/wiki/Delta_Lake_to_Iceberg_migration) for moving between the two formats later.
+
+## Moving from Hive to Spark SQL
+
+Spark SQL can run against an existing Hive deployment without changing the metastore, data placement or partitioning. It is designed to be compatible with the Hive Metastore, Hive SerDes and Hive UDFs, and Spark 4.3 can connect to Hive Metastore versions 2.0.0 to 2.3.10, 3.0.0 to 3.1.3 and 4.0.0 to 4.1.0, set with `spark.sql.hive.metastore.version` (default `2.3.10`) and `spark.sql.hive.metastore.jars`.<Ref name="mig" url="https://github.com/apache/spark/blob/v4.3.0/docs/sql-migration-guide.md" title="Migration Guide: SQL, Datasets and DataFrame (docs/sql-migration-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="hivetables" /> The guide describes the Spark SQL Thrift JDBC server, the [Spark Thrift Server](/wiki/Spark_Thrift_Server), as designed to be compatible with existing Hive installations out of the box.<Ref name="mig" />
+
+Spark SQL does not support every Hive feature. Its migration guide lists, among others, the `UNION` type, unique joins, Hive's skew data flags and `STREAMTABLE` hint, automatic merging of small output files, and some Hive UDF APIs.<Ref name="mig" /> Queries that use them need rewriting. Spark also chooses post-shuffle parallelism differently; the guide points to `spark.sql.shuffle.partitions`.<Ref name="mig" />
+
+[Hive on Spark](/wiki/Hive_on_Spark), in which Hive used Spark as its execution engine, is a different thing from Spark SQL, and was removed from Hive's main branch in April 2022 (HIVE-26134).<Ref url="https://issues.apache.org/jira/browse/HIVE-26134" title="HIVE-26134: Remove Hive on Spark from the main branch" publisher="Apache Software Foundation JIRA" accessDate="2026-12-15" />
+
+## Moving from YARN to Kubernetes or a managed service
+
+Spark selects its cluster manager with the master URL passed to spark-submit: `yarn`, `k8s://HOST:PORT` or `spark://HOST:PORT` for its standalone manager.<Ref url="https://github.com/apache/spark/blob/v4.3.0/docs/submitting-applications.md" title="Submitting Applications (docs/submitting-applications.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> One difference is shuffle handling for dynamic allocation. On YARN, executors can be removed without losing shuffle files by running the external shuffle service; Kubernetes does not support an external shuffle service, and the Kubernetes documentation lists it as future work. The other documented options are shuffle tracking, executor decommissioning with shuffle block migration, or a reliable `ShuffleDataIO` plugin.<Ref name="jobs" url="https://github.com/apache/spark/blob/v4.3.0/docs/job-scheduling.md" title="Job Scheduling (docs/job-scheduling.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="k8s" url="https://github.com/apache/spark/blob/v4.3.0/docs/running-on-kubernetes.md" title="Running Spark on Kubernetes (docs/running-on-kubernetes.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Spark on Kubernetes](/wiki/Spark_on_Kubernetes).
+
+A managed Spark service replaces the cluster manager with the vendor's runtime, and the Apache Spark version is set by the runtime version. [Spark Matrix](https://openlakehouse.io/spark-matrix), an open dataset that compares Apache Spark features across managed Spark platforms, with each cell traced to the Apache Spark source or a vendor statement, records which Apache Spark release each managed runtime is based on ([comparison table](https://openlakehouse.io/spark-matrix/table)). Moving from a Spark 2 cluster also means the changes in [Spark 2 to Spark 3 migration](/wiki/Spark_2_to_Spark_3_migration). See [Managed vs self-managed Spark](/wiki/Managed_vs_self-managed_Spark), [Comparison of managed Spark services](/wiki/Comparison_of_managed_Spark_services) and [Evaluating a Spark platform](/wiki/Evaluating_a_Spark_platform).
+
+## Cost and placement
+
+Moving storage to the cloud separates it from compute, so where engines run relative to the data decides network charges; see [Storage and compute separation](/wiki/Storage_and_compute_separation), [Egress costs](/wiki/Egress_costs) and [Data gravity](/wiki/Data_gravity). The Spark documentation also notes that temporary files and unfinished multipart uploads on object storage can add charges, and suggests cleaning `_temporary` directories and limiting how long S3 multipart uploads stay outstanding.<Ref name="cloud" /> [Total cost of ownership of Spark platforms](/wiki/Total_cost_of_ownership_of_Spark_platforms) covers the other cost components.
+
+## See also
+
+- [HDFS](/wiki/HDFS)
+- [Apache Hive](/wiki/Apache_Hive)
+- [Hive Metastore](/wiki/Hive_Metastore)
+- [Iceberg Spark procedures](/wiki/Iceberg_Spark_procedures)
+- [Spark on Kubernetes](/wiki/Spark_on_Kubernetes)
+- [Spark 2 to Spark 3 migration](/wiki/Spark_2_to_Spark_3_migration)
+- [Delta Lake to Iceberg migration](/wiki/Delta_Lake_to_Iceberg_migration)
+- [Spark Matrix](/wiki/Spark_Matrix)
+
+## References
+
+<References />
