@@ -1,0 +1,85 @@
+---
+title: Dependency cycles in Spark Declarative Pipelines
+description: A dependency cycle in Spark Declarative Pipelines is a loop in the dataflow graph, where a dataset's query reads, directly or through other datasets, a dataset that depends on it. SDP rejects every cycle, including a dataset that reads itself, with a "Circular dependencies are not supported in a pipeline" error.
+categories: [Concepts, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, GraphValidations.scala and PipelinesErrors.scala; and dry runs with spark-pipelines from PySpark 4.3.0
+infobox:
+  type: concept
+  also_known_as: Circular dependency, CircularDependencyException
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  key_parts: Dataflow graph, flow resolution, cycle detection, dry run
+  related: "[Dataflow graph (Spark Declarative Pipelines)](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>), [Dry run (pipelines)](</wiki/Dry_run_(pipelines)>), [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+A **dependency cycle** in [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) is a loop in a pipeline's [dataflow graph](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>): a dataset's query reads, directly or through other datasets, a dataset that in turn depends on it. SDP does not support cycles. When the flows in a loop cannot be resolved, SDP looks for the cycle and fails with an error that names two datasets in it and says "Circular dependencies are not supported in a pipeline".<Ref name="valid" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphValidations.scala" title="GraphValidations.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelinesErrors.scala" title="PipelinesErrors.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> `spark-pipelines dry-run` reports the error without reading or writing data.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/declarative-pipelines-programming-guide.md" title="docs/declarative-pipelines-programming-guide.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" />
+
+## The error
+
+The error is a `CircularDependencyException`, an `AnalysisException` with this message in Spark 4.3.0:<Ref name="errors" />
+
+```text
+The downstream table '<downstream>' is referenced when creating the upstream table or view '<upstream>'. Circular dependencies are not supported in a pipeline. Please remove the dependency between '<upstream>' and '<downstream>'.
+```
+
+The two names are fully qualified, such as `spark_catalog.default.orders`. They are the two ends of one edge in the loop, not necessarily every dataset in it. When the same name appears twice, the dataset reads itself.
+
+## How SDP finds cycles
+
+SDP resolves the graph by analyzing each flow's query once the datasets it reads are resolved. In a cycle, every flow waits on another flow in the loop, so none of them resolves. After resolution, SDP takes the flows that failed, maps each one to the failed flows that write the datasets it asked for, and runs a depth-first search over that subgraph. If the search finds a loop, SDP throws the cycle error; if not, it reports which flows failed directly and which failed because of an upstream failure.<Ref name="valid" />
+
+Because this happens during graph resolution, a dry run catches it. The programming guide lists cyclic dependencies among the graph validation errors that `spark-pipelines dry-run` finds.<Ref name="guide" />
+
+## Common causes
+
+| Pattern | Example | Why it loops |
+|---|---|---|
+| Two datasets read each other | `a` selects from `b`, and `b` selects from `a` | Each needs the other to be resolved first |
+| A dataset reads itself | `CREATE STREAMING TABLE s AS SELECT * FROM STREAM s` | A dataset cannot be its own input |
+| A dataset has the same name as the table it reads | `CREATE MATERIALIZED VIEW orders AS SELECT * FROM orders` | A name defined in the pipeline refers to the pipeline's own dataset<Ref name="guide" /> |
+| Reading the target to compute changes | A table that filters new rows against its own current contents | The read of the target is an edge from the table to itself |
+
+Each of these fails with the cycle error during resolution; for a dataset that reads itself, the error names the same dataset as both upstream and downstream.<Ref name="valid" /><Ref name="errors" />
+
+## How to remove a cycle
+
+- **Rename or qualify.** If the loop comes from a dataset sharing a name with an external table, give the external table its full name in another database, such as `raw.orders`, or rename the dataset. Datasets in a pipeline are referenced in the same way as tables outside it, so an unqualified name that matches a dataset refers to the dataset.<Ref name="guide" />
+- **Move shared logic into a temporary view.** When two datasets each need part of the other's logic, put that part in a [temporary view](</wiki/Temporary_view_(Spark_Declarative_Pipelines)>) that both read, so neither reads the other.<Ref name="guide" />
+- **Replace self-reads with AUTO CDC.** Upserting a change feed into a table by key, which hand-written code often does by reading the target, is what [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) does without the self-reference.<Ref name="guide" />
+- **Let the checkpoint track progress.** A [streaming table](/wiki/Streaming_table) reads only new input, so it does not need to read its own contents to know what was processed.<Ref name="guide" />
+
+## Example
+
+A cycle and one way to break it:
+
+```sql
+-- Fails: each view reads the other.
+CREATE MATERIALIZED VIEW customers_enriched AS
+SELECT c.*, s.total FROM customers c JOIN customer_totals s USING (customer_id);
+
+CREATE MATERIALIZED VIEW customer_totals AS
+SELECT customer_id, sum(amount) AS total FROM customers_enriched GROUP BY customer_id;
+```
+
+```sql
+-- Works: the totals read the source, not the enriched view.
+CREATE MATERIALIZED VIEW customer_totals AS
+SELECT customer_id, sum(amount) AS total FROM orders GROUP BY customer_id;
+
+CREATE MATERIALIZED VIEW customers_enriched AS
+SELECT c.*, s.total FROM customers c JOIN customer_totals s USING (customer_id);
+```
+
+## See also
+
+- [Dataflow graph (Spark Declarative Pipelines)](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>)
+- [Dry run (pipelines)](</wiki/Dry_run_(pipelines)>)
+- [Lineage in Spark Declarative Pipelines](/wiki/Lineage_in_Spark_Declarative_Pipelines)
+- [Error handling in Spark Declarative Pipelines](/wiki/Error_handling_in_Spark_Declarative_Pipelines)
+- [Testing Spark Declarative Pipelines](/wiki/Testing_Spark_Declarative_Pipelines)
+
+## References
+
+<References />
