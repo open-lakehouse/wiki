@@ -1,0 +1,98 @@
+---
+title: Scheduling and backfills in Spark Declarative Pipelines
+description: Open source Spark Declarative Pipelines has no scheduler and no date-range backfill. Each spark-pipelines run processes the data available and ends, so a schedule comes from an external tool, and history is loaded by a full refresh, which recomputes the selected datasets from all of their source data, or by an extra streaming flow.
+categories: [Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/api.py and cli.py, TriggeredGraphExecution.scala, DatasetManager.scala, GraphValidations.scala and PipelinesTableProperties.scala; the SparkPipelinesOperator in apache-airflow-providers-apache-spark 6.4.0 and the Airflow 3.4.0 Task SDK; the Databricks pages "Backfill historical data with pipelines" (updated 2026-11-13) and "Pipeline properties reference" (updated 2026-12-07); and local runs of spark-pipelines with PySpark 4.3.0
+infobox:
+  type: concept
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  key_parts: Triggered runs, external schedulers, full refresh, append flows for history, pipelines.reset.allowed
+  related: "[Backfill](/wiki/Backfill), [Full refresh and incremental refresh](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>), [Apache Airflow](/wiki/Apache_Airflow)"
+navbox: true
+---
+
+**Scheduling and backfills in Spark Declarative Pipelines** covers when a [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) pipeline runs and how it loads or rebuilds past data. Open source SDP has neither a scheduler nor a date-range backfill: each `spark-pipelines run` processes the data available at that moment and ends, so the schedule comes from a tool such as cron or [Apache Airflow](/wiki/Apache_Airflow).<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/declarative-pipelines-programming-guide.md" title="docs/declarative-pipelines-programming-guide.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="trig" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecution.scala" title="TriggeredGraphExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> To rebuild history, `--full-refresh` clears the selected datasets and their checkpoints and recomputes them from all of their source data, which is why a "backfill" in SDP reprocesses everything rather than one period.<Ref name="guide" />
+
+## How runs are triggered
+
+A run is a single command. `spark-pipelines run` launches the pipeline and monitors it until it completes; with no refresh options it performs an incremental update of every dataset.<Ref name="guide" /> In Spark 4.3.0, every pipeline run is triggered: streaming flows use the `AvailableNow` trigger, so they process what has arrived since their checkpoints and stop, and the run ends when all flows have finished.<Ref name="trig" /> Data that arrives between runs waits for the next run.
+
+Nothing in SDP decides when the next run starts. The schedule is whatever starts the command: a cron entry, a CI job, or an orchestrator. For Airflow, the Spark provider has a `SparkPipelinesOperator` that runs `spark-pipelines run` or `dry-run` for a given spec file.<Ref name="op" url="https://github.com/apache/airflow/blob/providers-apache-spark/6.4.0/providers/apache/spark/src/airflow/providers/apache/spark/operators/spark_pipelines.py" title="operators/spark_pipelines.py (apache-airflow-providers-apache-spark 6.4.0)" publisher="Apache Airflow on GitHub" accessDate="2026-12-15" />
+
+```python
+from airflow.sdk import DAG
+from airflow.providers.apache.spark.operators.spark_pipelines import SparkPipelinesOperator
+
+with DAG(dag_id="sales_pipeline", schedule="@hourly", catchup=False):
+    SparkPipelinesOperator(
+        task_id="run_sales_pipeline",
+        pipeline_spec="/opt/pipelines/sales/spark-pipeline.yml",
+    )
+```
+
+The operator's default command is `run`.<Ref name="op" /> In Airflow 3.4.0, `DAG` is exported by the Task SDK module `airflow.sdk`, and `catchup` defaults to false.<Ref name="dagpy" url="https://github.com/apache/airflow/blob/3.4.0/task-sdk/src/airflow/sdk/definitions/dag.py" title="task-sdk/src/airflow/sdk/definitions/dag.py (tag 3.4.0)" publisher="Apache Airflow on GitHub" accessDate="2026-12-15" /> Because every SDP run catches up on all pending input, a skipped schedule slot does not lose data for streaming tables; the next run processes it.<Ref name="trig" />
+
+Databricks' Lakeflow pipelines, built on SDP, add a `continuous` setting (default `false`) that keeps a pipeline running instead of ending after each update.<Ref name="props" url="https://docs.databricks.com/aws/en/ldp/properties" title="Pipeline properties reference" publisher="Databricks documentation" accessDate="2026-12-15" /> Open source SDP 4.3.0 has no continuous mode.<Ref name="trig" />
+
+## Backfills
+
+A [backfill](/wiki/Backfill) in an orchestrator such as Airflow creates runs for past dates, each of which processes its own period.<Ref name="afbackfill" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/backfill.html" title="Backfill (Airflow 3.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> SDP has no notion of a run's date: a run processes whatever is new, or everything, depending on the refresh options. The ways to load or rebuild history are:
+
+| Goal | How in SDP 4.3.0 | What gets reprocessed |
+|---|---|---|
+| Rebuild one or more datasets after a logic change | `spark-pipelines run --full-refresh a,b`<Ref name="guide" /> | All source data still available for those datasets |
+| Rebuild the whole pipeline | `spark-pipelines run --full-refresh-all`<Ref name="guide" /> | All source data for every dataset |
+| Update datasets without clearing them | `spark-pipelines run --refresh a,b`<Ref name="guide" /> | New input only, for streaming tables; all input, for materialized views |
+| Add historical data to a streaming table | A second `@dp.append_flow` that reads the historical source as a stream<Ref name="guide" /> | The historical source once, then whatever new files it receives |
+| Protect a table from being rebuilt | Table property `pipelines.reset.allowed` set to `false` (default `true`)<Ref name="props-oss" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelinesTableProperties.scala" title="PipelinesTableProperties.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | Existing data is kept: naming the table in `--full-refresh` fails with `TABLE_NOT_RESETTABLE`, and `--full-refresh-all` refreshes it incrementally<Ref name="state" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/State.scala" title="State.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> |
+
+The rules for combining the options are in [Refresh selection (Spark Declarative Pipelines)](</wiki/Refresh_selection_(Spark_Declarative_Pipelines)>).
+
+## Why a backfill reprocesses everything
+
+A full refresh in SDP is not a backfill of a period. It clears all existing data and checkpoints of the selected datasets and recomputes them from scratch.<Ref name="guide" /> For a [streaming table](/wiki/Streaming_table), that means reading the source from the beginning; for a [materialized view](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>), every refresh already recomputes from all input, so a normal run and a full refresh have the same effect on its data.<Ref name="dsm" />
+
+Two consequences follow:
+
+- **Cost.** A full refresh of a streaming table costs as much as reading all of its source again.
+- **Lost history.** A full refresh rebuilds only from data the source still holds; rows whose source data is gone, such as deleted files, are not restored. With `pipelines.reset.allowed` set to `false`, a table keeps its data: `--full-refresh-all` refreshes it incrementally, and naming it in `--full-refresh` fails the run.<Ref name="props-oss" /><Ref name="state" /><Ref name="dsm" />
+
+Sinks behave differently: a full refresh resets a sink's checkpoints but does not remove results already written to the external system.<Ref name="guide" />
+
+## Loading history with an extra flow
+
+A streaming table can have several append flows, so history can be loaded by a flow that reads the historical data while another flow reads live data.<Ref name="guide" /> In SDP 4.3.0 every flow into such a table must be streaming: adding a batch flow (one that returns `spark.read...`) to a streaming table fails with `MATERIALIZED_VIEW_WITH_MULTIPLE_QUERIES`.<Ref name="valid" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphValidations.scala" title="GraphValidations.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" />
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+
+dp.create_streaming_table("orders")
+
+@dp.append_flow(target="orders")
+def orders_live() -> DataFrame:
+    return spark.readStream.format("json").schema("id INT, ts TIMESTAMP").load("/data/orders/live")
+
+@dp.append_flow(target="orders")
+def orders_history() -> DataFrame:
+    return spark.readStream.format("json").schema("id INT, ts TIMESTAMP").load("/data/orders/archive")
+```
+
+Each flow keeps its own checkpoint, under `storage/_checkpoints/` in a directory named after the target table and the flow, so the history flow reads the archive once and afterwards only new files that land there.<Ref name="sysmeta" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SystemMetadata.scala" title="SystemMetadata.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> A full refresh of `orders` reads both sources again.
+
+Open source `append_flow` takes `target`, `name` and `spark_conf` only.<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> Lakeflow pipelines document a one-time variant, `once=True` in Python or `INSERT INTO ONCE` in SQL, which runs a backfill flow once and leaves it idle; a full refresh runs it again.<Ref name="dbxbf" url="https://docs.databricks.com/aws/en/ldp/flows-backfill" title="Backfill historical data with pipelines" publisher="Databricks documentation" accessDate="2026-12-15" />
+
+## See also
+
+- [Backfill](/wiki/Backfill)
+- [Full refresh and incremental refresh (Spark Declarative Pipelines)](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>)
+- [Refresh selection (Spark Declarative Pipelines)](</wiki/Refresh_selection_(Spark_Declarative_Pipelines)>)
+- [Append flow (Spark Declarative Pipelines)](</wiki/Append_flow_(Spark_Declarative_Pipelines)>)
+- [Spark Declarative Pipelines vs Apache Airflow](/wiki/Spark_Declarative_Pipelines_vs_Apache_Airflow)
+- [Parameterizing Spark Declarative Pipelines](/wiki/Parameterizing_Spark_Declarative_Pipelines)
+
+## References
+
+<References />

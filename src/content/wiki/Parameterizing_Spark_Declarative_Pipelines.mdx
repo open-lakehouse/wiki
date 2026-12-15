@@ -1,0 +1,105 @@
+---
+title: Parameterizing Spark Declarative Pipelines
+description: Spark Declarative Pipelines is parameterized through the configuration map of its spec file. Each entry becomes a Spark configuration value that Python code reads with spark.conf.get and SQL code reads with ${key} substitution; separate spec files give separate environments.
+categories: [Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, python/pyspark/pipelines/cli.py and api.py, SqlGraphRegistrationContext.scala, SparkSqlParser.scala, VariableSubstitution.scala and SQLConf.scala; the Databricks pages "Use parameters with pipelines" (updated 2026-11-13) and "Pipeline properties reference" (updated 2026-12-07); and local test runs of spark-pipelines with PySpark 4.3.0
+infobox:
+  type: concept
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  key_parts: Spec configuration map, spark.conf.get, SQL variable substitution, one spec file per environment, per-flow spark_conf
+  related: "[Pipeline spec file (Spark Declarative Pipelines)](</wiki/Pipeline_spec_file_(Spark_Declarative_Pipelines)>), [Python API (Spark Declarative Pipelines)](</wiki/Python_API_(Spark_Declarative_Pipelines)>), [SQL syntax (Spark Declarative Pipelines)](</wiki/SQL_syntax_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+**Parameterizing Spark Declarative Pipelines** means passing values such as a start date, a source path or a target catalog into a [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) pipeline without editing its code. Open source SDP has no separate parameter feature: values go in the `configuration` map of the [pipeline spec file](</wiki/Pipeline_spec_file_(Spark_Declarative_Pipelines)>), which sets them as Spark configuration on the pipeline's session.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/declarative-pipelines-programming-guide.md" title="docs/declarative-pipelines-programming-guide.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> Python code reads them with `spark.conf.get`, and SQL code reads them with `${key}` variable substitution. Different environments, such as development and production, use different spec files.
+
+## How it works
+
+The spec's `configuration` field is a map of Spark configuration properties, and every key and value must be a string.<Ref name="guide" /><Ref name="cli" /> When `spark-pipelines run` starts, it sets each entry on the Spark session it creates and passes the map to the dataflow graph as its default SQL configuration.<Ref name="cli" /> A key does not have to be a Spark setting; a name with its own prefix, such as `mypipeline.start_date`, works as a parameter.
+
+```yaml
+name: sales
+storage: file:///data/pipelines/sales/storage
+libraries:
+  - glob:
+      include: transformations/**
+catalog: dev
+database: sales
+configuration:
+  mypipeline.start_date: "2026-01-01"
+  mypipeline.source_path: "/data/raw/orders"
+```
+
+## Reading parameters in Python
+
+Python dataset code reads a parameter from the session's configuration:
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+
+@dp.materialized_view
+def recent_orders() -> DataFrame:
+    start = spark.conf.get("mypipeline.start_date")
+    path = spark.conf.get("mypipeline.source_path")
+    return spark.read.format("json").load(path).where(f"order_date >= '{start}'")
+```
+
+Since Spark 4.2, the `spark` session is injected into every pipeline file.<Ref name="guide" />
+
+Parameters can also drive which datasets exist. The guide shows a Python `for` loop that defines one dataset per value, and warns that the list of values must only grow between runs.<Ref name="guide" />
+
+## Reading parameters in SQL
+
+Spark SQL replaces `${key}` in a statement with the value of that configuration key before parsing, when `spark.sql.variable.substitute` is true, which is the default.<Ref name="conf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="parser" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkSqlParser.scala" title="SparkSqlParser.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> Because the spec's `configuration` is set on the session, pipeline SQL files can reference its keys this way:<Ref name="cli" />
+
+```sql
+CREATE MATERIALIZED VIEW recent_orders AS
+SELECT * FROM orders
+WHERE order_date >= '${mypipeline.start_date}';
+```
+
+A key that is not set is replaced with an empty string, so a missing parameter usually shows up as a parse error rather than as a wrong value.<Ref name="subst" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/internal/VariableSubstitution.scala" title="VariableSubstitution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" />
+
+A `SET key = value` statement in a pipeline SQL file is handled differently. SDP applies it to the Spark configuration of the flows defined after it in that file, until it is set again.<Ref name="sqlctx" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SqlGraphRegistrationContext.scala" title="SqlGraphRegistrationContext.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> It changes the configuration of those flows, not the values used for `${key}` substitution, which come from the session.<Ref name="sqlctx" /><Ref name="subst" />
+
+## Environments
+
+Each run reads one spec file, chosen with `--spec` or found in the current directory or its parents.<Ref name="guide" /> Separate spec files for each environment can point the same source files at different catalogs, databases, storage directories and parameter values:
+
+```bash
+spark-pipelines run --spec deploy/dev/spark-pipeline.yml
+spark-pipelines run --spec deploy/prod/spark-pipeline.yml
+```
+
+The spec is plain YAML: it accepts only the fields `name`, `storage`, `catalog`, `database`, `schema`, `configuration` and `libraries`, rejects any other field, and has no variable syntax of its own.<Ref name="cli" />
+
+## Settings for one dataset or flow
+
+Spark settings for a single dataset or flow go in the `spark_conf` argument of `@dp.table`, `@dp.materialized_view`, `@dp.append_flow` or `create_auto_cdc_flow`. These are set when that flow runs and override settings of the pipeline and the cluster.<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" />
+
+## Comparison with Lakeflow pipelines
+
+| | Spark Declarative Pipelines 4.3.0 | Lakeflow pipelines (Databricks) |
+|---|---|---|
+| Where values are set | Spec `configuration` map<Ref name="guide" /> | Pipeline settings: `configuration`, and `parameters` (Beta)<Ref name="dbxprops" url="https://docs.databricks.com/aws/en/ldp/properties" title="Pipeline properties reference" publisher="Databricks documentation" accessDate="2026-12-15" /> |
+| Python | `spark.conf.get("key")` | `spark.conf.get("key")` for configuration values<Ref name="dbxparams" url="https://docs.databricks.com/aws/en/ldp/parameters" title="Use parameters with pipelines" publisher="Databricks documentation" accessDate="2026-12-15" /> |
+| SQL | `${key}` | `${key}` for configuration values; `:name` for pipeline parameters<Ref name="dbxparams" /> |
+| Override per run | A different spec file | Values can be overridden when starting an update or from a job<Ref name="dbxprops" /> |
+
+Databricks calls `configuration` the legacy mechanism, which keeps working alongside pipeline parameters.<Ref name="dbxparams" />
+
+## See also
+
+- [Pipeline spec file (Spark Declarative Pipelines)](</wiki/Pipeline_spec_file_(Spark_Declarative_Pipelines)>)
+- [Spark-pipelines CLI](/wiki/Spark-pipelines_CLI)
+- [Python API (Spark Declarative Pipelines)](</wiki/Python_API_(Spark_Declarative_Pipelines)>)
+- [SQL syntax (Spark Declarative Pipelines)](</wiki/SQL_syntax_(Spark_Declarative_Pipelines)>)
+- [Scheduling and backfills in Spark Declarative Pipelines](/wiki/Scheduling_and_backfills_in_Spark_Declarative_Pipelines)
+- [Testing Spark Declarative Pipelines](/wiki/Testing_Spark_Declarative_Pipelines)
+
+## References
+
+<References />
