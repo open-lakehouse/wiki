@@ -1,0 +1,110 @@
+---
+title: Streaming writes to Delta Lake
+description: A Structured Streaming query writes to a Delta Lake table with writeStream.format("delta") or toTable(), in append or complete output mode, and Delta's transaction log gives exactly-once writes even with other streams or batch jobs writing to the same table.
+categories: [Table formats, Apache Spark, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: the Delta Lake documentation pages Table streaming reads and writes, Optimizations, Concurrency control and Releases (Compatibility with Apache Spark), and docs/streaming/apis-on-dataframes-and-datasets.md at tag v4.3.0 of apache/spark
+infobox:
+  type: concept
+  also_known_as: Delta streaming sink, writeStream to Delta
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: "Checkpoint location, output mode (`append`, `complete`), `foreachBatch` with `txnAppId` and `txnVersion`"
+  implementations: "[Delta Lake](/wiki/Delta_Lake) with [Structured Streaming](/wiki/Structured_Streaming)"
+  related: "[Streaming checkpoint](/wiki/Streaming_checkpoint), [ForeachBatch](/wiki/ForeachBatch), [Exactly-once sink](/wiki/Exactly-once_sink), [Small files problem](/wiki/Small_files_problem)"
+navbox: true
+---
+
+**Streaming writes to Delta Lake** are [Structured Streaming](/wiki/Structured_Streaming) queries whose sink is a [Delta Lake](/wiki/Delta_Lake) table: `writeStream.format("delta")` with a path, or `writeStream.toTable()` with a table name, plus a `checkpointLocation`. Streams write in append mode by default, and complete mode replaces the whole table with each batch.<Ref name="delta" url="https://docs.delta.io/latest/delta-streaming.html" title="Table streaming reads and writes" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> The Delta documentation states that the transaction log gives exactly-once processing even when other streams or batch queries write to the same table at the same time.<Ref name="delta" /> For writes that need more than an append, such as a `MERGE` or writes to several tables, a [foreachBatch](/wiki/ForeachBatch) function can make each batch's writes idempotent with the `txnAppId` and `txnVersion` options.
+
+## How to write a stream to a Delta table
+
+The Delta documentation describes two output modes for the Delta sink.<Ref name="delta" />
+
+| Output mode | What each batch does | Typical use |
+|---|---|---|
+| `append` (default) | Adds the batch's new rows to the table | Ingesting events, a bronze table in a [medallion architecture](/wiki/Medallion_architecture) |
+| `complete` | Replaces the whole table with the batch's full result | A small aggregate, such as counts per customer |
+
+The examples below use the Delta Lake documentation's API. The Delta Lake compatibility table lists Delta 4.3.x for Spark 4.0.x and 4.1.x.<Ref name="compat" url="https://docs.delta.io/latest/releases.html" title="Releases: Compatibility with Apache Spark and Unity Catalog" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />
+
+```python
+# Append to a table by name
+(events.writeStream
+    .format("delta")
+    .outputMode("append")
+    .option("checkpointLocation", "/tmp/delta/events/_checkpoints/")
+    .toTable("events"))
+
+# Replace an aggregate table with every batch
+(spark.readStream.format("delta").load("/tmp/delta/events")
+    .groupBy("customerId").count()
+    .writeStream
+    .format("delta")
+    .outputMode("complete")
+    .option("checkpointLocation", "/tmp/delta/eventsByCustomer/_checkpoints/")
+    .start("/tmp/delta/eventsByCustomer"))
+```
+
+### Where to put the checkpoint
+
+`VACUUM` skips directories whose names start with `_`, so a checkpoint can be stored inside the table directory, for example `<table>/_checkpoints`.<Ref name="delta" /> A checkpoint belongs to one query; see [Streaming checkpoint](/wiki/Streaming_checkpoint).
+
+## How is exactly-once achieved?
+
+The Delta documentation attributes the guarantee to the transaction log.<Ref name="delta" /> On the Spark side, the engine records the offset range of each trigger with checkpointing and write-ahead logs, and the Spark guide states that replayable sources together with idempotent sinks give end-to-end exactly-once semantics.<Ref name="gs" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/getting-started.md" title="Structured Streaming Programming Guide: Getting Started, Fault Tolerance Semantics (docs/streaming/getting-started.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Exactly-once semantics](/wiki/Exactly-once_semantics).
+
+Several streams can append to one table. Under Delta's [concurrency control](/wiki/Delta_Lake_transaction_log), two `INSERT` operations cannot conflict with each other; `UPDATE`, `DELETE` and `MERGE INTO` can conflict with other writes.<Ref name="cc" url="https://docs.delta.io/latest/concurrency-control.html" title="Concurrency control" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />
+
+## Writing with foreachBatch
+
+`foreachBatch` runs a function on each micro-batch's output, which lets a stream run batch-only operations such as [MERGE](/wiki/Delta_Lake_MERGE) or write to several tables. The Spark guide states that `foreachBatch` gives at-least-once guarantees by default, and that the batch id can be used to deduplicate.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+Delta tables support two `DataFrameWriter` options for that: `txnAppId`, any unique string for the application, and `txnVersion`, a number that increases monotonically, such as the batch id. Delta uses the pair to recognize and ignore a duplicate write when a failed batch is rerun.<Ref name="delta" />
+
+```python
+app_id = "orders-to-silver"  # unique per query and checkpoint
+
+def write_batch(batch_df, batch_id):
+    (batch_df.write.format("delta")
+        .option("txnAppId", app_id)
+        .option("txnVersion", batch_id)
+        .mode("append")
+        .saveAsTable("orders_silver"))
+
+(orders.writeStream
+    .foreachBatch(write_batch)
+    .option("checkpointLocation", "/checkpoints/orders_silver")
+    .start())
+```
+
+<Warning>If the checkpoint is deleted and the query restarted with a new one, batch ids start again from 0. The Delta documentation states that the restarted query must use a different `txnAppId`; otherwise its writes are ignored as duplicates.<Ref name="delta" /></Warning>
+
+## Small files from streaming writes
+
+Each micro-batch writes new files, so a stream with short triggers can create many small files; see [Small files problem](/wiki/Small_files_problem). Delta Lake has three features that address this.<Ref name="opt" url="https://docs.delta.io/latest/optimizations-oss.html" title="Optimizations" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />
+
+| Feature | When it runs | How to enable | Trade-off |
+|---|---|---|---|
+| `OPTIMIZE` | On demand, as a separate command | Run `OPTIMIZE` on the table | Extra job; does not affect streams that read the table |
+| Auto compaction (Delta 3.1.0 and later) | After a successful write, synchronously on the writing cluster | `delta.autoOptimize.autoCompact` or `spark.databricks.delta.autoCompact.enabled`; target 128 MB by default | Adds time to the write that triggered it |
+| Optimized write (Delta 3.1.0 and later) | During the write, by shuffling data first | `delta.autoOptimize.optimizeWrite`, `spark.databricks.delta.optimizeWrite.enabled` or the writer option `optimizeWrite`; off by default | The Delta docs note higher write latency from the shuffle |
+
+The Delta documentation states that running `OPTIMIZE` on a table that is a streaming source does not affect current or future streams reading it.<Ref name="opt" />
+
+## Reading the table as a stream downstream
+
+A Delta table written by one stream can be the source of the next. The source processes the table's existing data and then new commits; `maxFilesPerTrigger` (default 1000) and `maxBytesPerTrigger` limit the size of each micro-batch. A Delta streaming source fails on commits that are not appends, such as `UPDATE`, `MERGE INTO`, `DELETE` or `OVERWRITE`, unless `skipChangeCommits` is set; the documentation lists `ignoreDeletes` as legacy and `ignoreChanges` as deprecated in favor of `skipChangeCommits`.<Ref name="delta" /> To stream row-level changes instead, see [Change data feed](/wiki/Change_data_feed).
+
+## See also
+
+- [Delta Lake](/wiki/Delta_Lake)
+- [ForeachBatch](/wiki/ForeachBatch)
+- [Exactly-once sink](/wiki/Exactly-once_sink)
+- [Multiple sinks in Structured Streaming](/wiki/Multiple_sinks_in_Structured_Streaming)
+- [Reading from Kafka with Structured Streaming](/wiki/Reading_from_Kafka_with_Structured_Streaming)
+- [Spark Declarative Pipelines with Delta Lake](/wiki/Spark_Declarative_Pipelines_with_Delta_Lake)
+
+## References
+
+<References />

@@ -1,0 +1,107 @@
+---
+title: Migrating batch pipelines to streaming
+description: Migrating a batch pipeline to streaming means replacing a scheduled job that reprocesses a whole period, such as a nightly run, with a query that processes only new data incrementally and records its progress in a checkpoint, either continuously or on a schedule.
+categories: [Concepts, Comparisons, Apache Spark, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: docs/streaming/index.md, docs/streaming/getting-started.md and docs/streaming/apis-on-dataframes-and-datasets.md (Unsupported Operations, Output Modes, Triggers, Using Foreach and ForeachBatch) at tag v4.3.0 of apache/spark, docs/streaming/structured-streaming-kafka-integration.md at the same tag, and the Delta Lake Table streaming reads and writes page
+infobox:
+  type: concept
+  also_known_as: Batch to real-time migration, incremental processing
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Streaming source, checkpoint, output mode, watermark, trigger, backfill
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark); see also [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  related: "[Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>), [Streaming checkpoint](/wiki/Streaming_checkpoint), [Kappa architecture](/wiki/Kappa_architecture), [Lambda architecture](/wiki/Lambda_architecture)"
+navbox: true
+---
+
+**Migrating a batch pipeline to streaming** means replacing a scheduled job that reads and processes a whole period of data, such as a nightly run, with a query that processes only the data that is new since its last run and records how far it got in a [checkpoint](/wiki/Streaming_checkpoint). In [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming), a streaming computation is written the same way as a batch computation on static data, and the engine runs it incrementally as data arrives.<Ref name="index" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/index.md" title="Structured Streaming Programming Guide: Overview (docs/streaming/index.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> What changes is how input is read, how progress and state are kept, which operations are allowed, and how often the query runs: continuously, or on a schedule with the `availableNow` trigger, which processes what is available and stops.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## When streaming is used instead of a nightly batch
+
+| | Nightly batch | Scheduled incremental (`availableNow`) | Continuous micro-batches |
+|---|---|---|---|
+| Data processed per run | The whole period, or everything | Only new data since the last run | Only new data, batch after batch |
+| Freshness of output | Up to the schedule interval plus run time | The schedule interval plus run time | Set by the trigger interval and batch duration |
+| Progress tracking | By the job's own logic (dates, partitions, watermark tables) | Checkpoint | Checkpoint |
+| Cluster | Runs during the job | Runs during the job; the guide notes that a periodic cluster can lower cost<Ref name="guide" /> | Runs all the time |
+| Late or corrected data | Picked up by reprocessing a period | Needs a watermark or an explicit reprocessing path | Needs a watermark or an explicit reprocessing path |
+| Operations | All DataFrame operations | Streaming-supported operations only | Streaming-supported operations only |
+
+The middle column is a common intermediate step: the code is already a streaming query with a checkpoint, but it runs on the same schedule as before. Moving to continuous micro-batches is then a change of trigger. See [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>).
+
+## What changes in the code
+
+| Batch | Streaming | Notes |
+|---|---|---|
+| `spark.read` | `spark.readStream` | The source must support streaming, such as Kafka, files, Delta or Iceberg tables |
+| `df.write.mode(...).save()` | `df.writeStream.option("checkpointLocation", ...).start()` or `.toTable()` | Every streaming query needs its own checkpoint |
+| Save mode (`overwrite`, `append`) | Output mode (`append`, `update`, `complete`) | Append outputs only new rows that never change; complete outputs the whole result each trigger<Ref name="guide" /> |
+| Date filters to select the period | None; the checkpoint records the position | |
+| Aggregation over all data | Aggregation with a [watermark](/wiki/Watermark) on event time | Without a watermark, aggregation state is never dropped<Ref name="guide" /> |
+| `limit`, `distinct`, sorting before aggregation | Not supported on streaming DataFrames | Sorting is supported only after an aggregation in complete mode<Ref name="guide" /> |
+| Batch-only writers, `MERGE` | [foreachBatch](/wiki/ForeachBatch) | Runs batch code on each micro-batch; at-least-once by default<Ref name="guide" /> |
+
+### Example
+
+A nightly job that appends one day of orders:
+
+```python
+# Batch, Spark 4.3
+(spark.read.table("raw_orders")
+    .where("order_date = date_sub(current_date(), 1)")
+    .select("order_id", "customer_id", "amount", "order_ts")
+    .write.mode("append").saveAsTable("orders_clean"))
+```
+
+The same logic as a streaming query on a scheduled run. A Delta source is shown, which streams new commits of the table.<Ref name="delta" url="https://docs.delta.io/latest/delta-streaming.html" title="Table streaming reads and writes" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />
+
+```python
+# Incremental, Spark 4.3: run on the old schedule, process only new data, then stop
+(spark.readStream.table("raw_orders")
+    .select("order_id", "customer_id", "amount", "order_ts")
+    .writeStream
+    .option("checkpointLocation", "/checkpoints/orders_clean")
+    .trigger(availableNow=True)
+    .toTable("orders_clean"))
+```
+
+Removing the `trigger` line makes the same query run continuously, starting each micro-batch when the previous one finishes.<Ref name="guide" />
+
+## How the first run handles history
+
+A new streaming query starts from the starting position of its sources.<Ref name="guide" />
+
+- A [Delta Lake](/wiki/Delta_Lake) source first processes all the data in the table (the initial snapshot) and then new commits; `startingVersion` or `startingTimestamp` start later. `maxFilesPerTrigger` (default 1000) and `maxBytesPerTrigger` limit each micro-batch.<Ref name="delta" />
+- For stateful queries with a watermark, the Delta documentation warns that processing the initial snapshot by file modification time can drop records as late; `withEventTimeOrder` processes it in event-time order instead.<Ref name="delta" />
+- A Kafka source starts from `latest` by default; `startingOffsets=earliest` reads what the topic still retains.<Ref name="kafka" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/structured-streaming-kafka-integration.md" title="Structured Streaming + Kafka Integration Guide (docs/streaming/structured-streaming-kafka-integration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+- `availableNow` processes all available data in several micro-batches, sized by the source's rate options, and runs all uncommitted batches first.<Ref name="guide" />
+
+When history older than the source holds must be included, the usual pattern is a one-off batch backfill into the target, followed by a streaming query that starts at the position where the backfill ended.
+
+## Migration checklist
+
+1. **Find the incremental unit.** Confirm the source can be read as a stream and that new data is appended; a Delta source fails on commits that update or delete rows unless `skipChangeCommits` is set.<Ref name="delta" /> For row-level changes, see [Change data feed](/wiki/Change_data_feed) and [Change data capture](/wiki/Change_data_capture).
+2. **Replace period filters with a checkpoint,** one per query, on durable storage.
+3. **Bound state.** Add watermarks to aggregations, deduplication and joins; see [State store tuning (Structured Streaming)](</wiki/State_store_tuning_(Structured_Streaming)>).
+4. **Check unsupported operations** and move them to `foreachBatch` or a downstream batch step.
+5. **Make writes idempotent,** with a transactional sink or `txnAppId` and `txnVersion` in `foreachBatch`; see [Streaming writes to Delta Lake](/wiki/Streaming_writes_to_Delta_Lake).
+6. **Run both pipelines side by side** for a period and compare outputs.
+7. **Add monitoring** for lag and batch duration; see [Monitoring Structured Streaming queries](/wiki/Monitoring_Structured_Streaming_queries).
+
+## Related approaches
+
+[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) define streaming tables and materialized views declaratively and manage checkpoints for the user; see [Migrating Structured Streaming jobs to Spark Declarative Pipelines](/wiki/Migrating_Structured_Streaming_jobs_to_Spark_Declarative_Pipelines). The [Kappa architecture](/wiki/Kappa_architecture) handles reprocessing by replaying the stream, while the [Lambda architecture](/wiki/Lambda_architecture) keeps separate batch and streaming paths.
+
+## See also
+
+- [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [Watermark](/wiki/Watermark)
+- [Data freshness](/wiki/Data_freshness)
+- [Streaming table](/wiki/Streaming_table)
+- [Sizing a Structured Streaming cluster](/wiki/Sizing_a_Structured_Streaming_cluster)
+
+## References
+
+<References />
