@@ -1,0 +1,126 @@
+---
+title: Spark Connect in notebooks and IDEs
+description: Using Spark Connect from a notebook or an IDE means running the Spark Connect client in the notebook kernel or the IDE's process, so local code runs and can be debugged on the developer's machine while DataFrame queries run on a remote Spark server.
+categories: [Concepts, Glossary terms, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: "the v4.3.0 tag of apache/spark (docs/spark-connect-overview.md, python/docs/source/getting_started/install.rst and quickstart_connect.ipynb, python/pyspark/sql/session.py, python/pyspark/sql/connect/session.py), the sparkmagic README and the Databricks Connect overview"
+infobox:
+  type: concept
+  also_known_as: Spark Connect from Jupyter, Spark Connect in VS Code or IntelliJ
+  field: Distributed data processing, software development
+  introduced: Apache Spark 3.4.0 (Spark Connect)
+  key_parts: "`pyspark-client` or the Scala client in the kernel or IDE, `SparkSession.builder.remote()` or `SPARK_REMOTE`, a Spark Connect server"
+  related: "[Spark Connect](/wiki/Spark_Connect), [Spark Connect client](/wiki/Spark_Connect_client), [Local Spark Connect server](/wiki/Local_Spark_Connect_server), [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark)"
+navbox: true
+---
+
+**Spark Connect in notebooks and IDEs** is the use of a [Spark Connect client](/wiki/Spark_Connect_client) inside a notebook kernel, such as a Jupyter Python kernel, or inside a program run from an IDE, so that the notebook or IDE talks to a remote [Apache Spark](/wiki/Apache_Spark) server instead of starting Spark in its own process. To connect, the code creates its session with `SparkSession.builder.remote("sc://host:port")`, or the `SPARK_REMOTE` environment variable is set before the session is created; ordinary code then runs locally and can be stepped through in a debugger, while DataFrame queries run on the server.<Ref name="overview" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-overview.md" title="Spark Connect Overview (docs/spark-connect-overview.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> The Spark documentation describes the [Spark Connect](/wiki/Spark_Connect) client as a thin API that can be embedded in application servers, IDEs and notebooks, and lists interactive debugging from an IDE among its benefits.<Ref name="overview" />
+
+## How it works
+
+The client process holds the user's code and an unresolved plan for each DataFrame; the Spark driver is a separate process on the server. Only the plan, sent over gRPC, crosses to the server, and results come back as Apache Arrow batches.<Ref name="overview" /> In a notebook, this means the kernel does not need a Java runtime or a Spark installation: the `pyspark-client` package is a pure Python library with no JAR or JRE dependency.<Ref name="install" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/getting_started/install.rst" title="Installation (python/docs/source/getting_started/install.rst, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> In an IDE, a breakpoint in the program's own code stops the client process, not the Spark job, and the application can use its own logging and metrics libraries.<Ref name="overview" />
+
+| What runs | Where it runs |
+|---|---|
+| Notebook cells and program code outside DataFrame calls | The kernel or IDE process |
+| DataFrame transformations and SQL | The Spark Connect server, when an action or a schema lookup needs them<Ref name="gotchas" url="https://github.com/apache/spark/blob/v4.3.0/docs/spark-connect-gotchas.md" title="Eager vs Lazy: Spark Connect vs Spark Classic (docs/spark-connect-gotchas.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> |
+| Python UDFs | The server's Python workers, after the client serializes them<Ref name="gotchas" /> |
+| Results of `collect()`, `show()` and `toPandas()` | Back in the kernel or IDE process |
+
+## Connecting from a notebook
+
+A Python notebook kernel needs a Spark Connect client in its environment. `pip install pyspark-client` installs the client only, which supports `spark.remote` with connection URIs such as `sc://localhost`; `pip install "pyspark[connect]"` installs full PySpark with the Spark Connect dependencies.<Ref name="install" />
+
+```python
+# Notebook cell. Environment: pip install pyspark-client==4.3.0
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+print(type(spark))    # <class 'pyspark.sql.connect.session.SparkSession'>
+print(spark.version)  # the Spark version of the server
+spark.range(5).show()
+```
+
+A session class whose module path contains `.connect.` is a Spark Connect session.<Ref name="overview" /> In the Spark Connect client, `spark.version` is answered by the server through an analysis request, so it reports the server's Spark version, not the client's.<Ref name="connectsession" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/connect/session.py" title="python/pyspark/sql/connect/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" />
+
+The Spark project's own Spark Connect quickstart is a Jupyter notebook. It starts the server with `start-connect-server.sh`, and before creating the remote session it stops any regular Spark session in the kernel, because a classic session cannot coexist with the remote Spark Connect session.<Ref name="quickstart" url="https://github.com/apache/spark/blob/v4.3.0/python/docs/source/getting_started/quickstart_connect.ipynb" title="Quickstart: Spark Connect (quickstart_connect.ipynb, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" />
+
+Setting `SPARK_REMOTE` before the kernel or the IDE's run configuration starts makes a plain `SparkSession.builder.getOrCreate()` return a Spark Connect session, with no code change.<Ref name="overview" /> The value can carry connection parameters, for example `sc://myhost.com:443/;token=ABCDEFG`.<Ref name="overview" />
+
+## Connecting from an IDE
+
+**Python.** A program run or debugged from an IDE uses the same client and the same `remote()` call as a notebook. The client is an ordinary package in the project's virtual environment, and dependencies used by client-side code stay on the developer's machine, separate from the driver's.<Ref name="overview" />
+
+**Scala and Java.** A JVM project adds the Spark Connect client for its Spark version, for example `libraryDependencies += "org.apache.spark" %% "spark-connect-client-jvm" % "4.3.0"` in sbt, and creates the session with `SparkSession.builder().remote("sc://localhost").getOrCreate()`. Code that sends user-defined code, such as UDFs, `filter` or `map` with a lambda, must register a `ClassFinder` so that the compiled class files are uploaded, and JAR dependencies must be uploaded with `addArtifact`:<Ref name="overview" />
+
+```scala
+// Spark Connect Scala client 4.3.0
+import org.apache.spark.sql.SparkSession
+import org.apache.spark.sql.connect.client.REPLClassDirMonitor
+
+val spark = SparkSession.builder().remote("sc://localhost").getOrCreate()
+spark.registerClassFinder(new REPLClassDirMonitor("/abs/path/to/target/classes"))
+spark.addArtifact("/abs/path/to/dependency.jar")
+```
+
+`REPLClassDirMonitor` watches the build's output directory; a project can implement its own `ClassFinder` instead.<Ref name="overview" /> For interactive Scala outside an IDE, `bin/spark-shell --remote "sc://localhost"` starts an Ammonite-based REPL connected through Spark Connect.<Ref name="overview" /> How uploaded files are handled on the server is described in [Spark Connect artifacts](/wiki/Spark_Connect_artifacts).
+
+## Running without a cluster
+
+With full PySpark installed, `SparkSession.builder.remote("local[*]").getOrCreate()` starts a Spark Connect server inside the Python process and connects to it. That server lives only as long as the process, so each new script run or test worker pays the JVM and server startup cost again.<Ref name="overview" /> The Spark documentation offers two ways to keep one server across runs:<Ref name="overview" />
+
+- Start it once with `$SPARK_HOME/sbin/start-connect-server.sh` and connect to `sc://localhost:15002`.
+- On POSIX systems, set `SPARK_LOCAL_CONNECT_REUSE=1` (or `spark.local.connect.reuse=true` on the builder) so that `remote("local[*]")` starts a persistent server on the first run and reconnects later. The documentation marks this managed-server workflow as experimental.
+
+Each run gets a fresh session, so temporary views, runtime SQL configuration and session artifacts do not carry over, but state backed by the shared `SparkContext`, such as the catalog, global temporary views and cached data, does.<Ref name="overview" /> Full PySpark needs Java 17 or later.<Ref name="install" /> More detail is on [Local Spark Connect server](/wiki/Local_Spark_Connect_server).
+
+## Cancelling work and showing progress
+
+The PySpark session has calls for cancelling work that is running on the server: `interruptAll()` interrupts every running operation of the session, and `addTag()` with `interruptTag()` interrupts a tagged group of operations. These were added in Spark 3.5.0 for Spark Connect and extended to classic Spark in 4.0.0.<Ref name="session" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/session.py" title="python/pyspark/sql/session.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> Since Spark 4.0, `registerProgressHandler()` registers a function that the client calls on every progress update from the server, with the known stages and in-flight tasks; it is available only with Spark Connect.<Ref name="session" />
+
+```python
+def on_progress(stages, inflight_tasks, done):
+    print(f"{len(stages)} stages known, done: {done}")
+
+spark.registerProgressHandler(on_progress)
+spark.range(10).repartition(1).collect()
+spark.clearProgressHandlers()
+```
+
+## What behaves differently in a notebook
+
+Code moved from a classic PySpark notebook can behave differently, because Spark Connect analyzes plans lazily on the server:<Ref name="gotchas" />
+
+- An error in a transformation, such as an unknown column, appears when a later cell calls an action or reads `df.columns`, not in the cell that defined the DataFrame.
+- A DataFrame that reads a temporary view looks the view up by name when it runs, so re-running a cell that replaces the view changes earlier DataFrames too.
+- A Python UDF captures variables when it runs, not when it is defined.
+- Each access to `df.columns` or `df.schema` on a new DataFrame is a round trip to the server, which adds up in loops.
+
+These and other differences are compared on [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark).
+
+## Choosing between the options
+
+Notebooks and IDEs have several ways to reach Spark. The table lists their documented properties without ranking them.
+
+| Option | What the kernel or IDE runs | Server side | Source |
+|---|---|---|---|
+| Spark Connect client (`pyspark-client`, Scala client) | Client library only; no local JVM for `pyspark-client` | A Spark Connect server; the documented setup pins the client to the server's Spark version. See [Spark Connect version compatibility](/wiki/Spark_Connect_version_compatibility) | Spark docs<Ref name="overview" /><Ref name="install" /> |
+| Classic PySpark in the kernel | Full PySpark, which needs Java 17 or later, with the Spark driver started from the kernel | [Local mode](/wiki/Spark_local_mode) or a cluster manager, chosen by the master URL | Spark docs<Ref name="install" /><Ref name="submit" url="https://github.com/apache/spark/blob/v4.3.0/docs/submitting-applications.md" title="Submitting Applications (docs/submitting-applications.md, tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> |
+| sparkmagic | Jupyter magics and kernels that send code over REST | A REST server such as [Apache Livy](/wiki/Apache_Livy); see [Spark Connect vs Apache Livy](/wiki/Spark_Connect_vs_Apache_Livy) | sparkmagic README<Ref name="sparkmagic" url="https://github.com/jupyter-incubator/sparkmagic/blob/master/README.md" title="sparkmagic README" publisher="GitHub" accessDate="2026-12-15" /> |
+| [Databricks Connect](/wiki/Databricks_Connect) | A client built on Spark Connect | Databricks compute only | Databricks docs<Ref name="dbc" url="https://docs.databricks.com/aws/en/dev-tools/databricks-connect/" title="Databricks Connect" publisher="Databricks" accessDate="2026-12-15" /> |
+
+## See also
+
+- [Spark Connect](/wiki/Spark_Connect)
+- [Spark Connect client](/wiki/Spark_Connect_client)
+- [Local Spark Connect server](/wiki/Local_Spark_Connect_server)
+- [Spark Connect vs classic Spark](/wiki/Spark_Connect_vs_classic_Spark)
+- [Spark Connect vs Apache Livy](/wiki/Spark_Connect_vs_Apache_Livy)
+- [Databricks Connect](/wiki/Databricks_Connect)
+- [Embedding Apache Spark in an application](/wiki/Embedding_Apache_Spark_in_an_application)
+- [spark.api.mode](/wiki/Spark.api.mode)
+
+## References
+
+<References />
