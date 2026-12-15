@@ -1,0 +1,102 @@
+---
+title: Apache Spark vs Dask
+description: Apache Spark and Dask are open source engines for parallel and distributed data processing. Spark is a JVM engine with SQL, DataFrame, streaming and machine learning APIs; Dask is a Python library that parallelizes pandas, NumPy and arbitrary Python code with a task scheduler.
+categories: [Concepts, Query engines, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Dask "Comparison to Spark", "Deploy Dask Clusters", "Scheduling" and dask.distributed "Resilience" pages; dask/dask 2026.11.0 (latest release on 2026-12-15) pyproject.toml and changelog; the v4.3.0 tag of apache/spark (docs/index.md, docs/cluster-overview.md, docs/rdd-programming-guide.md, LICENSE)
+infobox:
+  type: concept
+  field: Distributed data processing
+  key_parts: Language and runtime, APIs, query optimization, scheduling, fault tolerance, deployment
+  implementations: "[Apache Spark](/wiki/Apache_Spark), [Dask](/wiki/Dask)"
+  related: "[Apache Spark vs Ray](/wiki/Apache_Spark_vs_Ray), [PySpark vs pandas](/wiki/PySpark_vs_pandas), [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)"
+navbox: true
+---
+
+**Apache Spark vs Dask** compares two open source systems that split data processing across the cores of one machine or the nodes of a cluster. [Apache Spark](/wiki/Apache_Spark) is an engine written in Scala that runs on the Java Virtual Machine (JVM), with APIs in Python, Scala, Java and R and libraries for SQL, streaming and machine learning.<Ref name="index" url="https://github.com/apache/spark/blob/v4.3.0/docs/index.md" title="Spark Overview (docs/index.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> [Dask](/wiki/Dask) is a Python library that parallelizes pandas, NumPy and arbitrary Python functions by building task graphs and running them on a scheduler.<Ref name="vs" url="https://docs.dask.org/en/stable/spark.html" title="Comparison to Spark" publisher="Dask" accessDate="2026-12-15" /> Both scale from one node to clusters of thousands of nodes, read the same file formats and run on the same cluster managers, so the differences lie in language, APIs, scheduling model and scope rather than in reach.<Ref name="vs" />
+
+## Comparison
+
+| | Apache Spark 4.3 | Dask 2026.11 |
+|---|---|---|
+| **Written in** | Scala, running on the JVM<Ref name="vs" /> | Python<Ref name="vs" /> |
+| **Runtime requirements** | Java 17, 21 or 25; Python 3.11 or later for PySpark<Ref name="index" /> | Python 3.10 or later; pandas 2.0 or later for Dask DataFrame<Ref name="pyproject" url="https://github.com/dask/dask/blob/2026.11.0/pyproject.toml" title="pyproject.toml (dask 2026.11.0)" publisher="GitHub" accessDate="2026-12-15" /> |
+| **Language APIs** | Python, Scala, Java; R is deprecated<Ref name="index" /> | Python<Ref name="vs" /> |
+| **Tabular API** | Spark's own [DataFrame](/wiki/DataFrame) API and memory model, plus Spark SQL<Ref name="vs" /> | Dask DataFrame, which reuses the pandas API and memory model; each partition is a pandas DataFrame<Ref name="vs" /><Ref name="df" url="https://docs.dask.org/en/stable/dataframe.html" title="Dask DataFrame" publisher="Dask" accessDate="2026-12-15" /> |
+| **SQL** | Spark SQL<Ref name="index" /> | Not part of Dask DataFrame<Ref name="vs" /> |
+| **Query optimizer** | A high-level query optimizer, [Catalyst](/wiki/Catalyst_optimizer), for SQL and DataFrames<Ref name="vs" /> | Expression-based query planning, the only DataFrame implementation since 2025.1.0<Ref name="changelog" url="https://github.com/dask/dask/blob/2026.11.0/docs/source/changelog.rst" title="Changelog (docs/source/changelog.rst at 2026.11.0)" publisher="Dask" accessDate="2026-12-15" /> |
+| **Arrays** | No native multi-dimensional arrays<Ref name="vs" /> | Dask Array, which follows the NumPy model<Ref name="vs" /> |
+| **Streaming** | [Structured Streaming](/wiki/Structured_Streaming)<Ref name="index" /> | A lower-level real-time futures interface<Ref name="vs" /> |
+| **Machine learning** | [MLlib](/wiki/MLlib)<Ref name="index" /> | Integrates existing libraries such as scikit-learn and XGBoost (dask-ml)<Ref name="vs" /> |
+| **Graph processing** | [GraphX](/wiki/GraphX)<Ref name="index" /> | No graph library<Ref name="vs" /> |
+| **Custom parallel code** | Composed from high-level operators; RDD subclassing is possible but rare<Ref name="vs" /> | Arbitrary task graphs<Ref name="vs" /> |
+| **Cluster managers** | Standalone, Hadoop YARN, Kubernetes<Ref name="cluster" url="https://github.com/apache/spark/blob/v4.3.0/docs/cluster-overview.md" title="Cluster Mode Overview (docs/cluster-overview.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Local machine, cloud VMs, Kubernetes (Dask Kubernetes Operator), HPC resource managers such as SLURM and PBS (Dask-Jobqueue), YARN (Dask-Yarn)<Ref name="deploy" url="https://docs.dask.org/en/stable/deploying.html" title="Deploy Dask Clusters" publisher="Dask" accessDate="2026-12-15" /> |
+| **License** | Apache License 2.0<Ref name="slicense" url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (apache/spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | BSD 3-Clause<Ref name="pyproject" /> |
+
+## How they differ
+
+### Language and runtime
+
+Spark is written in Scala, runs on the JVM and interoperates with other JVM code.<Ref name="vs" /> Dask is written in Python and works with natively compiled code (C, C++, Fortran, LLVM) through Python.<Ref name="vs" /> A Dask DataFrame partition is an ordinary pandas DataFrame, so pandas code and pandas indexing, including random access by index and time-series operations, carry over.<Ref name="vs" /><Ref name="df" /> See [PySpark vs pandas](/wiki/PySpark_vs_pandas) for how Spark's DataFrame API differs from pandas.
+
+### Task graphs and scheduling
+
+Both systems represent a computation as a directed acyclic graph, but at different levels. One Spark operation adds a high-level node such as a map or a filter, and Spark's scheduler later expands the plan into many small tasks. Dask skips the high-level form: one operation on a Dask collection adds the individual tasks, possibly thousands, straight to the graph.<Ref name="vs" /> The Dask documentation says this costs Dask some optimizations that need a top-down view of the computation, and in exchange lets users express more complex algorithms.<Ref name="vs" /> Dask DataFrame later gained a query planner of its own, which became the default in 2024.3.0 and the only implementation in 2025.1.0; the comparison page in the Dask documentation still says that Dask DataFrame implements no query optimizer.<Ref name="changelog" /><Ref name="vs" /> See [Directed acyclic graph (Spark)](</wiki/Directed_acyclic_graph_(Spark)>).
+
+Dask has threaded, multiprocess and synchronous schedulers for one machine and a distributed scheduler for clusters; the Dask documentation recommends the distributed scheduler even on one machine for multi-process work.<Ref name="sched" url="https://docs.dask.org/en/stable/scheduling.html" title="Scheduling" publisher="Dask" accessDate="2026-12-15" /> Spark always runs a driver and executors, either in one JVM in [local mode](/wiki/Spark_local_mode) or across a cluster.<Ref name="cluster" />
+
+### Fault tolerance
+
+Spark recomputes a lost partition from the transformations that produced it, using the lineage recorded for each [RDD](/wiki/RDD).<Ref name="rdd" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The Dask distributed scheduler keeps a history of how each result was produced and recomputes lost results on surviving workers. Data placed on workers with `scatter()` is not kept by the scheduler and cannot be recovered this way, and the scheduler has no mechanism to persist its own state: if the scheduler process dies, records of ongoing computations are lost.<Ref name="resil" url="https://distributed.dask.org/en/stable/resilience.html" title="Resilience" publisher="Dask" accessDate="2026-12-15" />
+
+## When each is used
+
+The Dask documentation describes Spark as focused on business intelligence work such as SQL and lightweight machine learning, and Dask as applied both to business intelligence and to scientific and custom workloads.<Ref name="vs" /> The table below lists, as neutral facts, which design each requirement matches.
+
+| Requirement | Apache Spark | Dask |
+|---|---|---|
+| SQL as the main interface | Spark SQL | No SQL in Dask DataFrame<Ref name="vs" /> |
+| Existing pandas or NumPy code | Rewrite to the Spark DataFrame API, or use the [pandas API on Spark](/wiki/Pandas_API_on_Spark) | Same API and data structures<Ref name="vs" /> |
+| Existing JVM code and libraries | Same runtime<Ref name="vs" /> | Python only |
+| Multi-dimensional arrays | Not native<Ref name="vs" /> | Dask Array<Ref name="vs" /> |
+| Stream processing with SQL semantics | Structured Streaming | Futures interface<Ref name="vs" /> |
+| HPC cluster with SLURM or PBS | Not among Spark's cluster managers<Ref name="cluster" /> | Dask-Jobqueue<Ref name="deploy" /> |
+
+The two are not exclusive. Both read and write CSV, JSON, ORC and [Apache Parquet](/wiki/Apache_Parquet), and both can be deployed on the same YARN or Kubernetes cluster, so one job's output can be another's input.<Ref name="vs" /> In an [open lakehouse](/wiki/Open_lakehouse) the shared layer is the table: the same [open table format](/wiki/Open_table_format) files can be written by one engine and read by the other.
+
+## Example
+
+The same aggregation in each system. Both build a lazy plan and run it when the result is requested.<Ref name="df" /><Ref name="rdd" />
+
+```python
+# Dask 2026.11
+import dask.dataframe as dd
+
+df = dd.read_parquet("data/transactions/")
+result = df[df["value"] > 0].groupby("account")["value"].mean()
+print(result.compute())  # a pandas Series
+```
+
+```python
+# PySpark 4.3
+from pyspark.sql import SparkSession, functions as F
+
+spark = SparkSession.builder.getOrCreate()
+df = spark.read.parquet("data/transactions/")
+result = df.filter(F.col("value") > 0).groupBy("account").agg(F.mean("value"))
+result.show()
+```
+
+## See also
+
+- [Dask](/wiki/Dask)
+- [Apache Spark](/wiki/Apache_Spark)
+- [Apache Spark vs Ray](/wiki/Apache_Spark_vs_Ray)
+- [PySpark vs pandas](/wiki/PySpark_vs_pandas)
+- [When to use Apache Spark](/wiki/When_to_use_Apache_Spark)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+
+## References
+
+<References />
