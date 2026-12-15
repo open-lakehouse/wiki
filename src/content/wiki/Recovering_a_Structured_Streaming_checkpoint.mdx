@@ -1,0 +1,118 @@
+---
+title: Recovering a Structured Streaming checkpoint
+description: Recovering a Structured Streaming checkpoint means getting a streaming query running again when it fails to restart from its checkpoint, because checkpoint files are missing or corrupted or the query changed in a way the checkpoint does not allow. The choices are to restart from the same checkpoint or to start over with a new one.
+categories: [Concepts, Apache Spark, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: docs/streaming/apis-on-dataframes-and-datasets.md (Recovering from Failures, Recovery Semantics after Changes), docs/streaming/additional-information.md, docs/streaming/performance-tips.md, docs/streaming/structured-streaming-kafka-integration.md and docs/streaming/structured-streaming-state-data-source.md at tag v4.3.0 of apache/spark; SQLConf.scala, error-conditions.json, OffsetSeqLog.scala and the Kafka connector's JsonUtils.scala at the same tag; the Delta Lake Table streaming reads and writes page
+infobox:
+  type: concept
+  also_known_as: Checkpoint repair, restarting a streaming query
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Offset log, commit log, state files, query metadata, new checkpoint with explicit starting offsets
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark)"
+  related: "[Streaming checkpoint](/wiki/Streaming_checkpoint), [State store](/wiki/State_store), [Exactly-once semantics](/wiki/Exactly-once_semantics)"
+navbox: true
+---
+
+**Recovering a Structured Streaming checkpoint** is the work of getting an [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming) query running again when it cannot restart from its [streaming checkpoint](/wiki/Streaming_checkpoint): checkpoint files are missing or corrupted, or the query was changed in a way that the checkpoint does not allow. There are two ways forward. The query can be restarted from the same checkpoint once the cause is removed, for example by reverting an incompatible code change, which keeps its offsets and state. Or it can be started over with a new checkpoint and an explicit starting position, which discards state and restarts batch ids from 0, so sinks and downstream consumers have to be prepared for gaps or duplicates.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="misc" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/additional-information.md" title="Structured Streaming: Miscellaneous Notes (docs/streaming/additional-information.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Why does a query fail to restart from its checkpoint?
+
+The error class names the cause in most cases. The following are defined in Spark 4.3.0.<Ref name="errors" url="https://github.com/apache/spark/blob/v4.3.0/common/utils/src/main/resources/error/error-conditions.json" title="error-conditions.json (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+| Error class | What it means |
+|---|---|
+| `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE`, `STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE` | The stateful part of the query changed: the new state key or value schema does not match the one in the checkpoint |
+| `STATE_STORE_INVALID_CONFIG_AFTER_RESTART` | A configuration fixed for the checkpoint was changed between restarts; the message says to set the old value or use a new checkpoint |
+| `STATE_STORE_INVALID_VARIABLE_TYPE_CHANGE` | A [transformWithState](/wiki/TransformWithState) state variable changed type between restarts |
+| `CANNOT_LOAD_STATE_STORE` (subclasses such as `CANNOT_READ_DELTA_FILE_NOT_EXISTS`, `CANNOT_READ_MISSING_SNAPSHOT_FILE`, `CANNOT_READ_CHECKPOINT`) | State files that the checkpoint refers to are missing or unreadable |
+| `CHECKPOINT_FILE_CHECKSUM_VERIFICATION_FAILED` | A checkpoint file's size or checksum does not match what was recorded; the file may be corrupted |
+| `STATE_STORE_CHECKPOINT_LOCATION_NOT_EMPTY` | A query starting at batch 0 found an existing checkpoint; use a new location or empty it |
+
+If [asynchronous progress tracking](/wiki/Streaming_query_lag#Ways_to_reduce_lag) was turned off, a restart can fail with `IllegalStateException: batch x doesn't exist`, because progress was not written for every batch. The Spark guide's fix is to turn the feature on again with `asyncProgressTrackingCheckpointIntervalMs` set to 0, run at least two micro-batches, and then turn it off.<Ref name="perf" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/performance-tips.md" title="Structured Streaming Programming Guide: Performance Tips (docs/streaming/performance-tips.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Query fails after a code change
+
+The Spark guide lists which changes a query may go through between restarts from the same checkpoint; the full table is in [Streaming checkpoint](/wiki/Streaming_checkpoint#What_is_safe_to_change_between_restarts%3F). In short, changes to filters, projections, rate limits and some sink settings are allowed, while changes to the number or type of sources and to stateful operations (grouping keys, aggregates, deduplication columns, join type or keys, user state schema) are not, and are likely to fail with unpredictable errors.<Ref name="guide" />
+
+Some configurations are recorded in the checkpoint and cannot change at all: `spark.sql.shuffle.partitions`, `spark.sql.streaming.stateStore.providerClass` and `spark.sql.streaming.multipleWatermarkPolicy`. The Spark notes say to discard the checkpoint and start a new query to change them.<Ref name="misc" />
+
+| Change | Can the query restart from the same checkpoint? |
+|---|---|
+| New `where`, `select` or `maxOffsetsPerTrigger` | Yes<Ref name="guide" /> |
+| New grouping column, aggregate or join key | No; revert or start a new checkpoint<Ref name="guide" /> |
+| Different `spark.sql.shuffle.partitions` | No; the old value is reused from the checkpoint, or a new checkpoint is needed<Ref name="misc" /> |
+| Different state store provider | No<Ref name="misc" /> |
+| transformWithState: state variable added or removed | Yes; with Avro state encoding, value fields can also evolve<Ref name="tws" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/structured-streaming-transform-with-state.md" title="Structured Streaming: transformWithState (docs/streaming/structured-streaming-transform-with-state.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+The schema errors mention `spark.sql.streaming.stateStore.stateSchemaCheck=false`, which skips the check. The same messages warn that running with an incompatible schema can cause non-deterministic behavior.<Ref name="errors" />
+
+## Corrupted or missing checkpoint files
+
+Spark has added several checks and repairs for damaged checkpoints. Defaults are those of Spark 4.3.0.<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+| Setting | Since | Default | What it does |
+|---|---|---|---|
+| `spark.sql.streaming.stateStore.autoSnapshotRepair.enabled` | 4.1.0 | Enabled | When a state snapshot cannot be loaded, skips the bad snapshot and rebuilds state from change files; for RocksDB, needs changelog checkpointing |
+| `spark.sql.streaming.checkpoint.fileChecksum.enabled` | 4.1.0 | `true` | Writes and verifies checksums of checkpoint files; only active when `spark.sql.streaming.stateStore.checkpointFormatVersion` is 2 or higher (the default is 1) |
+| `spark.sql.streaming.verifyCheckpointDirectoryEmptyOnStart` | 4.1.0 | `true` | Requires an empty checkpoint for a new query, so two queries cannot share one |
+| `spark.sql.streaming.checkpoint.verifyMetadataExists.enabled` | 4.2.0 | `true` | Fails if offset or commit logs exist without the `metadata` file, instead of creating a new query id that would duplicate data in exactly-once sinks |
+| `spark.sql.streaming.minBatchesToRetain` | 2.1.1 | 100 | Number of batches kept recoverable; older files are cleaned up |
+
+When the repair settings cannot help, the remaining options are to restore the checkpoint directory from a copy taken when the query was stopped, or to start over. The Spark documentation does not describe editing checkpoint files by hand, apart from the asynchronous progress tracking case above.
+
+### Inspecting the checkpoint
+
+The state data source reads state from a checkpoint in a batch query, and the state metadata source lists its stateful operators and available batch ids. Both are experimental. The metadata exists only for checkpoints written by Spark 4.0 or later.<Ref name="sds" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/structured-streaming-state-data-source.md" title="State Data Source Integration Guide (docs/streaming/structured-streaming-state-data-source.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [State store tuning (Structured Streaming)](</wiki/State_store_tuning_(Structured_Streaming)>).
+
+Each file in `offsets/` starts with a version line and a metadata line, followed by one line per source with that source's offset as JSON.<Ref name="offsetlog" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/checkpointing/OffsetSeqLog.scala" title="OffsetSeqLog.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> For a Kafka source the offset JSON maps each topic to its partitions and offsets, the same form that the `startingOffsets` option accepts.<Ref name="jsonutils" url="https://github.com/apache/spark/blob/v4.3.0/connector/kafka-0-10-sql/src/main/scala/org/apache/spark/sql/kafka010/JsonUtils.scala" title="JsonUtils.scala (Apache Spark v4.3.0, Kafka connector)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="kafka" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/structured-streaming-kafka-integration.md" title="Structured Streaming + Kafka Integration Guide (docs/streaming/structured-streaming-kafka-integration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Starting over with a new checkpoint
+
+A query given a new, empty checkpoint location is a new query. Its sources start from their configured starting position and its state is empty. Its batch ids start again from 0, which the Delta Lake documentation points out for idempotent writers.<Ref name="kafka" /><Ref name="delta" url="https://docs.delta.io/latest/delta-streaming.html" title="Table streaming reads and writes" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />
+
+| Effect | What to do |
+|---|---|
+| Kafka source starts from `startingOffsets` (default `latest`)<Ref name="kafka" /> | Set `startingOffsets` explicitly, for example from the last committed batch in the old offset log |
+| Delta source processes all data in the table, then new commits | Set `startingVersion` or `startingTimestamp` to begin at a later version<Ref name="delta" /> |
+| State is empty | Aggregates, deduplication and joins start from nothing; reprocess history if the result must include it |
+| Batch ids restart from 0 | A `foreachBatch` writer to Delta must use a new `txnAppId`, or its writes are ignored as duplicates<Ref name="delta" /> |
+
+<Warning>A new checkpoint gives up the end-to-end guarantees that the old one provided. Batches that were in flight when the old query stopped can be written twice or not at all, depending on the starting position chosen and on whether the sink deduplicates. See [Exactly-once semantics](/wiki/Exactly-once_semantics).</Warning>
+
+```python
+# Spark 4.3: restart a Kafka ingest with a new checkpoint, at explicit offsets
+(spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "broker:9092")
+    .option("subscribe", "orders")
+    .option("startingOffsets", """{"orders":{"0":182340,"1":179911}}""")
+    .load()
+    .writeStream
+    .option("checkpointLocation", "/checkpoints/orders_bronze_v2")
+    .toTable("orders_bronze"))
+```
+
+## Choosing between the two
+
+| | Restart from the same checkpoint | Start with a new checkpoint |
+|---|---|---|
+| Offsets | Kept; an unfinished batch is run again with the same offsets<Ref name="guide" /> | Chosen again with source options |
+| State | Kept | Empty |
+| Batch ids | Continue | Restart from 0 |
+| Allowed query changes | Only those the guide allows<Ref name="guide" /> | Any |
+| Fixed configurations | Kept from the checkpoint<Ref name="misc" /> | Can be changed |
+| Delivery guarantee | Exactly-once with a replayable source and idempotent sink | Depends on the chosen start and the sink |
+
+## See also
+
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [State store](/wiki/State_store)
+- [RocksDB state store](/wiki/RocksDB_state_store)
+- [Reading from Kafka with Structured Streaming](/wiki/Reading_from_Kafka_with_Structured_Streaming)
+- [Streaming writes to Delta Lake](/wiki/Streaming_writes_to_Delta_Lake)
+- [Flink checkpoint and savepoint](/wiki/Flink_checkpoint_and_savepoint)
+
+## References
+
+<References />
