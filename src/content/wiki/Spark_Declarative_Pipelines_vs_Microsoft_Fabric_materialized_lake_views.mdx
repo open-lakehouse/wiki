@@ -1,0 +1,79 @@
+---
+title: Spark Declarative Pipelines vs Microsoft Fabric materialized lake views
+description: A comparison of Spark Declarative Pipelines and Microsoft Fabric materialized lake views, which both declare Spark-computed tables and refresh them in dependency order. SDP is open source and runs on any Spark deployment; materialized lake views are a Fabric lakehouse feature.
+categories: [Pipelines and orchestration, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide and, at tag v4.3.0 of apache/spark, LICENSE and DatasetManager.scala; and the Microsoft Learn pages "Overview of Materialized Lake Views" (updated 2026-09-30) and "Spark SQL Reference for Materialized Lake Views" (updated 2026-11-19)
+infobox:
+  type: concept
+  field: Declarative data pipelines
+  key_parts: Declared tables refreshed in dependency order; streaming tables versus optimal refresh; constraints versus no expectations
+  related: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Medallion architecture](/wiki/Medallion_architecture), [Delta Lake](/wiki/Delta_Lake)"
+navbox: true
+---
+
+**Spark Declarative Pipelines vs Microsoft Fabric materialized lake views** compares two declarative ways to build tables from Spark queries and keep them up to date. [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) is part of open source [Apache Spark](/wiki/Apache_Spark): a pipeline declares streaming tables and materialized views, and each `spark-pipelines run` updates them in dependency order on whatever Spark deployment runs it.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/declarative-pipelines-programming-guide.md" title="docs/declarative-pipelines-programming-guide.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> A materialized lake view (MLV) is a Microsoft Fabric object defined in Spark SQL or PySpark, persisted as a [Delta Lake](/wiki/Delta_Lake) table in a Fabric lakehouse, and refreshed by Fabric, which tracks the dependencies between views and orders the refreshes.<Ref name="mlv" url="https://learn.microsoft.com/en-us/fabric/data-engineering/materialized-lake-views/overview-materialized-lake-view" title="Overview of Materialized Lake Views" publisher="Microsoft Learn" accessDate="2026-12-15" /> Both are commonly used for the bronze, silver and gold layers of a [medallion architecture](/wiki/Medallion_architecture).
+
+## Differences
+
+| | Spark Declarative Pipelines (Spark 4.3.0) | Fabric materialized lake views |
+|---|---|---|
+| **Type of product** | Open source framework, Apache License 2.0<Ref url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | A feature of Microsoft Fabric lakehouses<Ref name="mlv" /> |
+| **Definition** | Python decorators or SQL: `CREATE STREAMING TABLE`, `CREATE MATERIALIZED VIEW`, `CREATE TEMPORARY VIEW`<Ref name="guide" /> | `CREATE MATERIALIZED LAKE VIEW` in Spark SQL; PySpark authoring is in preview<Ref name="mlv" /><Ref name="sqlref" url="https://learn.microsoft.com/en-us/fabric/data-engineering/materialized-lake-views/create-materialized-lake-view" title="Spark SQL Reference for Materialized Lake Views" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Grouping** | A pipeline: a spec file and a set of source files<Ref name="guide" /> | Views in a lakehouse; dependencies are tracked across lakehouses<Ref name="mlv" /> |
+| **Storage format** | Whatever the target catalog provides; Parquet in Spark's default session catalog<Ref name="guide" /> | Delta tables in the lakehouse<Ref name="mlv" /> |
+| **What starts a refresh** | A `spark-pipelines run`<Ref name="guide" /> | Schedules created in the lakehouse's Manage view, or `REFRESH MATERIALIZED LAKE VIEW`<Ref name="sqlref" /> |
+| **Streaming** | Streaming tables, written by Structured Streaming flows<Ref name="guide" /> | Not a streaming feature; Microsoft points subsecond streaming to Real-Time Intelligence<Ref name="mlv" /> |
+| **Incremental processing** | Streaming tables read only new input; materialized views are recomputed in full on each refresh<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | "Optimal refresh" picks incremental, full or skip; incremental needs Delta change data feed on the sources<Ref name="mlv" /> |
+| **Data quality rules** | None in open source SDP 4.3.0; see [Expectations (Spark Declarative Pipelines)](</wiki/Expectations_(Spark_Declarative_Pipelines)>)<Ref name="init" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/__init__.py" title="python/pyspark/pipelines/__init__.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | `CONSTRAINT name CHECK (...) ON MISMATCH DROP` or `FAIL`; the default is `FAIL`<Ref name="sqlref" /> |
+| **Change data capture** | [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>), SCD type 1 and 2<Ref name="guide" /> | `REFRESH_HINT ... UNIQUE (...)` for incremental handling of updates and deletes, in preview<Ref name="sqlref" /> |
+| **File ingestion** | Any Spark source, read in the dataset's query<Ref name="guide" /> | `USING OneLake_Files` for CSV and Parquet files in OneLake<Ref name="sqlref" /> |
+| **Lineage and monitoring** | Flow status messages streamed to the CLI<Ref name="guide" /> | Lineage view, run history, and system tables under `_mlv_system`<Ref name="mlv" /> |
+| **Writes into the tables** | Only the pipeline's flows; dataset code must not write<Ref name="guide" /> | No `INSERT`, `UPDATE` or `DELETE` against a view<Ref name="sqlref" /> |
+| **Documented SQL limits** | `PIVOT` is not supported<Ref name="guide" /> | No time travel, no user-defined functions, no temporary views as sources in the defining query<Ref name="sqlref" /> |
+
+## How each one works
+
+An SDP run registers all of a pipeline's definitions, builds its [dataflow graph](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>), creates or evolves each table, and runs the flows in dependency order. The pipeline's definition lives in files, so it can be versioned and run on any Spark 4.1 or later deployment that `spark-submit` supports.<Ref name="guide" />
+
+A materialized lake view's definition is stored by Fabric when the `CREATE` statement runs, and the result is written as a Delta table that any Fabric engine can query with the lakehouse's permissions.<Ref name="mlv" /> Fabric derives the refresh order from the definitions. Microsoft's reference advises against orchestrating refreshes from a notebook and points to the lakehouse's lineage view and scheduled refresh, which refresh views in dependency order and retry transient failures.<Ref name="sqlref" />
+
+## Refresh
+
+SDP refreshes every dataset in the pipeline on a default run, or only those named with `--refresh` and `--full-refresh`.<Ref name="guide" /> The way a dataset is refreshed follows from its type, chosen by the author: a [streaming table](/wiki/Streaming_table) processes new input, and a materialized view is truncated and recomputed.<Ref name="dsm" /> See [Streaming table vs materialized view](/wiki/Streaming_table_vs_materialized_view).
+
+Fabric chooses the refresh strategy per view. Its decision engine detects source changes through [Change data feed](/wiki/Change_data_feed); without change data feed enabled on the source tables, it chooses only between a full refresh and skipping the refresh.<Ref name="mlv" /> `REFRESH MATERIALIZED LAKE VIEW name FULL` reprocesses on demand.<Ref name="sqlref" />
+
+## Example
+
+A silver table that drops rows with a non-positive quantity, in each system. SDP 4.3.0 has no constraint syntax, so the rule is a filter in the query:
+
+```sql
+-- Spark Declarative Pipelines
+CREATE MATERIALIZED VIEW silver_orders
+AS SELECT * FROM bronze_orders
+WHERE quantity > 0;
+```
+
+```sql
+-- Microsoft Fabric
+CREATE MATERIALIZED LAKE VIEW silver.orders
+(
+    CONSTRAINT valid_quantity CHECK (quantity > 0) ON MISMATCH DROP
+)
+AS SELECT * FROM bronze.orders;
+```
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Medallion architecture](/wiki/Medallion_architecture)
+- [Spark Declarative Pipelines vs Snowflake Dynamic Tables](/wiki/Spark_Declarative_Pipelines_vs_Snowflake_Dynamic_Tables)
+- [Spark Declarative Pipelines vs Lakeflow Declarative Pipelines](/wiki/Spark_Declarative_Pipelines_vs_Lakeflow_Declarative_Pipelines)
+- [Expectations (Spark Declarative Pipelines)](</wiki/Expectations_(Spark_Declarative_Pipelines)>)
+- [Delta Lake](/wiki/Delta_Lake)
+
+## References
+
+<References />

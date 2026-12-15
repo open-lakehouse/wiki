@@ -1,0 +1,105 @@
+---
+title: Bitemporal table
+description: A bitemporal table records two timelines for each row, when a fact was true in the world (valid time, often an effective date) and when the table recorded it (transaction time, often a load date), so it can answer both what was true at a time and what was known at a time.
+categories: [Concepts, Glossary terms]
+verified:
+  date: "2026-12-15"
+  against: Martin Fowler's "Bitemporal History" (2021); the MariaDB documentation pages "Bitemporal Tables" and "Application-Time Periods"; the SQL Server documentation page "Temporal Tables" (updated 2026-10-19); the Spark 4.3.0 Declarative Pipelines programming guide, the SCD type 2 section of the guide on the master branch (SPARK-58570), and python/pyspark/pipelines/api.py at tag v4.3.0; the Apache Iceberg 1.12.0 Spark queries and procedures documentation; and a dry run of the example with spark-pipelines from PySpark 4.3.0
+infobox:
+  type: concept
+  also_known_as: Bitemporal history, bitemporal data
+  field: Data modeling, data warehousing
+  key_parts: Valid time (application time, effective date), transaction time (system time, load date), two intervals per row
+  related: "[Slowly changing dimension](/wiki/Slowly_changing_dimension), [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>), [Time travel (SQL)](</wiki/Time_travel_(SQL)>)"
+navbox: true
+---
+
+A **bitemporal table** is a table that records two timelines for each row: **valid time**, when a fact was true in the world, and **transaction time**, when the table recorded it. Martin Fowler describes the two as actual history, what history should be given perfect information, and record history, how knowledge of that history changed.<Ref name="fowler" url="https://martinfowler.com/articles/bitemporal-history.html" title="Bitemporal History" author="Martin Fowler" date="2021-04-07" accessDate="2026-12-15" /> With both, a table answers "what was the customer's address on 1 March?" and also "what did the table say the address was on 1 March, before the correction arrived?". A [slowly changing dimension](/wiki/Slowly_changing_dimension) of type 2 usually keeps only one of these timelines.
+
+## Valid time and transaction time
+
+| | Valid time | Transaction time |
+|---|---|---|
+| Question it answers | When did it happen? | When did it land in the table? |
+| Common column names | `effective_date`, `valid_from` / `valid_to` | `load_date`, `loaded_at`, `recorded_at` |
+| Who sets it | The source or the business, as data | The system, at write time |
+| Can be changed later | Yes, by a correction for a past period | No; it only grows |
+| SQL database term | Application-time period<Ref name="mdbapp" url="https://mariadb.com/docs/server/reference/sql-structure/temporal-tables/application-time-periods" title="Application-Time Periods" publisher="MariaDB documentation" accessDate="2026-12-15" /> | System-versioning, `SYSTEM_TIME`<Ref name="mssql" url="https://learn.microsoft.com/en-us/sql/relational-databases/tables/temporal-tables" title="Temporal Tables" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+
+The two differ whenever data arrives late or is corrected. A customer moves on 1 March, and the change reaches the warehouse on 10 March: the valid time starts on 1 March, the transaction time on 10 March. Fowler's reason for keeping both is that communication is neither perfect nor instantaneous, so the record of history differs from history itself.<Ref name="fowler" />
+
+Some databases have both built in. MariaDB defines bitemporal tables as tables that use versioning at both the system and application-time period levels, declared with `PERIOD FOR` an application-time period and `PERIOD FOR system_time` plus `WITH SYSTEM VERSIONING`.<Ref name="mdbbi" url="https://mariadb.com/docs/server/reference/sql-structure/temporal-tables/bitemporal-tables" title="Bitemporal Tables" publisher="MariaDB documentation" accessDate="2026-12-15" /> SQL Server's temporal tables are system-versioned: the database engine sets the period columns from the transaction's start time on every insert, update and delete, and keeps old row versions in a history table.<Ref name="mssql" />
+
+## SCD type 2 vs bitemporal
+
+A type 2 slowly changing dimension adds a row for each change, bounded by an effective date and an expiration date. That is one timeline. Which one it is depends on what fills the dates:
+
+| | SCD type 2 on effective dates | SCD type 2 on load dates | Bitemporal table |
+|---|---|---|---|
+| Rows per key | One per change | One per change | One per change and per correction |
+| Intervals per row | Valid time | Transaction time | Both |
+| "What was true on date D?" | Yes | Only as known at load | Yes |
+| "What did the table say on date D?" | No; late corrections rewrite the history | Yes | Yes |
+| Late or corrected events | Inserted into the history at their effective date | Appended as the newest version | Valid interval split; old version kept with a closed transaction interval |
+
+A type 2 table on effective dates loses the record of what was believed before a correction. A type 2 table on load dates keeps that record but no longer says when each value was true in the world. A bitemporal table keeps two intervals so that neither is lost.
+
+## Bitemporal data with AUTO CDC
+
+[AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) in [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) builds SCD type 2 tables from a change feed, since Spark 4.3.0.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/declarative-pipelines-programming-guide.md" title="docs/declarative-pipelines-programming-guide.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> Its history has one axis: the sequencing expression. `__START_AT` holds the sequence value at which a version became current and `__END_AT` the value at which it stopped, both of the sequencing expression's type, and a late event is placed in the history at the position its sequence value gives it, producing the same history as if the events had arrived in order.<Ref name="scd2doc" url="https://github.com/apache/spark/blob/master/docs/declarative-pipelines-programming-guide.md" title="docs/declarative-pipelines-programming-guide.md (master branch, SCD Type 2 section added in SPARK-58570)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" />
+
+The choice of `sequence_by` therefore decides which timeline the table holds:
+
+- **Sequenced by an effective timestamp** from the source, the target is a valid-time history. A late correction is inserted at its effective time, and the earlier, uncorrected version of the history is not kept in the target.<Ref name="scd2doc" />
+- **Sequenced by a load timestamp or a commit sequence**, the target is a transaction-time history, in arrival order.
+
+One AUTO CDC target does not hold both. A bitemporal record in an SDP pipeline combines a valid-time AUTO CDC target with a record of transaction time kept elsewhere:
+
+- **An append-only change table.** A [streaming table](/wiki/Streaming_table) that ingests every change event with a load timestamp keeps every event and when it arrived, because a streaming table only appends new input.<Ref name="guide" />
+- **Table time travel.** Formats such as [Apache Iceberg](/wiki/Apache_Iceberg) can query a table as of a timestamp with `TIMESTAMP AS OF`, which shows the AUTO CDC target as it was stored at that time.<Ref name="iceq" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="docs/docs/spark-queries.md (Apache Iceberg 1.12.0)" publisher="Apache Iceberg on GitHub" accessDate="2026-12-15" /> Snapshots removed by `expire_snapshots` can no longer be queried this way.<Ref name="icep" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="docs/docs/spark-procedures.md (Apache Iceberg 1.12.0)" publisher="Apache Iceberg on GitHub" accessDate="2026-12-15" />
+
+## Example
+
+A pipeline that keeps both timelines for customer addresses. `customer_changes` is the transaction-time record, with the time each event was loaded; `customer_history` is the valid-time history, sequenced by the source's effective timestamp. The target must be in a catalog whose format supports row-level operations, such as Iceberg.<Ref name="guide" />
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+from pyspark.sql import functions as F
+
+@dp.table
+def customer_changes() -> DataFrame:
+    return (
+        spark.readStream.format("json")
+        .schema("customer_id INT, city STRING, effective_at TIMESTAMP, op STRING")
+        .load("/data/customer_changes")
+        .select("*", F.current_timestamp().alias("loaded_at"))
+    )
+
+dp.create_streaming_table("customer_history")
+
+dp.create_auto_cdc_flow(
+    target="customer_history",
+    source="customer_changes",
+    keys=["customer_id"],
+    sequence_by="effective_at",
+    apply_as_deletes="op = 'DELETE'",
+    except_column_list=["op"],
+    stored_as_scd_type=2,
+    track_history_column_list=["city"],
+)
+```
+
+`track_history_column_list` limits new versions to changes of `city`; the other columns, including `loaded_at`, are not tracked.<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> The valid address on a date comes from `customer_history`, with `__START_AT <= date` and `__END_AT` after the date or null.<Ref name="scd2doc" /> What was known at a load time comes from `customer_changes`, filtered on `loaded_at`, or from time travel on `customer_history`.
+
+## See also
+
+- [Slowly changing dimension](/wiki/Slowly_changing_dimension)
+- [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)
+- [Change data capture](/wiki/Change_data_capture)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Streaming table](/wiki/Streaming_table)
+
+## References
+
+<References />

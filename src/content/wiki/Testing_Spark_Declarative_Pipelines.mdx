@@ -13,7 +13,11 @@ infobox:
 navbox: true
 ---
 
-**Testing Spark Declarative Pipelines** means checking a [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) project before it runs on production data. Open source SDP has no test command of its own, so a test setup is built from three pieces: `spark-pipelines dry-run`, which validates the whole graph without reading or writing data; unit tests of the transformation logic with PySpark's DataFrame assertions; and a run of the real pipeline on small test datasets, using a separate spec file.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> These map onto the integration and unit levels of [data pipeline testing](/wiki/Data_pipeline_testing). Data quality rules on each record, known as [expectations](</wiki/Expectations_(Spark_Declarative_Pipelines)>), are a Databricks feature and not part of open source SDP.
+**Testing Spark Declarative Pipelines** means checking a [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) project before it runs on production data. Open source SDP has no test command or data quality rules of its own, so an SDP pipeline is tested with three pieces: `spark-pipelines dry-run`, which validates the whole graph without reading or writing data; unit tests of the transformation logic with PySpark's DataFrame assertions; and a run of the real pipeline on small test datasets, using a separate spec file.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-10" /><Ref name="cli" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/cli.py" title="python/pyspark/pipelines/cli.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> These map onto the integration and unit levels of [data pipeline testing](/wiki/Data_pipeline_testing). Data quality rules on each record, known as [expectations](</wiki/Expectations_(Spark_Declarative_Pipelines)>), are a Databricks feature and not part of open source SDP.
+
+## How to test an SDP pipeline
+
+The three pieces catch different errors, and a project usually runs them in this order, followed by checks on the output:
 
 | Check | What it catches | Needs data | Needs a Spark server |
 |---|---|---|---|
@@ -22,13 +26,13 @@ navbox: true
 | Test run | Wrong results across the graph, schema and write problems | Small files or tables | Yes |
 | Output checks | Wrong data after a test or real run | The run's output | Yes |
 
-## Dry run
+## Validating the graph with a dry run
 
-`spark-pipelines dry-run` registers the source files, resolves every flow and validates the graph, then stops. It catches syntax errors in Python or SQL, analysis errors such as a reference to a table or column that does not exist, and graph errors such as cyclic dependencies.<Ref name="guide" /> On the server, a dry run calls the same resolution as a real run and then reports completion, without materializing tables or running flows.<Ref name="exec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelineExecution.scala" title="PipelineExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Because the Python files are executed during registration, a dry run also catches top-level Python errors and blocked session changes such as `spark.conf.set`.<Ref name="cli" /><Ref name="block" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/block_session_mutations.py" title="python/pyspark/pipelines/block_session_mutations.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+`spark-pipelines dry-run` registers the source files, resolves every flow and validates the graph, then stops. It catches syntax errors in Python or SQL, analysis errors such as a reference to a table or column that does not exist, and graph errors such as cyclic dependencies (see [Dependency cycles in Spark Declarative Pipelines](/wiki/Dependency_cycles_in_Spark_Declarative_Pipelines)).<Ref name="guide" /> On the server, a dry run calls the same resolution as a real run and then reports completion, without materializing tables or running flows.<Ref name="exec" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/PipelineExecution.scala" title="PipelineExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" /> Because the Python files are executed during registration, a dry run also catches top-level Python errors and blocked session changes such as `spark.conf.set`.<Ref name="cli" /><Ref name="block" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/block_session_mutations.py" title="python/pyspark/pipelines/block_session_mutations.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
 
 A dry run still needs a Spark Connect server and the catalogs and source tables the pipeline refers to, because analysis looks them up. It does not catch errors that appear only when data is read, such as a failed cast or a runtime assertion. It also misses some dependency problems: in Spark 4.2 and 4.3, a flow that applies an eagerly analyzed operator such as `withColumn` to another pipeline dataset can lose its dependency on that dataset on later runs, and the open issue SPARK-62332 notes that a dry run does not detect this.<Ref url="https://issues.apache.org/jira/browse/SPARK-62332" title="SPARK-62332: Transform the relation of a pipeline flow when the flow is analyzed" publisher="Apache Software Foundation JIRA" accessDate="2026-12-10" /> A dry run exits with a non-zero status when the graph is invalid, so it can gate a merge in continuous integration (CI). See [Dry run (pipelines)](</wiki/Dry_run_(pipelines)>) for how this compares with other tools.
 
-## Unit tests of transformation logic
+## Unit testing transformation logic
 
 A dataset's query function is called by SDP during planning and runs, and the guide asks that it contain only the code that defines the dataset.<Ref name="guide" /> Logic that needs testing is therefore easiest to test when it lives in a plain function that takes and returns DataFrames, in a module of its own:
 
@@ -76,9 +80,9 @@ def test_customer_totals():
 
 SQL datasets have no function to call. Their query can be tested by running the `SELECT` part against test tables with `spark.sql`, or covered by a test run.
 
-## Test runs with a separate spec
+## Running the pipeline on test data
 
-`--spec` selects the spec file for a run, so a project can keep a second spec for tests next to the production one.<Ref name="guide" /> The test spec reuses the same `libraries` but writes to its own database and storage, and passes test-only settings through `configuration`, which the CLI applies to the session.<Ref name="cli" />
+`--spec` selects the spec file for a run, so a project can keep a second spec for tests next to the production one.<Ref name="guide" /> The test spec reuses the same `libraries` but writes to its own database and storage, and passes test-only settings through `configuration`, which the CLI applies to the session; see [Parameterizing Spark Declarative Pipelines](/wiki/Parameterizing_Spark_Declarative_Pipelines).<Ref name="cli" />
 
 ```yaml
 # spark-pipeline.test.yml
@@ -114,9 +118,9 @@ spark-pipelines run --spec spark-pipeline.test.yml --remote sc://localhost:15002
 
 `--full-refresh-all` makes each test run start from empty tables and checkpoints, so results do not depend on an earlier run.<Ref name="guide" /> Test datasets for a streaming table are files or tables that the source reads; a directory of a few JSON files is enough for a file source, and adding a file between two runs tests the incremental path.
 
-## Checking the output
+## Data quality tests on the output
 
-After a test run, the tables are ordinary tables in the test database, and a test can query them with any Spark client and compare them with expected results using `assertDataFrameEqual` or plain assertions. The same queries, run after production runs, become data tests in the sense of [data quality checks](/wiki/Data_quality_checks); tools such as [Great Expectations](/wiki/Great_Expectations) can be used for that step outside the pipeline.
+After a test run, the tables are ordinary tables in the test database, and a test can query them with any Spark client and compare them with expected results using `assertDataFrameEqual` or plain assertions. The same queries, run after production runs, become data tests in the sense of [data quality checks](/wiki/Data_quality_checks); tools such as [Great Expectations](/wiki/Great_Expectations) can be used for that step outside the pipeline. Open source SDP 4.3.0 has no [expectations](</wiki/Expectations_(Spark_Declarative_Pipelines)>), the per-dataset data quality rules of Databricks' Lakeflow pipelines,<Ref name="init" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/__init__.py" title="python/pyspark/pipelines/__init__.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> so rules that must hold on every run are either checked this way or written as filters in the dataset's query.
 
 ## See also
 
@@ -125,6 +129,8 @@ After a test run, the tables are ordinary tables in the test database, and a tes
 - [Error handling in Spark Declarative Pipelines](/wiki/Error_handling_in_Spark_Declarative_Pipelines)
 - [Spark Declarative Pipelines quickstart](/wiki/Spark_Declarative_Pipelines_quickstart)
 - [Expectations (Spark Declarative Pipelines)](</wiki/Expectations_(Spark_Declarative_Pipelines)>)
+- [Parameterizing Spark Declarative Pipelines](/wiki/Parameterizing_Spark_Declarative_Pipelines)
+- [Dependency cycles in Spark Declarative Pipelines](/wiki/Dependency_cycles_in_Spark_Declarative_Pipelines)
 
 ## References
 

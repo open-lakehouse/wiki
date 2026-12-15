@@ -1,0 +1,99 @@
+---
+title: Spark Declarative Pipelines vs hand-written Spark jobs
+description: A comparison of Spark Declarative Pipelines with hand-written Spark batch and Structured Streaming jobs. In SDP the code returns DataFrames and Spark decides order, checkpoints and table creation; in a hand-written job the code reads, writes and manages that state itself.
+categories: [Pipelines and orchestration, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide and Structured Streaming guide (docs/streaming at tag v4.3.0); at tag v4.3.0 of apache/spark, python/pyspark/pipelines/api.py, cli.py, SystemMetadata.scala, TriggeredGraphExecution.scala, GraphValidations.scala and SQLConf.scala; and local runs of spark-pipelines with PySpark 4.3.0
+infobox:
+  type: concept
+  field: Data pipelines on Apache Spark
+  key_parts: Who writes the data, who orders the steps, who owns checkpoints, what code is allowed
+  related: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Structured Streaming](/wiki/Structured_Streaming), [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)"
+navbox: true
+---
+
+**Spark Declarative Pipelines vs hand-written Spark jobs** compares two ways to build a data pipeline on [Apache Spark](/wiki/Apache_Spark). In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), each function or SQL statement returns the query for one dataset, and Spark works out the order of the datasets, creates the tables, places the streaming checkpoints and retries failed flows.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/declarative-pipelines-programming-guide.md" title="docs/declarative-pipelines-programming-guide.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> In a hand-written job, the code calls `write`, `saveAsTable` or `writeStream` itself, chooses each checkpoint location, and runs the steps in the order it is written. SDP is used for pipelines that are a graph of tables; a hand-written job keeps control of each read and write, including actions that SDP does not allow in dataset code.
+
+## Differences
+
+| | SDP (Spark 4.3.0) | Hand-written Spark job |
+|---|---|---|
+| **What the code returns** | A `DataFrame` per dataset; SDP does the write<Ref name="guide" /> | Nothing in particular; the code performs the writes |
+| **Order of steps** | Inferred from the tables each query reads; independent flows run in parallel<Ref name="guide" /> | The order of the statements, or of the jobs in an orchestrator |
+| **Table creation and schema changes** | SDP creates each table and evolves its schema on later runs<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | `CREATE TABLE`, `ALTER TABLE` or writer options in the code |
+| **Streaming checkpoints** | One per flow, under `storage/_checkpoints/` in the directory named by the spec<Ref name="sysmeta" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/SystemMetadata.scala" title="SystemMetadata.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | A `checkpointLocation` option set on each query<Ref name="ss" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="docs/streaming/apis-on-dataframes-and-datasets.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> |
+| **Streaming trigger** | `AvailableNow`: each run processes the available data and stops<Ref name="trig" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecution.scala" title="TriggeredGraphExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | Any trigger, including processing-time triggers for queries that keep running<Ref name="ss" /> |
+| **Retries** | Per flow, `spark.sql.pipelines.maxFlowRetryAttempts`, default 2<Ref name="conf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | Spark task retries, plus whatever the code or the scheduler adds |
+| **Rebuilding a table** | `spark-pipelines run --full-refresh name` clears data and checkpoints and recomputes<Ref name="guide" /> | Drop or truncate the table and delete the checkpoint by hand |
+| **Validation without data** | `spark-pipelines dry-run` catches syntax, analysis and graph errors, such as cycles<Ref name="guide" /> | None built in |
+| **Actions in the code** | Not allowed in dataset code: `collect()`, `count()`, `toPandas()`, `save()`, `saveAsTable()`, `start()`, `toTable()`<Ref name="guide" /> | Allowed |
+| **SQL features** | `PIVOT` is not supported in pipeline SQL<Ref name="guide" /> | Full Spark SQL |
+| **Writes to systems outside the catalog** | Sinks, streaming and Python only, append only<Ref name="guide" /> | Any writer, including `foreachBatch`<Ref name="ss" /> |
+| **How it is launched** | `spark-pipelines run`, built on `spark-submit`<Ref name="guide" /> | `spark-submit`, a notebook, or any Spark session |
+
+## How each one works
+
+A hand-written job is imperative. A batch job reads with `spark.read`, transforms, and writes with `df.write`; a streaming job calls `writeStream` with a checkpoint location, which stores the offsets processed and the running aggregates so that a restarted query continues where it stopped.<Ref name="ss" /> If one table feeds another, the job or its scheduler must run the steps in the right order, and every checkpoint path is chosen and kept by the author.
+
+An SDP pipeline is declarative. Python functions decorated with `@dp.table` or `@dp.materialized_view`, and SQL `CREATE STREAMING TABLE` or `CREATE MATERIALIZED VIEW` statements, describe each dataset. When a run starts, SDP evaluates the definitions, builds the [dataflow graph](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>), and runs each flow when its inputs are ready.<Ref name="guide" /> SDP evaluates definition code several times during planning, so dataset functions should hold only the code that defines the dataset.<Ref name="guide" />
+
+The same two-step job, written both ways:
+
+```python
+# Hand-written: the job writes, orders and checkpoints each step.
+raw = spark.readStream.format("json").schema("id INT, state STRING").load("/data/orders")
+(raw.writeStream
+    .option("checkpointLocation", "/chk/raw_orders")
+    .trigger(availableNow=True)
+    .toTable("raw_orders")
+    .awaitTermination())
+
+spark.table("raw_orders").groupBy("state").count() \
+    .write.mode("overwrite").saveAsTable("orders_by_state")
+```
+
+```python
+# SDP: each function returns a DataFrame; SDP orders, writes and checkpoints.
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+
+@dp.table
+def raw_orders() -> DataFrame:
+    return spark.readStream.format("json").schema("id INT, state STRING").load("/data/orders")
+
+@dp.materialized_view
+def orders_by_state() -> DataFrame:
+    return spark.table("raw_orders").groupBy("state").count()
+```
+
+Since Spark 4.2, SDP injects the `spark` session into each pipeline file, so the second example does not create one.<Ref name="guide" />
+
+## When to use SDP
+
+SDP fits when a pipeline is a set of tables, some streaming and some batch, that depend on each other, and when the same order, checkpoint layout and refresh rules should hold for all of them. Its incremental logic comes from [streaming tables](/wiki/Streaming_table), and [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) replaces hand-written `MERGE` code for change feeds.<Ref name="guide" />
+
+A hand-written job fits work that SDP does not express. Dataset code cannot collect results to the driver or save files itself; a table can be written by several flows only if all of them are streaming flows;<Ref name="valid" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphValidations.scala" title="GraphValidations.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> and streaming queries in SDP stop when the available data is processed rather than running continuously.<Ref name="trig" /> Work that needs one of these, such as a long-running streaming query or a `foreachBatch` writer, stays a hand-written job. The steps for moving an existing job are in [Migrating Structured Streaming jobs to Spark Declarative Pipelines](/wiki/Migrating_Structured_Streaming_jobs_to_Spark_Declarative_Pipelines).
+
+## Choosing between them
+
+| Question | Points to SDP | Points to a hand-written job |
+|---|---|---|
+| Is the output a graph of tables in a catalog? | Yes | Not necessarily |
+| Does the code need actions such as `collect()` or custom writes? | No | Yes |
+| Should streaming queries run without stopping? | No (SDP 4.3.0 runs are triggered) | Yes |
+| Should checkpoint paths and table DDL be managed for the author? | Yes | No |
+| Should a pipeline be checked without touching data? | `dry-run` is available | Needs custom tests |
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)
+- [Migrating Structured Streaming jobs to Spark Declarative Pipelines](/wiki/Migrating_Structured_Streaming_jobs_to_Spark_Declarative_Pipelines)
+- [Spark Declarative Pipelines vs Apache Airflow](/wiki/Spark_Declarative_Pipelines_vs_Apache_Airflow)
+- [Streaming table vs materialized view](/wiki/Streaming_table_vs_materialized_view)
+
+## References
+
+<References />

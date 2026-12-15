@@ -1,0 +1,75 @@
+---
+title: Spark Declarative Pipelines vs Apache Airflow
+description: A comparison of Spark Declarative Pipelines and Apache Airflow. SDP defines the datasets of one Spark pipeline and runs their flows inside Spark; Airflow schedules and orchestrates tasks of any kind, and can run an SDP pipeline as one of them.
+categories: [Pipelines and orchestration, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide and, at tag v4.3.0 of apache/spark, python/pyspark/pipelines/cli.py, TriggeredGraphExecution.scala and SQLConf.scala; the Airflow 3.4.0 documentation (index, architecture overview, backfill) and release notes; and the SparkPipelinesOperator, its hook and the changelog of apache-airflow-providers-apache-spark 6.4.0
+infobox:
+  type: concept
+  field: Data pipelines and orchestration
+  key_parts: Dataset graph inside Spark versus task graph across systems; no scheduler in SDP; SparkPipelinesOperator
+  related: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Apache Airflow](/wiki/Apache_Airflow), [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)"
+navbox: true
+---
+
+**Spark Declarative Pipelines vs Apache Airflow** compares two tools that both build a dependency graph, but of different things. [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) builds a graph of the datasets in one pipeline from their queries and runs the flows that fill them inside [Apache Spark](/wiki/Apache_Spark); [Apache Airflow](/wiki/Apache_Airflow) builds a graph of tasks, written as Python code, and schedules and monitors them across any systems.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/declarative-pipelines-programming-guide.md" title="docs/declarative-pipelines-programming-guide.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="afindex" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/index.html" title="What is Airflow? (Airflow 3.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> SDP has no scheduler: each `spark-pipelines run` processes the data available and ends, so something outside it decides when runs happen. Airflow can be that scheduler, and its Spark provider includes an operator that runs an SDP pipeline as a task.<Ref name="op" url="https://github.com/apache/airflow/blob/providers-apache-spark/6.4.0/providers/apache/spark/src/airflow/providers/apache/spark/operators/spark_pipelines.py" title="operators/spark_pipelines.py (apache-airflow-providers-apache-spark 6.4.0)" publisher="Apache Airflow on GitHub" accessDate="2026-12-15" />
+
+## Differences
+
+| | Spark Declarative Pipelines (Spark 4.3.0) | Apache Airflow (3.4.0) |
+|---|---|---|
+| **What it is** | A framework in Apache Spark for defining datasets and the flows that fill them<Ref name="guide" /> | A platform for developing, scheduling and monitoring workflows<Ref name="afindex" /> |
+| **License** | Apache License 2.0, as part of Apache Spark<Ref url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | Apache License 2.0<Ref url="https://github.com/apache/airflow/blob/3.4.0/LICENSE" title="LICENSE (tag 3.4.0)" publisher="Apache Airflow on GitHub" accessDate="2026-12-15" /> |
+| **Node of the graph** | A dataset (streaming table, materialized view, temporary view) or a sink, plus the flows that write it<Ref name="guide" /> | A task: fetching data, running analysis, triggering other systems, or anything else<Ref name="afarch" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/overview.html" title="Architecture Overview (Airflow 3.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **How dependencies are found** | Inferred from the tables each query reads<Ref name="guide" /> | Declared between tasks in the Dag code<Ref name="afarch" /> |
+| **Who does the data work** | Spark itself; every flow is a Spark batch or streaming query<Ref name="guide" /> | Whatever system each task calls; Airflow describes itself as agnostic to what it runs<Ref name="afarch" /> |
+| **Scheduling** | None; a run starts when `spark-pipelines run` is called<Ref name="guide" /> | Built-in scheduler, which triggers scheduled workflows and submits tasks to the executor<Ref name="afarch" /> |
+| **Streaming** | Streaming tables run as Structured Streaming queries with the `AvailableNow` trigger, which processes what is available and stops<Ref name="trig" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecution.scala" title="TriggeredGraphExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | Described as a platform for orchestrating batch workflows<Ref name="afindex" /> |
+| **Backfill** | No date-range backfill; `--full-refresh` recomputes datasets from their sources<Ref name="guide" /> | `airflow backfill create` creates Dag runs for a range of past dates<Ref name="afbackfill" url="https://airflow.apache.org/docs/apache-airflow/3.4.0/core-concepts/backfill.html" title="Backfill (Airflow 3.4.0 documentation)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Retries** | Per flow inside a run; `spark.sql.pipelines.maxFlowRetryAttempts` defaults to 2<Ref name="conf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | Per task; a backfill can also rerun failed or completed past runs<Ref name="afbackfill" /> |
+| **State it keeps** | Streaming checkpoints in the spec's `storage` directory, and the tables in the catalog<Ref name="guide" /> | A metadata database, usually PostgreSQL or MySQL, with the state of tasks, Dags and variables<Ref name="afarch" /> |
+| **Running services** | None between runs; a run needs a Spark deployment or a [Spark Connect](/wiki/Spark_Connect) server<Ref name="guide" /> | Scheduler, Dag processor, API server and metadata database<Ref name="afarch" /> |
+| **Validation without running** | `spark-pipelines dry-run` resolves the graph without reading or writing data<Ref name="guide" /> | The Dag processor parses Dag files and stores them in the metadata database<Ref name="afarch" /> |
+
+## How each one works
+
+An SDP pipeline is a set of Python and SQL files plus a YAML spec. A run registers every dataset and flow, resolves the graph, checks it for errors such as cycles, and executes the flows in dependency order, several at a time.<Ref name="guide" /> The unit of work is a dataset: the pipeline does not describe steps, only what each table should contain. See [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines).
+
+An Airflow workflow is a Dag (directed acyclic graph) of tasks. The scheduler decides when a Dag runs, from a time schedule or from events such as an update to an [asset](/wiki/Airflow_assets), and hands its tasks to an executor in the order the Dag declares.<Ref name="afarch" /> Airflow records the state of every run and task in its metadata database, so a failed task can be retried or a past period rerun.<Ref name="afarch" /><Ref name="afbackfill" />
+
+## When each is used
+
+SDP is used when the work is a set of tables computed with Spark and the question is how to keep them up to date: which ones depend on which, what is incremental, where checkpoints go. It covers one pipeline and one engine.
+
+Airflow is used when work spans systems or needs a schedule: running a Spark pipeline after a file lands, then a [dbt](/wiki/Dbt) build, then a notification, with retries and a history of runs per date. Airflow does not compute dataset dependencies from queries; each task's position in the graph is written in the Dag.<Ref name="afarch" />
+
+## Using them together
+
+The `apache-airflow-providers-apache-spark` package added a `SparkPipelinesOperator` in version 5.6.0.<Ref name="chlog" url="https://github.com/apache/airflow/blob/providers-apache-spark/6.4.0/providers/apache/spark/docs/changelog.rst" title="Changelog (apache-airflow-providers-apache-spark 6.4.0)" publisher="Apache Airflow on GitHub" accessDate="2026-12-15" /> The operator wraps the `spark-pipelines` command: it takes a `pipeline_spec` path, a `pipeline_command` of `run` or `dry-run`, Spark configuration and a Spark connection, and it can pass [OpenLineage](/wiki/OpenLineage) parent job information to Spark.<Ref name="op" /><Ref name="hook" url="https://github.com/apache/airflow/blob/providers-apache-spark/6.4.0/providers/apache/spark/src/airflow/providers/apache/spark/hooks/spark_pipelines.py" title="hooks/spark_pipelines.py (apache-airflow-providers-apache-spark 6.4.0)" publisher="Apache Airflow on GitHub" accessDate="2026-12-15" />
+
+```python
+from airflow.providers.apache.spark.operators.spark_pipelines import SparkPipelinesOperator
+
+refresh_sales = SparkPipelinesOperator(
+    task_id="refresh_sales",
+    pipeline_spec="/opt/pipelines/sales/spark-pipeline.yml",
+    pipeline_command="run",
+    conn_id="spark_default",
+)
+```
+
+In this split, Airflow owns the schedule, the run history and the steps before and after the pipeline, and SDP owns the order of flows inside the pipeline, the checkpoints and the incremental logic. Scheduling choices for SDP are covered in [Scheduling and backfills in Spark Declarative Pipelines](/wiki/Scheduling_and_backfills_in_Spark_Declarative_Pipelines).
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Apache Airflow](/wiki/Apache_Airflow)
+- [Scheduling and backfills in Spark Declarative Pipelines](/wiki/Scheduling_and_backfills_in_Spark_Declarative_Pipelines)
+- [Spark Declarative Pipelines vs dbt](/wiki/Spark_Declarative_Pipelines_vs_dbt)
+- [Spark Declarative Pipelines vs hand-written Spark jobs](/wiki/Spark_Declarative_Pipelines_vs_hand-written_Spark_jobs)
+- [Backfill](/wiki/Backfill)
+
+## References
+
+<References />
