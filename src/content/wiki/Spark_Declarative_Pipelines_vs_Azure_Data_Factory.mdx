@@ -1,0 +1,91 @@
+---
+title: Spark Declarative Pipelines vs Azure Data Factory
+description: A comparison of Spark Declarative Pipelines, the open source framework in Apache Spark that builds tables from declared queries, and Azure Data Factory, Microsoft's managed service for orchestrating data movement and transformation activities.
+categories: [Pipelines and orchestration, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide and the Spark 4.1.0 release notes; the Microsoft Learn Azure Data Factory pages "Introduction to Azure Data Factory" (updated 2026-11-26), "Pipelines and activities" (updated 2026-08-04), "Integration runtime" (updated 2026-11-26), "Mapping data flows" (updated 2026-12-11), "Pipeline execution and triggers" (updated 2026-08-05) and "Plan to manage costs for Azure Data Factory" (updated 2026-11-26)
+infobox:
+  type: concept
+  field: Data pipelines, data integration
+  key_parts: Dataset graph in Spark vs activity orchestration; mapping data flows on managed Spark; integration runtimes
+  related: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines), [DAG (orchestration)](</wiki/DAG_(orchestration)>)"
+navbox: true
+---
+
+**Spark Declarative Pipelines vs Azure Data Factory** compares [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), the open source framework in [Apache Spark](/wiki/Apache_Spark) that builds tables from declared queries, with [Azure Data Factory](/wiki/Azure_Data_Factory) (ADF), Microsoft's managed cloud service for ETL, ELT and data integration workflows.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="intro" url="https://learn.microsoft.com/en-us/azure/data-factory/introduction" title="Introduction to Azure Data Factory" publisher="Microsoft Learn" accessDate="2026-12-15" /> They work at different layers. An SDP pipeline is a graph of datasets that Spark computes; an ADF pipeline is a graph of activities, such as copying data, running a visually designed data flow, or dispatching a job to external compute, that ADF schedules and monitors.<Ref name="guide" /><Ref name="activities" url="https://learn.microsoft.com/en-us/azure/data-factory/concepts-pipelines-activities" title="Pipelines and activities in Azure Data Factory and Azure Synapse Analytics" publisher="Microsoft Learn" accessDate="2026-12-15" /> The question "Lakeflow vs ADF" is, at the engine level, a question about SDP: Lakeflow pipelines are the [Databricks](/wiki/Databricks) product built on SDP, compared in [Spark Declarative Pipelines vs Lakeflow Declarative Pipelines](/wiki/Spark_Declarative_Pipelines_vs_Lakeflow_Declarative_Pipelines).
+
+## Comparison
+
+| | Spark Declarative Pipelines (Spark 4.3.0) | Azure Data Factory |
+|---|---|---|
+| **What it is** | A declarative framework in Apache Spark for batch and streaming pipelines<Ref name="guide" /> | A managed cloud service for data-driven workflows that move and transform data<Ref name="intro" /> |
+| **License** | Apache License 2.0, as part of Apache Spark | A paid Azure service, billed by consumption<Ref name="cost" url="https://learn.microsoft.com/en-us/azure/data-factory/plan-manage-costs" title="Plan to manage costs for Azure Data Factory" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Unit of definition** | A dataset (streaming table, materialized view, temporary view) or sink, defined in SQL or Python<Ref name="guide" /> | An activity in a pipeline: data movement, data transformation or control<Ref name="activities" /> |
+| **Dependencies** | Inferred from the tables each query reads<Ref name="guide" /> | Declared per activity in `dependsOn`, with the conditions Succeeded, Failed, Skipped or Completed<Ref name="activities" /> |
+| **Definition format** | A YAML spec file plus SQL and Python files<Ref name="guide" /> | JSON pipeline, activity, dataset and linked service definitions, usually edited in Data Factory Studio<Ref name="activities" /> |
+| **Where transforms run** | The Spark application that runs the pipeline<Ref name="guide" /> | Mapping data flows on ADF-managed Spark clusters, or external compute such as Azure Databricks, HDInsight, Azure SQL or Azure Functions<Ref name="activities" /> |
+| **Data movement** | Spark reads and writes through its data sources and catalogs | The Copy activity, with built-in connectors between source and sink stores<Ref name="activities" /> |
+| **Streaming** | Streaming tables and sinks on [Structured Streaming](/wiki/Structured_Streaming)<Ref name="guide" /> | Pipelines run on triggers: schedule, tumbling window, and storage or custom events<Ref name="triggers" url="https://learn.microsoft.com/en-us/azure/data-factory/concepts-pipeline-execution-triggers" title="Pipeline execution and triggers in Azure Data Factory and Azure Synapse Analytics" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Incremental input** | Streaming checkpoints record what was read<Ref name="guide" /> | Tumbling window triggers keep state and pass window start and end times to the pipeline;<Ref name="triggers" /> data flow sources with change capture keep a checkpoint, keyed by the Data Flow activity<Ref name="dfact" url="https://learn.microsoft.com/en-us/azure/data-factory/control-flow-execute-data-flow-activity" title="Data Flow activity in Azure Data Factory and Azure Synapse Analytics" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Control flow** | None; a run computes the graph in dependency order<Ref name="guide" /> | ForEach, If Condition, Until, Wait, Execute Pipeline, Web and other control activities<Ref name="activities" /> |
+| **Retries** | Spark handles retries of the pipeline's flows<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Per-activity `retry` policy, default 0, and `retryIntervalInSeconds`, default 30<Ref name="activities" /> |
+| **Network reach** | Wherever the Spark cluster can connect | Azure, self-hosted and Azure-SSIS integration runtimes, including a self-hosted runtime inside a private network<Ref name="ir" url="https://learn.microsoft.com/en-us/azure/data-factory/concepts-integration-runtime" title="Integration runtime in Azure Data Factory and Azure Synapse" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Billing** | No charge for the software; the cost is the cluster it runs on | Meters for orchestration activity runs, Data Integration Unit hours for copies, and vCore hours for data flows<Ref name="cost" /> |
+
+## How each one works
+
+An SDP pipeline is made of **flows** that write into **datasets**. When the pipeline runs, SDP analyzes the dependencies between datasets and flows, decides the order of execution, and runs independent parts in parallel inside one Spark application, started with `spark-pipelines run`.<Ref name="guide" /> SDP was added in Apache Spark 4.1.0.<Ref name="r410" />
+
+An ADF factory is made of **pipelines**, **activities**, **datasets**, **linked services**, **data flows** and **integration runtimes**. A linked service holds the connection to a data store or compute service, a dataset names data in that store, and an activity is a step that reads or writes datasets. Activities without dependencies on each other might run in parallel.<Ref name="intro" /><Ref name="activities" /> A pipeline definition is JSON:<Ref name="activities" />
+
+```json
+{
+  "name": "CopyThenTransform",
+  "properties": {
+    "activities": [
+      { "name": "CopyRaw", "type": "Copy", "typeProperties": {} },
+      {
+        "name": "Transform",
+        "type": "ExecuteDataFlow",
+        "typeProperties": {},
+        "dependsOn": [
+          { "activity": "CopyRaw", "dependencyConditions": ["Succeeded"] }
+        ]
+      }
+    ]
+  }
+}
+```
+
+In the SDP version of the same pipeline, the order comes from the queries: a materialized view that reads `raw_orders` runs after the flow that fills `raw_orders` from the existing table `orders_source`.<Ref name="guide" />
+
+```sql
+CREATE STREAMING TABLE raw_orders AS
+SELECT * FROM STREAM orders_source;
+
+CREATE MATERIALIZED VIEW orders_by_day AS
+SELECT order_date, count(*) AS orders FROM raw_orders GROUP BY order_date;
+```
+
+## Mapping data flows and Spark
+
+ADF's own transformation feature, **mapping data flows**, is visually designed and needs no code. ADF translates each data flow into a job that runs on a scaled-out Apache Spark cluster that ADF manages and starts and stops as needed; the compute is set in the properties of the Azure integration runtime that runs the Data Flow activity.<Ref name="dataflows" url="https://learn.microsoft.com/en-us/azure/data-factory/concepts-data-flow-overview" title="Mapping data flows in Azure Data Factory" publisher="Microsoft Learn" accessDate="2026-12-15" /><Ref name="ir" /> Data flows are thus a second path to Spark, in which ADF generates and runs the Spark work and the author never writes Spark code. In SDP, the author writes the Spark SQL or PySpark directly and chooses where Spark runs.<Ref name="guide" />
+
+## Using them together
+
+The two can be combined, because ADF orchestrates and SDP transforms. An ADF pipeline can copy data from a source system into storage with a Copy activity and then dispatch a transformation activity to external Spark compute, such as Azure Databricks Notebook, Jar and Python activities or the HDInsight Spark activity.<Ref name="activities" /> Microsoft's documentation describes Data Factory in Microsoft Fabric as the next generation of ADF and offers an upgrade path from ADF to it.<Ref name="intro" />
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Spark Declarative Pipelines vs Lakeflow Declarative Pipelines](/wiki/Spark_Declarative_Pipelines_vs_Lakeflow_Declarative_Pipelines)
+- [Spark Declarative Pipelines vs AWS Glue](/wiki/Spark_Declarative_Pipelines_vs_AWS_Glue)
+- [Spark Declarative Pipelines vs Google Cloud Dataflow](/wiki/Spark_Declarative_Pipelines_vs_Google_Cloud_Dataflow)
+- [Spark Declarative Pipelines vs SSIS](/wiki/Spark_Declarative_Pipelines_vs_SSIS)
+- [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines)
+- [Comparison of data pipeline tools](/wiki/Comparison_of_data_pipeline_tools)
+
+## References
+
+<References />

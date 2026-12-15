@@ -1,0 +1,125 @@
+---
+title: File ingestion from object storage
+description: File ingestion from object storage is the pattern of loading files that land in a bucket, such as Amazon S3, Azure Data Lake Storage or Google Cloud Storage, into tables, usually with a streaming file source that tracks which files were already read.
+categories: [Concepts, Pipelines and orchestration, Object storage, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Structured Streaming programming guide (APIs on DataFrames and Datasets), the cloud integration guide and the Declarative Pipelines programming guide of Spark 4.3.0; the Amazon S3 ListObjectsV2 API reference; the Apache Iceberg 1.12.0 Spark Structured Streaming page; the Delta Lake table streaming page; and the Databricks Auto Loader overview
+infobox:
+  type: concept
+  also_known_as: Cloud file ingestion, S3 ingestion
+  field: Data engineering
+  key_parts: Landing prefix, file discovery, record of processed files, schema, target table
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) file source, [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) streaming tables, Databricks Auto Loader"
+  related: "[Data ingestion](/wiki/Data_ingestion), [File listing on object storage](/wiki/File_listing_on_object_storage), [Object storage](/wiki/Object_storage)"
+navbox: true
+---
+
+**File ingestion from object storage** is the pattern of loading data files that land under a prefix of a bucket, in [object storage](/wiki/Object_storage) such as Amazon S3, Azure Data Lake Storage (ADLS) or Google Cloud Storage (GCS), into tables, and then transforming them. The usual tool is a streaming file source: it finds files it has not read yet, records them in a checkpoint, and appends their rows to a raw table, so that each file is processed once even across restarts.<Ref name="ss" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> In [Apache Spark](/wiki/Apache_Spark), this is the [Structured Streaming](/wiki/Structured_Streaming) file source, used directly or through a streaming table in [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines). The main costs are discovering new files, which on object storage means listing keys, and keeping the schema of the files stable. This is one of the batch and incremental patterns described in [Data ingestion](/wiki/Data_ingestion).
+
+## How it works
+
+A file ingestion pipeline has four parts:
+
+| Part | What it does |
+|---|---|
+| Landing prefix | A path such as `s3a://bucket/landing/orders/` where producers write files |
+| File discovery | Finding files that arrived since the last run, by listing the prefix or from storage event notifications |
+| Progress record | The set of files already processed, kept in a [streaming checkpoint](/wiki/Streaming_checkpoint) |
+| Target table | A raw table, often the bronze layer of a [medallion architecture](/wiki/Medallion_architecture), in a format such as [Apache Iceberg](/wiki/Apache_Iceberg) or [Delta Lake](/wiki/Delta_Lake) |
+
+The Structured Streaming file source reads files written to a directory as a stream. It processes them in order of modification time, and supports text, CSV, JSON, ORC and Parquet. Files must be placed in the directory atomically.<Ref name="ss" /> On object stores this condition holds without extra work: Spark's cloud integration guide notes that an object appears only once it is completely written, so producers can write straight into the monitored path rather than writing elsewhere and renaming.<Ref name="cloud" url="https://spark.apache.org/docs/4.3.0/cloud-integration.html" title="Integration with Cloud Infrastructures (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Spark reaches S3 through the `s3a` connector, ADLS Gen2 through `abfs` and GCS through `gs`, from the `spark-hadoop-cloud` module.<Ref name="cloud" />
+
+## Structured Streaming file source options
+
+These options of the file source in Spark 4.3.0 control how much is read and what happens to the files afterwards:<Ref name="ss" />
+
+| Option | Default | Effect |
+|---|---|---|
+| `maxFilesPerTrigger` | No limit | Maximum number of new files per micro-batch |
+| `maxBytesPerTrigger` | No limit | Maximum total size of new files per micro-batch; cannot be set together with `maxFilesPerTrigger` |
+| `latestFirst` | `false` | Process the newest files first, for a large backlog |
+| `fileNameOnly` | `false` | Treat files as the same if their file names match, whatever the full path |
+| `maxFileAge` | 1 week | Ignore files older than this, measured from the newest file; all files count in the first batch |
+| `maxCachedFiles` | 10000 | Files kept from one listing for later batches |
+| `cleanSource` | `off` | `archive` (with `sourceArchiveDir`) or `delete` processed files |
+
+The guide notes that archiving or deleting completed files adds work to each micro-batch, but reduces the cost of listing the source; both are best effort, and a failure to clean up does not fail the query.<Ref name="ss" />
+
+With the Available-now trigger, a query processes all files available when it starts, in one or more micro-batches limited by `maxFilesPerTrigger` or `maxBytesPerTrigger`, and then stops.<Ref name="ss" /> This lets a scheduled job ingest incrementally without running all the time; see [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>).
+
+```python
+(spark.readStream
+    .schema("order_id BIGINT, customer_id BIGINT, amount DOUBLE, ts TIMESTAMP")
+    .option("maxFilesPerTrigger", 500)
+    .json("s3a://example-bucket/landing/orders/")
+    .writeStream
+    .option("checkpointLocation", "s3a://example-bucket/checkpoints/raw_orders")
+    .trigger(availableNow=True)
+    .toTable("raw_orders"))
+```
+
+`DataStreamWriter.toTable()` writes the stream into a catalog table.<Ref name="ss" /> For an Iceberg target, the table must exist before the stream starts.<Ref name="iceberg" url="https://iceberg.apache.org/docs/latest/spark-structured-streaming/" title="Spark Structured Streaming (Apache Iceberg 1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## With Spark Declarative Pipelines
+
+In [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), a function decorated with `@dp.table` that returns a streaming DataFrame defines a [streaming table](/wiki/Streaming_table). SDP keeps the stream's checkpoint in the pipeline's `storage` directory, so the pipeline code has no checkpoint path.<Ref name="sdp" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The programming guide's own example ingests a directory of JSON files this way, with an explicit schema.<Ref name="sdp" /> A downstream [materialized view](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>) then transforms the raw table:
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+from pyspark.sql.functions import col, sum as sum_
+
+@dp.table
+def raw_orders() -> DataFrame:
+    return (
+        spark.readStream
+        .schema("order_id BIGINT, customer_id BIGINT, amount DOUBLE, ts TIMESTAMP")
+        .option("maxFilesPerTrigger", 500)
+        .json("s3a://example-bucket/landing/orders/")
+    )
+
+@dp.materialized_view
+def revenue_by_customer() -> DataFrame:
+    return (
+        spark.table("raw_orders")
+        .groupBy("customer_id")
+        .agg(sum_(col("amount")).alias("revenue"))
+    )
+```
+
+On each `spark-pipelines run`, the streaming table reads only files that arrived since the previous run, and the materialized view is refreshed from the table.<Ref name="sdp" /> To write to Iceberg tables, the pipeline spec's `catalog` points at an Iceberg catalog; see [Spark Declarative Pipelines with Apache Iceberg](/wiki/Spark_Declarative_Pipelines_with_Apache_Iceberg).
+
+## Cost of finding new files
+
+The file source finds new files by listing the input path; it keeps up to `maxCachedFiles` from a listing to avoid listing again for every batch.<Ref name="ss" /> On S3, a ListObjectsV2 request returns at most 1,000 keys, and longer results are read page by page with a continuation token, so listing a prefix with many files takes many requests.<Ref name="list" url="https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html" title="ListObjectsV2" publisher="Amazon Web Services" accessDate="2026-12-15" /> Spark's cloud integration guide warns that the time to scan for new files grows with the number of files under the path, not with the number of new ones.<Ref name="cloud" /> Common ways to keep listings short are `cleanSource`, to move processed files out of the path, and `maxFileAge`. See [File listing on object storage](/wiki/File_listing_on_object_storage) and the [Amazon S3 consistency model](/wiki/Amazon_S3_consistency_model) for what a listing returns after a write.
+
+The alternative to listing is event notification: the object store sends an event for each new object, and the ingestion tool reads the events instead of listing. Databricks Auto Loader, the `cloudFiles` source on the Databricks platform, offers both a directory listing mode, its default, and a file notification mode; it stores the metadata of discovered files in RocksDB inside the checkpoint.<Ref name="al" url="https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/" title="What is Auto Loader?" publisher="Databricks documentation" accessDate="2026-12-15" />
+
+## Schema
+
+By default, a streaming file source needs an explicit schema, so that the query keeps one schema across failures; setting `spark.sql.streaming.schemaInference` to `true` turns inference back on for ad hoc use.<Ref name="ss" /> Directories named `key=value` are discovered as partition columns, but the partition layout must exist when the query starts and must not change.<Ref name="ss" />
+
+Changes in the files' schema, such as a new field, are therefore handled outside the open source file source: by changing the declared schema and the target table together. See [Schema evolution](/wiki/Schema_evolution). Auto Loader on Databricks infers schemas, detects schema drift and can rescue data that does not match the schema.<Ref name="al" />
+
+## Checkpoints on object storage
+
+The streaming checkpoint can live on the same object store as the data. Spark's guide notes that the default checkpoint file manager expects a fast, atomic rename, which S3 does not provide; with the S3A connector on Hadoop 3.3.1 or later, setting `spark.sql.streaming.checkpointFileManagerClass` to `org.apache.spark.internal.io.cloud.AbortableStreamBasedCheckpointFileManager` avoids the rename.<Ref name="cloud" /> See [Atomic rename and object storage](/wiki/Atomic_rename_and_object_storage).
+
+## Target tables
+
+Writing the ingested rows into a table format, rather than as more plain files, gives later readers a list of the table's files without listing the bucket. Delta Lake states that its transaction log gives exactly-once processing for streaming writes, even with other writers on the same table.<Ref name="delta" url="https://docs.delta.io/delta-streaming/" title="Table streaming reads and writes" publisher="Delta Lake" accessDate="2026-12-15" /> Iceberg commits each micro-batch in `append` or `complete` mode; its documentation recommends expiring old snapshots and compacting small data files on tables written by streams, because frequent commits create many snapshots and small files.<Ref name="iceberg" /> See [Small files problem](/wiki/Small_files_problem) and [Iceberg Structured Streaming source and sink](/wiki/Iceberg_Structured_Streaming_source_and_sink).
+
+## See also
+
+- [Data ingestion](/wiki/Data_ingestion)
+- [File listing on object storage](/wiki/File_listing_on_object_storage)
+- [Streaming checkpoint](/wiki/Streaming_checkpoint)
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Scaling Python ETL](/wiki/Scaling_Python_ETL)
+- [Comparison of data pipeline tools](/wiki/Comparison_of_data_pipeline_tools)
+- [Object storage](/wiki/Object_storage)
+
+## References
+
+<References />

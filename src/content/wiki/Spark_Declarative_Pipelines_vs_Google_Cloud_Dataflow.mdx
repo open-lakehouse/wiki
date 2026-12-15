@@ -1,0 +1,94 @@
+---
+title: Spark Declarative Pipelines vs Google Cloud Dataflow
+description: A comparison of Spark Declarative Pipelines, the open source pipeline framework in Apache Spark, and Google Cloud Dataflow, the managed Google Cloud service that runs Apache Beam pipelines for batch and stream processing.
+categories: [Pipelines and orchestration, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide and the Spark 4.1.0 release notes; the Apache Beam overview, basics, Spark runner and capability matrix pages; and the Google Cloud Dataflow pages "Dataflow overview", "Use Streaming Engine for streaming jobs" and "Set Dataflow pipeline options"
+infobox:
+  type: concept
+  field: Data pipelines, stream processing
+  key_parts: Dataset declarations on Spark vs Beam transform graphs on a runner; streaming checkpoints vs Beam windows, watermarks and triggers
+  related: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Structured Streaming](/wiki/Structured_Streaming), [Stream processing](/wiki/Stream_processing)"
+navbox: true
+---
+
+**Spark Declarative Pipelines vs Google Cloud Dataflow** compares [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP), the open source framework in [Apache Spark](/wiki/Apache_Spark) for declaring the tables a batch or streaming pipeline produces, with [Google Cloud Dataflow](/wiki/Google_Cloud_Dataflow), the Google Cloud service for batch and stream processing that runs [Apache Beam](/wiki/Apache_Beam) pipelines.<Ref name="guide" url="https://spark.apache.org/docs/4.3.0/declarative-pipelines-programming-guide.html" title="Spark Declarative Pipelines Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="df" url="https://docs.cloud.google.com/dataflow/docs/overview" title="Dataflow overview" publisher="Google Cloud" accessDate="2026-12-15" /> The open source counterpart of Dataflow is Beam, a programming model, while the counterpart of SDP is Spark, an engine: a Beam pipeline is written once and run on a chosen runner, of which Dataflow is one, and an SDP pipeline runs on Spark. The question "Lakeflow vs Dataflow" is, at the engine level, a question about SDP: Lakeflow pipelines are the [Databricks](/wiki/Databricks) product built on SDP, compared in [Spark Declarative Pipelines vs Lakeflow Declarative Pipelines](/wiki/Spark_Declarative_Pipelines_vs_Lakeflow_Declarative_Pipelines).
+
+## Comparison
+
+| | Spark Declarative Pipelines (Spark 4.3.0) | Google Cloud Dataflow |
+|---|---|---|
+| **What it is** | A declarative framework in Apache Spark for batch and streaming pipelines<Ref name="guide" /> | A managed service for unified stream and batch processing<Ref name="df" /> |
+| **Open source part** | All of it: SDP is part of Apache Spark, under the Apache License 2.0 | The Apache Beam SDKs and model; Dataflow itself is a Google Cloud service<Ref name="df" /> |
+| **Programming model** | Datasets (streaming tables, materialized views, temporary views) defined by SQL or Python queries<Ref name="guide" /> | A Beam pipeline: a graph of transforms (`PTransform`) over data sets or streams (`PCollection`)<Ref name="basics" url="https://beam.apache.org/documentation/basics/" title="Basics of the Beam model" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| **Languages** | SQL and Python<Ref name="guide" /> | Beam SDKs for Java, Python and Go<Ref name="df" /> |
+| **Dependencies** | Inferred from the tables each query reads<Ref name="guide" /> | Given by how transforms are applied to collections in the pipeline graph<Ref name="basics" /> |
+| **Output** | Tables in a Spark catalog, and sinks<Ref name="guide" /> | Whatever the pipeline's write transforms produce |
+| **Batch and streaming** | Materialized views are batch; streaming tables use [Structured Streaming](/wiki/Structured_Streaming)<Ref name="guide" /> | The same programming model for batch and streaming<Ref name="df" /> |
+| **Run modes** | `spark-pipelines run` runs the pipeline and monitors it until it completes<Ref name="guide" /> | Batch jobs and streaming jobs<Ref name="df" /> |
+| **Processing guarantee** | Those of Structured Streaming for the sources and sinks used; see [Exactly-once semantics](/wiki/Exactly-once_semantics) | Exactly-once by default; an at-least-once mode for pipelines that tolerate duplicates<Ref name="df" /> |
+| **Where it runs** | Any cluster manager that `spark-submit` supports, or a Spark Connect server<Ref name="guide" /> | Worker VMs managed by Dataflow; for streaming, Streaming Engine moves execution into the Dataflow service backend<Ref name="se" url="https://docs.cloud.google.com/dataflow/docs/streaming-engine" title="Use Streaming Engine for streaming jobs" publisher="Google Cloud" accessDate="2026-12-15" /> |
+| **Scaling** | Set by the Spark deployment | Autoscaling adds or removes worker VMs<Ref name="df" /> |
+| **Reusable jobs** | A pipeline project with a spec file<Ref name="guide" /> | Templates that run predefined pipelines<Ref name="df" /> |
+| **Billing** | No charge for the software; the cost is the cluster it runs on | Billed for the compute resources a job uses, such as worker CPU and memory and, for Streaming Engine, Streaming Engine Compute Units<Ref name="df" /><Ref name="se" /> |
+
+## Beam, runners and Spark
+
+Apache Beam is an open source, unified model for defining batch and streaming data-parallel pipelines.<Ref name="beam" url="https://beam.apache.org/get-started/beam-overview/" title="Apache Beam Overview" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A runner executes a Beam pipeline on a particular engine. The Beam project lists the Direct Runner, the Apache Flink Runner, the Apache Spark Runner, the Google Cloud Dataflow Runner and the Hazelcast Jet Runner, and a capability matrix shows which parts of the model each runner supports.<Ref name="beam" /><Ref name="matrix" url="https://beam.apache.org/documentation/runners/capability-matrix/" title="Beam Capability Matrix" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+Beam can therefore run on Spark, but not through SDP, and with limits. The Beam Spark runner supports Spark's 3.2.x branch. Its legacy runner, built on RDDs and DStreams, handles batch and streaming for JVM languages; a runner built on Spark Datasets is experimental and batch only; and Python and Go pipelines need the portable runner, which does not yet support streaming.<Ref name="sparkrunner" url="https://beam.apache.org/documentation/runners/spark/" title="Apache Spark Runner" publisher="Apache Software Foundation" accessDate="2026-12-15" /> SDP was added in Apache Spark 4.1.0.<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## How pipelines are written
+
+A Beam pipeline is code that builds a transform graph and submits it to a runner. On Dataflow, the runner and project are pipeline options:<Ref name="opts" url="https://docs.cloud.google.com/dataflow/docs/guides/setting-pipeline-options" title="Set Dataflow pipeline options" publisher="Google Cloud" accessDate="2026-12-15" />
+
+```python
+import apache_beam as beam
+from apache_beam.options.pipeline_options import PipelineOptions
+
+options = PipelineOptions(
+    runner="DataflowRunner",
+    project="my-project-id",
+    temp_location="gs://my-bucket/temp",
+    region="us-central1",
+)
+
+with beam.Pipeline(options=options) as pipeline:
+    (
+        pipeline
+        | beam.io.ReadFromText("gs://my-bucket/orders/*.csv")
+        | beam.Map(lambda line: (line.split(",")[0], 1))
+        | beam.CombinePerKey(sum)
+        | beam.io.WriteToText("gs://my-bucket/out/orders_per_customer")
+    )
+```
+
+An SDP pipeline declares the tables instead, and SDP derives the order of work from the queries. The equivalent aggregate is a materialized view in a SQL file listed in the pipeline's spec:<Ref name="guide" />
+
+```sql
+CREATE MATERIALIZED VIEW orders_per_customer AS
+SELECT customer_id, count(*) AS orders
+FROM orders
+GROUP BY customer_id;
+```
+
+The Beam version says how data moves from step to step and where it is written. The SDP version says what table should exist, and leaves reading, writing and catalog registration to the framework.<Ref name="guide" /> See [Declarative vs imperative pipelines](/wiki/Declarative_vs_imperative_pipelines).
+
+## Streaming models
+
+Beam has its own streaming model. Windowing divides a `PCollection` into windows by the timestamps of its elements, a watermark is an estimate of when all data for a window has arrived, and a trigger decides when to aggregate each window's results.<Ref name="basics" /> In SDP, streaming tables are Structured Streaming queries, so windowing and watermarks are those of Spark's streaming engine; see [Windowing (stream processing)](</wiki/Windowing_(stream_processing)>) and [Watermark](/wiki/Watermark). An SDP streaming table processes only data that arrived since the last run, tracked by a checkpoint in the pipeline's `storage` directory.<Ref name="guide" />
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Apache Flink](/wiki/Apache_Flink)
+- [Spark Declarative Pipelines vs Lakeflow Declarative Pipelines](/wiki/Spark_Declarative_Pipelines_vs_Lakeflow_Declarative_Pipelines)
+- [Spark Declarative Pipelines vs AWS Glue](/wiki/Spark_Declarative_Pipelines_vs_AWS_Glue)
+- [Spark Declarative Pipelines vs Azure Data Factory](/wiki/Spark_Declarative_Pipelines_vs_Azure_Data_Factory)
+- [Comparison of data pipeline tools](/wiki/Comparison_of_data_pipeline_tools)
+
+## References
+
+<References />
