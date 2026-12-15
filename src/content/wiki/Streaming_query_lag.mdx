@@ -1,0 +1,102 @@
+---
+title: Streaming query lag
+description: Streaming query lag is the input that has reached a streaming source but has not yet been processed by the query. In Spark Structured Streaming, lag builds up when data arrives faster than micro-batches process it, and it is measured from each batch's progress report.
+categories: [Concepts, Apache Spark, Pipelines and orchestration]
+verified:
+  date: "2026-12-15"
+  against: docs/streaming/apis-on-dataframes-and-datasets.md, docs/streaming/structured-streaming-kafka-integration.md, docs/streaming/performance-tips.md and docs/web-ui.md at tag v4.3.0 of apache/spark, and progress.scala, KafkaMicroBatchStream.scala and SQLConf.scala at the same tag
+infobox:
+  type: concept
+  also_known_as: Consumer lag, offsets behind latest, processing backlog
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Input rate, processing rate, latest available offset, last processed offset, batch duration
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) progress reports; Kafka source metrics `minOffsetsBehindLatest`, `maxOffsetsBehindLatest`, `avgOffsetsBehindLatest`"
+  related: "[Monitoring Structured Streaming queries](/wiki/Monitoring_Structured_Streaming_queries), [Backpressure](/wiki/Backpressure), [Data SLA](/wiki/Data_SLA)"
+navbox: true
+---
+
+**Streaming query lag** is the input that has reached a streaming source but has not yet been processed by the query, counted in offsets, records or time. In [Apache Spark](/wiki/Apache_Spark) [Structured Streaming](/wiki/Structured_Streaming), lag builds up when data arrives faster than micro-batches process it: the input rate stays above the processing rate, and the gap between the source's latest offset and the last offset the query processed grows.<Ref name="progress" url="https://github.com/apache/spark/blob/v4.3.0/sql/api/src/main/scala/org/apache/spark/sql/streaming/progress.scala" title="progress.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Spark reports both rates and the offsets of every source in each batch's progress report, and the Kafka source adds the minimum, maximum and average number of offsets behind the latest across partitions.<Ref name="kms" url="https://github.com/apache/spark/blob/v4.3.0/connector/kafka-0-10-sql/src/main/scala/org/apache/spark/sql/kafka010/KafkaMicroBatchStream.scala" title="KafkaMicroBatchStream.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## How is streaming lag measured?
+
+Every micro-batch produces a `StreamingQueryProgress` report. For each source it gives the offsets the batch started and ended at, the latest offset available in the source, the number of input rows, and two rates: `inputRowsPerSecond` (the rate data arrives) and `processedRowsPerSecond` (the rate Spark processes it).<Ref name="progress" />
+
+| Signal | Where | What it shows |
+|---|---|---|
+| `inputRowsPerSecond` vs `processedRowsPerSecond` | Progress report, per source and in total | A processing rate that stays below the input rate means the backlog grows<Ref name="progress" /> |
+| `endOffset` vs `latestOffset` | Progress report, per source | How far the last processed position is behind what the source holds<Ref name="progress" /> |
+| `minOffsetsBehindLatest`, `maxOffsetsBehindLatest`, `avgOffsetsBehindLatest` | `metrics` of a Kafka source | Per-partition difference between the latest available offset and the consumed offset, summarized across partitions<Ref name="kms" /> |
+| `batchDuration` and `durationMs` | Progress report | Time per batch and per phase, such as `addBatch`, `getBatch`, `latestOffset`, `queryPlanning` and `walCommit`<Ref name="webui" url="https://github.com/apache/spark/blob/v4.3.0/docs/web-ui.md" title="Web UI: Structured Streaming Tab (docs/web-ui.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| `eventTime.watermark` | Progress report | The [watermark](/wiki/Watermark) used in the batch; the Spark UI plots the gap between batch time and watermark<Ref name="progress" /><Ref name="webui" /> |
+
+The Kafka source code notes that, because of rate limits, the consumed offset of a partition can be smaller than the latest available offset; the offsets-behind metrics measure exactly that difference.<Ref name="kms" />
+
+Lag in time (how old the newest processed event is) is not a field of the report. It can be derived from the event-time statistics (`min`, `max`, `avg` and `watermark`) that a query with an event-time column reports for each batch.<Ref name="progress" />
+
+### Why Kafka consumer-group lag tools do not show it
+
+The Spark Kafka source does not commit any offsets to Kafka, and it creates a unique consumer group id for each query.<Ref name="kafka" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/structured-streaming-kafka-integration.md" title="Structured Streaming + Kafka Integration Guide (docs/streaming/structured-streaming-kafka-integration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The query's position is kept in its [streaming checkpoint](/wiki/Streaming_checkpoint), so lag figures computed from committed [consumer group](/wiki/Kafka_consumer_group) offsets do not describe a Structured Streaming query. The offsets-behind metrics in the progress report do.
+
+## Why does lag build up?
+
+| Cause | How it shows | Source |
+|---|---|---|
+| Batches take longer than the trigger interval | With a processing-time trigger, a batch that misses its interval boundary is followed immediately by the next one; batch duration stays above the interval | <Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Too few tasks read the source | By default the Kafka source maps each topic partition to one Spark partition | <Ref name="kafka" /> |
+| A rate limit caps each batch | `maxOffsetsPerTrigger` limits the offsets per trigger, so the rest of the backlog stays in Kafka | <Ref name="kafka" /> |
+| State grows | State operator metrics (`numRowsTotal`, `memoryUsedBytes`, `commitTimeMs`) rise from batch to batch; see [State store tuning (Structured Streaming)](</wiki/State_store_tuning_(Structured_Streaming)>) | <Ref name="progress" /> |
+| Offset management time | Batches wait for the offset log and commit log to be written; `walCommit` in `durationMs` | <Ref name="perf" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/performance-tips.md" title="Structured Streaming Programming Guide: Performance Tips (docs/streaming/performance-tips.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+### What happens if lag exceeds Kafka retention?
+
+If the offsets a query needs are no longer in Kafka (deleted topics, offsets out of range, or records removed after the retention period), the Kafka source does not reset them and the query sees data loss. The Spark guide describes an extreme case in which a query cannot keep up with Kafka's retention, so the input rows of a batch shrink gradually to zero. With `failOnDataLoss` set to `true` (the default), the query fails in such cases instead.<Ref name="kafka" /> See [Reading from Kafka with Structured Streaming](/wiki/Reading_from_Kafka_with_Structured_Streaming).
+
+## How to monitor lag and throughput
+
+- **Interactively:** `query.lastProgress` returns the last progress report, `query.recentProgress` returns recent ones, and `query.status` says whether a trigger is active and data is being processed.<Ref name="guide" /> Spark keeps 100 progress updates by default (`spark.sql.streaming.numRecentProgressUpdates`).<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (Apache Spark v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+- **Programmatically:** a `StreamingQueryListener` receives every progress report as it is produced.<Ref name="guide" />
+- **In the Spark UI:** the Structured Streaming tab plots input rate, process rate, input rows, batch duration and operation durations for micro-batch queries.<Ref name="webui" />
+- **In a metrics system:** with `spark.sql.streaming.metricsEnabled` set to `true` (default `false`), queries report through Spark's Dropwizard metrics sinks.<Ref name="guide" /><Ref name="sqlconf" />
+
+The page [Monitoring Structured Streaming queries](/wiki/Monitoring_Structured_Streaming_queries) covers these interfaces in more detail.
+
+### Example
+
+The following PySpark code, for Spark 4.3, prints the rates and Kafka lag of the last batch. In Python, `lastProgress` is a dictionary, and it is `None` before the first batch.<Ref name="guide" />
+
+```python
+p = query.lastProgress
+if p is not None:
+    for s in p["sources"]:
+        m = s.get("metrics", {})
+        print(
+            s["description"],
+            s.get("inputRowsPerSecond"),
+            s.get("processedRowsPerSecond"),
+            m.get("maxOffsetsBehindLatest"),
+        )
+```
+
+## Ways to reduce lag
+
+Each option has a cost; which one applies depends on the cause found in the metrics above.
+
+| Option | Effect | Trade-off |
+|---|---|---|
+| More executors or cores | More tasks run at once | Higher cost; see [Sizing a Structured Streaming cluster](/wiki/Sizing_a_Structured_Streaming_cluster) |
+| Kafka `minPartitions` or `maxRecordsPerPartition` | Splits large Kafka partitions into more Spark tasks<Ref name="kafka" /> | The task count is approximate<Ref name="kafka" /> |
+| Raise or remove `maxOffsetsPerTrigger` | Larger batches drain the backlog in fewer batches<Ref name="kafka" /> | Longer batches and more memory per batch |
+| Asynchronous progress tracking | Writes the offset and commit logs in parallel with processing<Ref name="perf" /> | Only for stateless queries with a Kafka sink, and no end-to-end exactly-once guarantee<Ref name="perf" /> |
+| Reduce state | Watermarks or TTL let Spark drop old state | Changes results for late events; see [Late data](/wiki/Late_data) |
+
+## See also
+
+- [Monitoring Structured Streaming queries](/wiki/Monitoring_Structured_Streaming_queries)
+- [Backpressure](/wiki/Backpressure)
+- [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>)
+- [Data SLA](/wiki/Data_SLA)
+- [Data freshness](/wiki/Data_freshness)
+
+## References
+
+<References />
