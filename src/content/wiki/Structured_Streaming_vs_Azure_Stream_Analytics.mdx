@@ -1,0 +1,139 @@
+---
+title: Structured Streaming vs Azure Stream Analytics
+description: Structured Streaming is the open source stream processing engine of Apache Spark, which runs on any Spark cluster; Azure Stream Analytics is a managed Microsoft Azure service that runs streaming jobs written in a SQL dialect and is sized in streaming units.
+categories: [Concepts, Comparisons, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Structured Streaming guides (Overview, APIs on DataFrames and Datasets, Real-time Mode) and cluster overview, and the Microsoft Learn documentation for Azure Stream Analytics (introduction, inputs, outputs, Delta Lake output, time handling, streaming units, windowing, checkpoint and replay, parallelization, IoT Edge, JavaScript UDFs, query language reference, TumblingWindow, event delivery guarantees)
+infobox:
+  type: concept
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Deployment model, query language, time handling, scaling unit, delivery guarantees
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) ([Apache Spark](/wiki/Apache_Spark)), [Azure Stream Analytics](/wiki/Azure_Stream_Analytics) (Microsoft)"
+  related: "[Watermark](/wiki/Watermark), [Windowing (stream processing)](</wiki/Windowing_(stream_processing)>), [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines)"
+navbox: true
+---
+
+**Structured Streaming vs Azure Stream Analytics** compares an open source streaming engine with a managed cloud service. [Structured Streaming](/wiki/Structured_Streaming) is the stream processing engine of [Apache Spark](/wiki/Apache_Spark), programmed with the DataFrame and Dataset API in Scala, Java, Python or R, and runs wherever a Spark cluster runs.<Ref name="ssidx" url="https://spark.apache.org/docs/4.3.0/streaming/index.html" title="Structured Streaming Programming Guide: Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="sparkco" url="https://spark.apache.org/docs/4.3.0/cluster-overview.html" title="Cluster Mode Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> [Azure Stream Analytics](/wiki/Azure_Stream_Analytics) is a fully managed (PaaS) stream processing service on Microsoft Azure, whose jobs are written in a SQL language with temporal extensions and sized in streaming units.<Ref name="asaintro" url="https://learn.microsoft.com/en-us/azure/stream-analytics/stream-analytics-introduction" title="Welcome to Azure Stream Analytics" publisher="Microsoft Learn" accessDate="2026-12-15" /> The main differences are where each runs, how programs are written, and how each handles late and out-of-order events.
+
+## Overview
+
+| | Structured Streaming (Apache Spark 4.3.0) | Azure Stream Analytics |
+|---|---|---|
+| **What it is** | A stream processing engine built on the Spark SQL engine<Ref name="ssidx" /> | A fully managed (PaaS) stream processing service on Azure<Ref name="asaintro" /> |
+| **License** | Apache License 2.0<Ref name="sparkgh" url="https://github.com/apache/spark" title="apache/spark" publisher="GitHub" accessDate="2026-12-15" /> | A Microsoft Azure service, billed by the streaming units consumed<Ref name="asaintro" /> |
+| **Where it runs** | Any Spark cluster: standalone, YARN or Kubernetes<Ref name="sparkco" /> | Azure, Azure IoT Edge devices and Azure Stack<Ref name="asaintro" /><Ref name="asaedge" url="https://learn.microsoft.com/en-us/azure/stream-analytics/stream-analytics-edge" title="Azure Stream Analytics on IoT Edge" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Language** | DataFrame and Dataset API in Scala, Java, Python or R; SQL on temporary views<Ref name="ssidx" /><Ref name="ssapis" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html" title="Structured Streaming: APIs on DataFrames and Datasets (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | A SQL query language that is a subset of T-SQL, with temporal extensions<Ref name="asaql" url="https://learn.microsoft.com/en-us/stream-analytics-query/stream-analytics-query-language-reference" title="Stream Analytics Query Language Reference" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Custom code** | Any code in the API languages, `foreach` and `foreachBatch` sinks<Ref name="ssapis" /> | JavaScript or C# user-defined functions and aggregates, and Azure Machine Learning function calls<Ref name="asaintro" /> |
+| **Scaling unit** | Spark executors and cores of the cluster<Ref name="sparkco" /> | Streaming units (SUs); in the SU V2 model one SU is one streaming node, with 1/3 and 2/3 SU options<Ref name="asasu" url="https://learn.microsoft.com/en-us/azure/stream-analytics/stream-analytics-streaming-unit-consumption" title="Understand and adjust Stream Analytics streaming units" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Engine** | Spark SQL engine, micro-batch by default<Ref name="ssidx" /> | Built on Trill, an in-memory streaming analytics engine from Microsoft Research<Ref name="asaintro" /> |
+
+## How each one runs
+
+Structured Streaming runs a query as a series of small batch jobs by default; the Spark guide gives end-to-end latencies as low as 100 milliseconds for this model, with exactly-once fault tolerance through checkpointing and write-ahead logs.<Ref name="ssidx" /> Since Spark 4.1.0, [real-time mode](</wiki/Real-time_mode_(Structured_Streaming)>) runs long-lived tasks that process each record as it arrives, for a subset of sources, sinks and operators.<Ref name="rtm" url="https://spark.apache.org/docs/4.3.0/streaming/real-time-mode.html" title="Real-time Mode (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Micro-batch vs continuous processing vs real-time mode](/wiki/Micro-batch_vs_continuous_processing_vs_real-time_mode). The user provisions and operates the Spark cluster, or uses a service that does.
+
+An Azure Stream Analytics job consists of inputs, a query and outputs. Microsoft provisions the infrastructure, and the job is created in the Azure portal or with tools such as Visual Studio Code, the Azure CLI, Bicep, Resource Manager templates or Terraform.<Ref name="asaintro" /> The service scales a job across worker nodes, checkpoints each worker's state every few minutes, and after a failure restores state from the last checkpoint and replays a small amount of input.<Ref name="asackpt" url="https://learn.microsoft.com/en-us/azure/stream-analytics/stream-analytics-concepts-checkpoint-replay" title="Checkpoint and replay concepts in Azure Stream Analytics jobs" publisher="Microsoft Learn" accessDate="2026-12-15" /> Throughput scales with input partitions: a job can read and write different partitions in parallel.<Ref name="asapar" url="https://learn.microsoft.com/en-us/azure/stream-analytics/stream-analytics-parallelization" title="Use query parallelization in Azure Stream Analytics" publisher="Microsoft Learn" accessDate="2026-12-15" />
+
+## Inputs and outputs
+
+| | Structured Streaming | Azure Stream Analytics |
+|---|---|---|
+| **Streaming inputs** | File source, Kafka (brokers 0.10.0 or later), plus socket and rate sources for testing<Ref name="ssapis" /> | Azure Event Hubs, Azure IoT Hub, Azure Blob storage, Azure Data Lake Storage Gen2 and Apache Kafka<Ref name="asain" url="https://learn.microsoft.com/en-us/azure/stream-analytics/stream-analytics-define-inputs" title="Stream data as input into Stream Analytics" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Reference (static) data** | Stream-static joins with any batch DataFrame<Ref name="ssapis" /> | Reference data from Azure Blob storage or SQL Database<Ref name="asaintro" /> |
+| **Outputs** | File, Kafka, `foreach`, `foreachBatch`, console and memory sinks<Ref name="ssapis" /> | Including Azure Data Explorer, Azure Functions, Azure Synapse Analytics, Blob storage and Data Lake Storage Gen2, Azure Cosmos DB, Event Hubs, Kafka (preview), Azure Database for PostgreSQL, Power BI, Service Bus and Azure SQL Database<Ref name="asaout" url="https://learn.microsoft.com/en-us/azure/stream-analytics/stream-analytics-define-outputs" title="Outputs from Azure Stream Analytics" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **[Delta Lake](/wiki/Delta_Lake)** | A Delta table as a streaming sink through `writeStream`<Ref name="deltass" url="https://docs.delta.io/delta-streaming/" title="Table streaming reads and writes" publisher="Delta Lake" accessDate="2026-12-15" /> | A native Delta Lake output to Data Lake Storage Gen2, append mode, exactly-once<Ref name="asadelta" url="https://learn.microsoft.com/en-us/azure/stream-analytics/write-to-delta-lake" title="Azure Stream Analytics: Write to a Delta Lake table" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+
+In a [streaming lakehouse](/wiki/Streaming_lakehouse), both can write Delta Lake tables; Structured Streaming can also write other [table formats](/wiki/Open_table_format), such as [Apache Iceberg](/wiki/Apache_Iceberg), through their Spark connectors.<Ref name="icebergss" url="https://iceberg.apache.org/docs/latest/spark-structured-streaming/" title="Spark Structured Streaming" publisher="Apache Software Foundation (Apache Iceberg documentation)" accessDate="2026-12-15" />
+
+## How late and out-of-order data is handled
+
+Both systems use [watermarks](/wiki/Watermark) over [event time](/wiki/Event_time_and_processing_time), but they configure them in different places and treat late records differently.
+
+**Structured Streaming.** A query declares `withWatermark(eventTimeColumn, delayThreshold)`; the watermark is the maximum event time seen minus the delay. Records within the delay are never dropped; records later than that may be dropped once their window's state is cleared, though this is not guaranteed.<Ref name="ssapis" />
+
+**Azure Stream Analytics.** Events use arrival time unless the query names an event-time column with `TIMESTAMP BY`. With event time, the service builds a heuristic watermark for each input partition from two job settings, set on the job's Event ordering page:<Ref name="asatime" url="https://learn.microsoft.com/en-us/azure/stream-analytics/stream-analytics-time-handling" title="Understand time handling in Azure Stream Analytics" publisher="Microsoft Learn" accessDate="2026-12-15" />
+
+| Setting | Default | What it does |
+|---|---|---|
+| Out-of-order tolerance | 0 seconds | The watermark is the largest event time seen minus this window; a larger value delays the first output by that amount<Ref name="asatime" /> |
+| Late arrival tolerance | 5 seconds, up to 20 days | Compares each event's time with its arrival time; also advances the watermark when a partition has no events<Ref name="asatime" /> |
+| Early arrival window | Fixed at 5 minutes | Events whose event time is more than 5 minutes after their arrival time are dropped<Ref name="asatime" /> |
+
+For events outside a tolerance, or with an event time below the watermark, a job can either **drop** them or **adjust** them: the event's `System.Timestamp` is moved to within the tolerance (or to the watermark), while the event-time field itself is not changed.<Ref name="asatime" /> The `TIMESTAMP BY ... OVER` clause creates **substreams**, each with its own watermark, for senders with skewed clocks.<Ref name="asatime" />
+
+| | Structured Streaming | Azure Stream Analytics |
+|---|---|---|
+| **Event time** | A timestamp column named in `withWatermark`<Ref name="ssapis" /> | `TIMESTAMP BY` column; arrival time by default<Ref name="asatime" /> |
+| **Watermark scope** | One global watermark per query; minimum of inputs by default<Ref name="ssapis" /> | Per input partition, or per substream with `OVER`<Ref name="asatime" /> |
+| **Late records** | Dropped once state for their window is cleared<Ref name="ssapis" /> | Dropped or timestamp-adjusted, per job setting<Ref name="asatime" /> |
+| **Window types** | Tumbling, sliding and [session windows](/wiki/Session_window)<Ref name="ssapis" /> | Tumbling, hopping, sliding, session and snapshot, up to 7 days long<Ref name="asawin" url="https://learn.microsoft.com/en-us/azure/stream-analytics/stream-analytics-window-functions" title="Stream Analytics windowing functions" publisher="Microsoft Learn" accessDate="2026-12-15" /><Ref name="asackpt" /> |
+| **Window output** | Per output mode: update, append or complete<Ref name="ssapis" /> | At the end of each window<Ref name="asawin" /> |
+
+## Delivery guarantees
+
+Both systems separate processing guarantees from delivery to the sink. See [Exactly-once semantics](/wiki/Exactly-once_semantics).
+
+| | Structured Streaming | Azure Stream Analytics |
+|---|---|---|
+| **Processing** | Exactly-once (micro-batch and real-time mode)<Ref name="ssidx" /><Ref name="rtm" /> | Exactly-once<Ref name="asadel" url="https://learn.microsoft.com/en-us/stream-analytics-query/event-delivery-guarantees-azure-stream-analytics" title="Event Delivery Guarantees (Azure Stream Analytics)" publisher="Microsoft Learn" accessDate="2026-12-15" /> |
+| **Default delivery** | Depends on the sink: the file sink is exactly-once, Kafka and `foreach` are at-least-once<Ref name="ssapis" /> | At-least-once<Ref name="asadel" /> |
+| **Exactly-once outputs** | File sink; `foreachBatch` with deduplication by batch ID<Ref name="ssapis" /> | Azure Cosmos DB (upsert); Azure SQL with a unique key on a natural key; Azure Table with unique keys<Ref name="asadel" />; Delta Lake<Ref name="asadelta" /> |
+| **State recovery** | From the checkpoint location, which records offsets processed in each trigger and running state<Ref name="ssapis" /> | From internal checkpoints, or by replaying input when a checkpoint cannot be used; input retention must cover the query's window sizes<Ref name="asackpt" /> |
+
+## Example: count per device in 1-minute windows
+
+The Azure Stream Analytics query uses `TIMESTAMP BY` for event time and a `TumblingWindow` in `GROUP BY`; `System.Timestamp()` gives the window end.<Ref name="asawin" /><Ref name="asatumble" url="https://learn.microsoft.com/en-us/stream-analytics-query/tumbling-window-azure-stream-analytics" title="Tumbling Window (Azure Stream Analytics)" publisher="Microsoft Learn" accessDate="2026-12-15" /> The tolerance for late events is a job setting, not part of the query.<Ref name="asatime" />
+
+```sql
+SELECT System.Timestamp() AS WindowEnd, DeviceId, COUNT(*) AS Events
+INTO [output]
+FROM [input] TIMESTAMP BY EventTime
+GROUP BY DeviceId, TumblingWindow(minute, 1)
+```
+
+The same count in PySpark (Spark 4.3.0) declares the lateness tolerance in the query with `withWatermark`, and in append mode writes each window once, after the watermark passes its end.<Ref name="ssapis" />
+
+```python
+from pyspark.sql.functions import window, col
+
+# events: a streaming DataFrame with DeviceId and EventTime (timestamp) columns
+counts = (
+    events.withWatermark("EventTime", "5 seconds")
+    .groupBy(col("DeviceId"), window(col("EventTime"), "1 minute"))
+    .count()
+)
+
+query = (
+    counts.writeStream.outputMode("append")
+    .format("parquet")
+    .option("path", "/data/device_counts")
+    .option("checkpointLocation", "/checkpoints/device_counts")
+    .start()
+)
+```
+
+## Choosing between them
+
+The choice usually follows from constraints outside the query itself:
+
+- **Deployment.** Azure Stream Analytics runs only as an Azure service, on IoT Edge or on Azure Stack, with no cluster to manage.<Ref name="asaintro" /> Structured Streaming runs on any Spark cluster, in any cloud or on premises, and the cluster is operated by the user or a provider.<Ref name="sparkco" />
+- **Language and logic.** Azure Stream Analytics jobs are SQL, extended with JavaScript or C# functions.<Ref name="asaintro" /> Structured Streaming jobs can mix SQL with arbitrary code in four languages, and with stateful APIs such as [transformWithState](/wiki/TransformWithState).<Ref name="ssapis" />
+- **Connectors.** Azure Stream Analytics inputs and outputs are mostly Azure services, plus Kafka.<Ref name="asain" /><Ref name="asaout" /> Structured Streaming's built-in sources are files and Kafka, and other systems are reached through connectors or `foreachBatch`.<Ref name="ssapis" />
+- **Shared engine.** Structured Streaming shares the engine and APIs of Spark batch jobs.<Ref name="ssidx" /> Azure Stream Analytics is built for streaming jobs; its documentation notes that its time policies make it suited to near-real-time processing rather than to processing historical events.<Ref name="asatime" />
+
+## See also
+
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Watermark](/wiki/Watermark)
+- [Windowing (stream processing)](</wiki/Windowing_(stream_processing)>)
+- [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines)
+- [Micro-batch vs continuous processing vs real-time mode](/wiki/Micro-batch_vs_continuous_processing_vs_real-time_mode)
+- [Apache Spark vs Apache Flink](/wiki/Apache_Spark_vs_Apache_Flink)
+- [Structured Streaming vs Kafka Streams](/wiki/Structured_Streaming_vs_Kafka_Streams)
+- [Structured Streaming vs Apache Beam](/wiki/Structured_Streaming_vs_Apache_Beam)
+- [Structured Streaming vs RisingWave](/wiki/Structured_Streaming_vs_RisingWave)
+- [Lakehouse streaming vs event streaming platforms](/wiki/Lakehouse_streaming_vs_event_streaming_platforms)
+
+## References
+
+<References />

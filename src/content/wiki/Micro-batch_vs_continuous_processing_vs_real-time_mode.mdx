@@ -1,0 +1,126 @@
+---
+title: Micro-batch vs continuous processing vs real-time mode
+description: Structured Streaming in Apache Spark has three execution modes. Micro-batch, the default, runs a stream as a series of small batch jobs; continuous processing and real-time mode run long-lived tasks for lower latency, with different guarantees, supported operations and resource needs.
+categories: [Concepts, Comparisons, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: docs/streaming/index.md, getting-started.md, apis-on-dataframes-and-datasets.md, performance-tips.md and real-time-mode.md at tag v4.3.0 of apache/spark, python/pyspark/sql/streaming/readwriter.py at v4.3.0, the Spark 4.1.0 and 4.3.0 release notes, and the spark.apache.org news page
+infobox:
+  type: concept
+  also_known_as: Structured Streaming execution modes; micro-batch vs continuous vs RTM
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Trigger, per-batch scheduling, long-running tasks, checkpoint interval, processing guarantee
+  implementations: "[Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark)"
+  related: "[Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>), [Real-time mode (Structured Streaming)](</wiki/Real-time_mode_(Structured_Streaming)>), [Exactly-once semantics](/wiki/Exactly-once_semantics)"
+navbox: true
+---
+
+**Micro-batch, continuous processing and real-time mode** are the three execution modes of [Structured Streaming](/wiki/Structured_Streaming) in [Apache Spark](/wiki/Apache_Spark), chosen with the query's [trigger](</wiki/Trigger_(Structured_Streaming)>). Micro-batch, the default, runs a stream as a series of small batch jobs and documents end-to-end latency of about 100 milliseconds with exactly-once guarantees; continuous processing, experimental since Spark 2.3, documents about 1 millisecond with at-least-once guarantees for map-like queries only; real-time mode, added in Spark 4.1.0, documents millisecond-scale latency with exactly-once processing for stateless queries and, from Spark 4.3.0, a first set of stateful ones.<Ref name="rtm" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/real-time-mode.md" title="Real-time Mode (docs/streaming/real-time-mode.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="perf" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/performance-tips.md" title="Structured Streaming Programming Guide: Performance Tips (docs/streaming/performance-tips.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The two lower-latency modes run long-lived tasks, one per input partition, that each hold a core while they run, while micro-batch launches short-lived tasks for each batch.<Ref name="perf" /> The query code is the same in all three; only the trigger, and for real-time mode the output mode, changes.<Ref name="rtm" />
+
+The Spark 4.3.0 documentation calls continuous processing legacy and recommends real-time mode for new low-latency workloads.<Ref name="rtm" />
+
+## How each mode works
+
+### Micro-batch
+
+In the micro-batch model, the driver plans each batch and launches a fresh set of short-lived tasks, which read and process a bounded slice of the input; the driver commits progress before planning the next batch. The documentation states that this fixed per-batch planning and task-scheduling overhead sets a floor on end-to-end latency.<Ref name="rtm" /> The Structured Streaming overview puts the resulting latency as low as 100 milliseconds, with exactly-once fault tolerance.<Ref name="ssindex" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/index.md" title="Structured Streaming Programming Guide: Overview (docs/streaming/index.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+Micro-batch is the mode used with no trigger, with a processing-time trigger, and with the available-now trigger. With a processing-time trigger, a batch that finishes early waits for the interval to end, a batch that runs over makes the next one start at once, and no batch starts if no new data has arrived.<Ref name="ssapis" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/apis-on-dataframes-and-datasets.md" title="Structured Streaming Programming Guide: APIs on DataFrames and Datasets (docs/streaming/apis-on-dataframes-and-datasets.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Exactly-once end to end relies on replayable sources and idempotent sinks: the engine records the offset range of each trigger with checkpointing and write-ahead logs.<Ref name="ssgs" url="https://github.com/apache/spark/blob/v4.3.0/docs/streaming/getting-started.md" title="Structured Streaming Programming Guide: Getting Started (docs/streaming/getting-started.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+**Asynchronous progress tracking** lowers micro-batch latency by writing the offset and commit logs in parallel with processing. In its initial version it is limited to stateless queries with the Kafka sink, and end-to-end exactly-once is not supported with it.<Ref name="perf" />
+
+### Continuous processing
+
+Continuous processing is started with a continuous trigger whose argument is a checkpoint interval. It launches long-running tasks that read from sources, process and write to sinks without stopping. It supports only map-like operations (projections such as `select` and `map`, and selections such as `where` and `filter`), all SQL functions except aggregations, `current_timestamp()` and `current_date()`, the Kafka and rate sources, and the Kafka, memory and console sinks.<Ref name="perf" /> Its checkpoints use a format compatible with the micro-batch engine, so a supported query can be restarted with either trigger, and switching to continuous mode gives at-least-once guarantees.<Ref name="perf" />
+
+### Real-time mode
+
+[Real-time mode](</wiki/Real-time_mode_(Structured_Streaming)>) also launches long-running tasks, one per input partition, which stay alive for the length of a long batch. Records flow from source to sink without waiting for a batch boundary, and the documentation puts latency at roughly the time to process and ship one record, often a few milliseconds.<Ref name="rtm" /> The trigger duration (5 minutes by default) is mainly a checkpoint interval: it sets how often the query commits progress, and it can delay batch-scoped work such as advancing the [watermark](/wiki/Watermark).<Ref name="rtm" />
+
+Spark 4.3.0 added stateful queries (streaming aggregation, `dropDuplicates` and Scala and Java `transformWithState`), which run on pipelined shuffles so that producer and consumer stages run at the same time. The 4.3.0 release notes give their end-to-end latency as on the order of 100 milliseconds.<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The 4.1.0 release notes, which introduced the mode, state that stateless latency can drop to single-digit milliseconds.<Ref name="r410" url="https://spark.apache.org/releases/spark-release-4.1.0.html" title="Spark Release 4.1.0" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## Differences
+
+All rows describe Spark 4.3.0.
+
+| | Micro-batch (default) | Continuous processing | Real-time mode |
+|---|---|---|---|
+| **Status** | Default engine<Ref name="ssindex" /> | Experimental since Spark 2.3; described as legacy<Ref name="perf" /><Ref name="rtm" /> | Added in Spark 4.1.0; stateful support from 4.3.0<Ref name="rtm" /> |
+| **Trigger (PySpark)** | None, `processingTime=` or `availableNow=True`<Ref name="pyrw" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/streaming/readwriter.py" title="python/pyspark/sql/streaming/readwriter.py (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | `continuous="1 second"` (checkpoint interval)<Ref name="pyrw" /> | `realTime="5 minutes"` (checkpoint interval)<Ref name="pyrw" /> |
+| **Documented latency** | About 100 ms<Ref name="rtm" /> | About 1 ms<Ref name="rtm" /> | Millisecond-scale; on the order of 100 ms for stateful queries<Ref name="rtm" /><Ref name="r430" /> |
+| **Processing guarantee** | Exactly-once<Ref name="rtm" /> | At-least-once<Ref name="rtm" /> | Exactly-once<Ref name="rtm" /> |
+| **Operations** | All streaming operations, including all stateful ones<Ref name="rtm" /> | Map-like only; no aggregations<Ref name="perf" /> | Stateless operations; `dropDuplicates`, aggregation and JVM `transformWithState`; no stream-stream joins, `flatMapGroupsWithState` or session windows<Ref name="rtm" /> |
+| **Sources** | All streaming sources<Ref name="ssapis" /> | Kafka, rate<Ref name="perf" /> | Kafka<Ref name="rtm" /> |
+| **Sinks** | All streaming sinks, including `foreachBatch`<Ref name="ssapis" /> | Kafka, memory, console<Ref name="perf" /> | Kafka, `foreach`, console, memory; not `foreachBatch`<Ref name="rtm" /> |
+| **Output modes** | Append, update, complete<Ref name="ssgs" /> | Not listed separately; only map-like queries run<Ref name="perf" /> | Update only<Ref name="rtm" /> |
+| **Tasks** | Short-lived tasks for each batch<Ref name="rtm" /> | Long-running; one core per source partition needed<Ref name="perf" /> | Long-running; one core per source partition, plus the stateful stage's tasks<Ref name="rtm" /> |
+| **Recovery** | Replays from the offsets recorded in the checkpoint and write-ahead logs<Ref name="ssgs" /> | No automatic retries; the query stops and is restarted from the checkpoint<Ref name="perf" /> | Tasks are not retried; on restart the query resumes from the last committed offsets<Ref name="rtm" /> |
+
+The processing guarantee is a property of the engine. End-to-end delivery also depends on the sink, and the built-in Kafka sink delivers at least once in any mode.<Ref name="rtm" /> See [Exactly-once semantics](/wiki/Exactly-once_semantics).
+
+## Latency and cost
+
+The modes trade latency against the resources a query holds.
+
+- **Cores held.** Continuous processing and real-time mode need enough cores to run every long-running task at once: a Kafka topic with 10 partitions needs at least 10 cores for the query to make progress.<Ref name="perf" /><Ref name="rtm" /> A stateful real-time query runs its source stage and stateful stage at the same time, so a 10-partition source feeding an aggregation with 5 shuffle partitions needs at least 15 cores.<Ref name="rtm" />
+- **Sharing a cluster.** Real-time mode holds its task slots for the whole batch duration, and the documentation advises one real-time query per cluster, because other queries compete for the same slots and can raise its latency.<Ref name="rtm" />
+- **Scheduled runs.** Micro-batch queries can run on a schedule and stop when done. The Spark guide describes the one-time trigger, deprecated in favor of the similar available-now trigger, as a way to start a cluster periodically, process what arrived since the last run and shut the cluster down, which in some cases may lead to significant cost savings.<Ref name="ssapis" />
+- **Checkpoint interval.** In real-time mode, a shorter trigger duration checkpoints more often and gives finer-grained recovery, but the query pauses processing while it commits, so frequent checkpoints can raise p99 latency and add planning and commit overhead; a longer duration means more data is reprocessed after a failure.<Ref name="rtm" />
+
+## Operational trade-offs
+
+- **Switching modes.** Continuous checkpoints are compatible with micro-batch checkpoints, so a supported query can move between the two.<Ref name="perf" /> The real-time mode documentation states that a `transformWithState` query can resume the same compatible checkpoint in micro-batch or real-time mode when it uses RocksDB and state store checkpoint format version 2.<Ref name="rtm" />
+- **Start-time checks.** A real-time query fails to start if its output mode is not `update`, if its trigger duration is below `spark.sql.streaming.realTimeMode.minBatchDuration` (5000 ms by default), or if an operator or sink is not on the real-time allowlist.<Ref name="rtm" />
+- **Configuration.** Stateful real-time queries default to the [RocksDB state store](/wiki/RocksDB_state_store) and state store checkpoint format version 2, and Adaptive Query Execution is not supported in real-time mode.<Ref name="rtm" />
+- **Recovery.** Continuous processing stops the whole query on any failure.<Ref name="perf" /> In real-time mode, offsets are committed at the end of each batch, after the records reached the sink, so a restart can write some records again.<Ref name="rtm" />
+
+## Example
+
+The same Kafka-to-Kafka query in each mode, in PySpark 4.3.0. Only the trigger and output mode differ, and each query needs its own checkpoint location.<Ref name="rtm" /><Ref name="perf" /><Ref name="pyrw" />
+
+```python
+def start(trigger, output_mode, checkpoint):
+    return (
+        spark.readStream.format("kafka")
+        .option("kafka.bootstrap.servers", "host1:9092")
+        .option("subscribe", "input-topic")
+        .load()
+        .selectExpr("CAST(key AS STRING) AS key", "UPPER(CAST(value AS STRING)) AS value")
+        .writeStream.format("kafka")
+        .option("kafka.bootstrap.servers", "host1:9092")
+        .option("topic", "output-topic")
+        .option("checkpointLocation", checkpoint)
+        .outputMode(output_mode)
+        .trigger(**trigger)
+        .start()
+    )
+
+# Micro-batch: a new batch every 10 seconds
+start({"processingTime": "10 seconds"}, "append", "/tmp/chk/micro-batch")
+
+# Continuous processing: checkpoint every second (experimental, at-least-once)
+start({"continuous": "1 second"}, "append", "/tmp/chk/continuous")
+
+# Real-time mode: records flow as they arrive; checkpoint every 5 minutes
+start({"realTime": "5 minutes"}, "update", "/tmp/chk/real-time")
+```
+
+## The terms in other engines
+
+"Micro-batch" and "continuous" are also used to contrast engines. [Apache Flink](/wiki/Apache_Flink), for example, runs a dataflow of long-lived operators rather than a series of batch jobs. Engine-level comparisons are in [Apache Spark vs Apache Flink](/wiki/Apache_Spark_vs_Apache_Flink) and [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines); this page covers only the three modes inside Structured Streaming.
+
+## See also
+
+- [Trigger (Structured Streaming)](</wiki/Trigger_(Structured_Streaming)>)
+- [Real-time mode (Structured Streaming)](</wiki/Real-time_mode_(Structured_Streaming)>)
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Backpressure](/wiki/Backpressure)
+- [Structured Streaming vs Apache Beam](/wiki/Structured_Streaming_vs_Apache_Beam)
+- [Structured Streaming vs Kafka Streams](/wiki/Structured_Streaming_vs_Kafka_Streams)
+- [Structured Streaming vs RisingWave](/wiki/Structured_Streaming_vs_RisingWave)
+- [Structured Streaming vs Azure Stream Analytics](/wiki/Structured_Streaming_vs_Azure_Stream_Analytics)
+- [Lakehouse streaming vs event streaming platforms](/wiki/Lakehouse_streaming_vs_event_streaming_platforms)
+
+## References
+
+<References />

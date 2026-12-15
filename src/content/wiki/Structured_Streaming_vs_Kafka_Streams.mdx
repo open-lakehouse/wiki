@@ -1,0 +1,134 @@
+---
+title: Structured Streaming vs Kafka Streams
+description: A comparison of Spark Structured Streaming, a stream processing engine that runs on a Spark cluster and reads from many sources, with Kafka Streams, a Java library that runs inside an application and reads from and writes to Kafka topics, and with ksqlDB, a SQL server built on Kafka Streams.
+categories: [Concepts, Comparisons, Pipelines and orchestration, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Structured Streaming guides (overview, APIs on DataFrames and Datasets, Real-time Mode), the Spark 4.3.0 cluster overview and release notes, the Apache Kafka 4.4 Kafka Streams documentation (introduction, core concepts, architecture, configuration, running an application), the Kafka downloads page, and the confluentinc/ksql repository (README, LICENSE, docs/operate-and-deploy/how-it-works.md and docs/concepts/time-and-windows-in-ksqldb-queries.md)
+infobox:
+  type: concept
+  field: "[Stream processing](/wiki/Stream_processing)"
+  key_parts: Execution model, deployment, sources and sinks, state, delivery guarantees
+  related: "[Structured Streaming](/wiki/Structured_Streaming), [Apache Kafka](/wiki/Apache_Kafka), [Apache Spark vs Apache Flink](/wiki/Apache_Spark_vs_Apache_Flink), [Lakehouse streaming vs event streaming platforms](/wiki/Lakehouse_streaming_vs_event_streaming_platforms)"
+navbox: true
+---
+
+**Structured Streaming vs Kafka Streams** compares two ways to process event streams that are often stored in [Apache Kafka](/wiki/Apache_Kafka). [Structured Streaming](/wiki/Structured_Streaming) is the stream processing engine of [Apache Spark](/wiki/Apache_Spark): queries are written with the DataFrame API or SQL and run on a Spark cluster, by default as a series of small batch jobs.<Ref name="ssidx" url="https://spark.apache.org/docs/4.3.0/streaming/index.html" title="Structured Streaming Programming Guide (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> [Kafka Streams](/wiki/Kafka_Streams) is a client library, part of Apache Kafka, for building Java and Scala applications whose input and output data are stored in Kafka clusters; it processes one record at a time and needs no separate processing cluster.<Ref name="ksintro" url="https://kafka.apache.org/44/streams/introduction/" title="Kafka Streams: Introduction (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="kscore" url="https://kafka.apache.org/44/streams/core-concepts/" title="Kafka Streams: Core Concepts (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> [ksqlDB](/wiki/KsqlDB), developed by Confluent, is a SQL layer built on Kafka Streams and is distributed under the Confluent Community License rather than an open source license.<Ref name="ksqlarch" url="https://github.com/confluentinc/ksql/blob/master/docs/operate-and-deploy/how-it-works.md" title="ksqlDB Architecture (docs/operate-and-deploy/how-it-works.md)" publisher="Confluent, Inc. (GitHub)" accessDate="2026-12-15" /><Ref name="ksqllic" url="https://github.com/confluentinc/ksql/blob/master/LICENSE" title="Confluent Community License Agreement Version 1.0 (confluentinc/ksql LICENSE)" publisher="Confluent, Inc. (GitHub)" accessDate="2026-12-15" />
+
+## Differences
+
+| | Structured Streaming (Spark 4.3.0) | Kafka Streams (Kafka 4.4) | ksqlDB |
+|---|---|---|---|
+| **What it is** | An engine built on the Spark SQL engine<Ref name="ssidx" /> | A client library inside a Java or Scala application<Ref name="ksintro" /> | A server that runs SQL statements as Kafka Streams topologies<Ref name="ksqlarch" /> |
+| **License** | Apache License 2.0<Ref name="sparklic" url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (apache/spark, v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Apache License 2.0<Ref name="kafkalic" url="https://github.com/apache/kafka/blob/trunk/LICENSE" title="LICENSE (apache/kafka)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Confluent Community License 1.0<Ref name="ksqllic" /> |
+| **Languages** | Scala, Java, Python and R DataFrame APIs, and SQL<Ref name="ssidx" /> | Java and Scala<Ref name="ksintro" /> | SQL, with user-defined functions in Java<Ref name="ksqlarch" /> |
+| **Where it runs** | A Spark application on a cluster manager: standalone, YARN or Kubernetes<Ref name="cluster" url="https://spark.apache.org/docs/4.3.0/cluster-overview.html" title="Cluster Mode Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Ordinary JVM processes, started like any Java application<Ref name="ksrun" url="https://kafka.apache.org/44/streams/developer-guide/running-app/" title="Running Streams Applications (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | ksqlDB Server instances, which include the engine and a REST API<Ref name="ksqlarch" /> |
+| **Execution model** | Micro-batches by default; real-time mode runs long-lived tasks for record-at-a-time processing<Ref name="ssidx" /><Ref name="rtm" url="https://spark.apache.org/docs/4.3.0/streaming/real-time-mode.html" title="Real-time Mode (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | One record at a time from per-partition buffers<Ref name="ksarch" url="https://kafka.apache.org/44/streams/architecture/" title="Kafka Streams Architecture (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | The same as Kafka Streams, which it compiles to<Ref name="ksqlarch" /> |
+| **Sources and sinks** | Files, Kafka and other connectors; file, Kafka, `foreach` and `foreachBatch` sinks<Ref name="ssapis" url="https://spark.apache.org/docs/4.3.0/streaming/apis-on-dataframes-and-datasets.html" title="Structured Streaming: APIs on DataFrames and Datasets (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Kafka topics in and out<Ref name="ksintro" /> | Kafka topics, plus Kafka Connect connectors managed from SQL<Ref name="ksqlreadme" url="https://github.com/confluentinc/ksql/blob/master/README.md" title="ksqlDB README" publisher="Confluent, Inc. (GitHub)" accessDate="2026-12-15" /> |
+| **Parallelism** | Tasks that the driver sends to executor processes on the cluster<Ref name="cluster" /> | Tasks fixed by the number of input topic partitions<Ref name="ksarch" /> | Spread across ksqlDB Server instances<Ref name="ksqlarch" /> |
+| **Default state store** | HDFS-backed state store; RocksDB available since Spark 3.2<Ref name="ssapis" /> | RocksDB<Ref name="ksconfig" url="https://kafka.apache.org/44/streams/developer-guide/config-streams/" title="Configuring a Streams Application (Apache Kafka 4.4)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Not documented separately; queries run as Kafka Streams topologies<Ref name="ksqlarch" /> |
+| **Fault tolerance** | Checkpoint and write-ahead log in an HDFS-compatible file system<Ref name="ssapis" /> | Changelog topic in Kafka for each state store<Ref name="ksarch" /> | Materialized state written back to Kafka<Ref name="ksqleos" url="https://github.com/confluentinc/ksql/blob/master/docs/operate-and-deploy/exactly-once-semantics.md" title="Processing Guarantees (docs/operate-and-deploy/exactly-once-semantics.md)" publisher="Confluent, Inc. (GitHub)" accessDate="2026-12-15" /> |
+| **Processing guarantee** | End-to-end exactly-once with replayable sources and idempotent sinks; the Kafka sink is at-least-once<Ref name="ssapis" /> | `at_least_once` by default; `exactly_once_v2` with Kafka transactions<Ref name="ksconfig" /> | `at_least_once` by default; `exactly_once_v2` needs Kafka brokers 2.5 or later<Ref name="ksqleos" /> |
+| **Reading results** | Results are written to a sink and read from there<Ref name="ssapis" /> | Interactive Queries, read-only access to state stores<Ref name="kscore" /> | Pull queries on materialized views<Ref name="ksqlreadme" /> |
+
+## How each one works
+
+### Structured Streaming
+
+Structured Streaming represents a stream as an unbounded table and runs a DataFrame or SQL query on it incrementally, as it would on static data.<Ref name="ssgs" url="https://spark.apache.org/docs/4.3.0/streaming/getting-started.html" title="Structured Streaming: Getting Started (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="ssidx" /> By default the micro-batch engine runs the stream as a series of small batch jobs and reaches end-to-end latencies as low as 100 milliseconds with exactly-once fault tolerance.<Ref name="ssidx" /> The [checkpoint](/wiki/Streaming_checkpoint) records the range of offsets processed in each trigger and the running aggregates, in an HDFS-compatible file system.<Ref name="ssapis" />
+
+[Real-time mode](</wiki/Real-time_mode_(Structured_Streaming)>) runs long-lived tasks that process each record as it arrives; the Spark 4.3.0 documentation puts its latency at roughly the time to process and ship one record, often a few milliseconds, and calls the older continuous processing mode legacy.<Ref name="rtm" /> Spark 4.3.0 added stateful queries to real-time mode, with end-to-end latency on the order of 100 milliseconds.<Ref name="r430" url="https://spark.apache.org/releases/spark-release-4-3-0.html" title="Spark Release 4.3.0" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The trade-offs between the modes are covered in [Micro-batch vs continuous processing vs real-time mode](/wiki/Micro-batch_vs_continuous_processing_vs_real-time_mode).
+
+### Kafka Streams
+
+A Kafka Streams application defines a processor topology with the high-level DSL (`map`, `filter`, joins, aggregations) or with the lower-level Processor API. It processes one record at a time, which the documentation describes as reaching millisecond processing latency, and it supports event-time windows over records that arrive out of order.<Ref name="kscore" />
+
+Kafka Streams is not a resource manager. It creates a fixed number of tasks from the partitions of the input topics, and running instances of the application share these tasks; instances beyond the number of tasks stay idle until another instance fails.<Ref name="ksarch" /> Each task can embed local state stores, and each store is backed by a compacted changelog topic in Kafka that is replayed to rebuild the store on another instance after a failure. Standby replicas (`num.standby.replicas`, default 0) keep copies of the state to shorten that restore.<Ref name="ksarch" /><Ref name="ksconfig" />
+
+Because input, state changelogs and output are all in Kafka, Kafka Streams can commit input offsets, state store updates and output writes atomically when `processing.guarantee` is set to `exactly_once_v2`; the default is `at_least_once`.<Ref name="kscore" /><Ref name="ksconfig" />
+
+### ksqlDB
+
+ksqlDB parses SQL statements and builds the matching Kafka Streams topologies, which run on ksqlDB Server instances.<Ref name="ksqlarch" /> It offers streams and tables over Kafka topics, persistent queries that maintain materialized views, push queries that send changes to clients continuously, and pull queries that read a materialized view on demand.<Ref name="ksqlreadme" /> Windowed aggregations take an optional grace period, which defaults to 24 hours.<Ref name="ksqlwin" url="https://github.com/confluentinc/ksql/blob/master/docs/concepts/time-and-windows-in-ksqldb-queries.md" title="Time and Windows in ksqlDB Queries" publisher="Confluent, Inc. (GitHub)" accessDate="2026-12-15" />
+
+The ksqlDB license, the Confluent Community License 1.0, allows use, modification and redistribution but excludes offering the software as a service that competes with Confluent's products or services.<Ref name="ksqllic" /> The repository README states that the project no longer accepts contributions from the community.<Ref name="ksqlreadme" />
+
+## Late data and windows
+
+The two engines bound late data in different ways. Structured Streaming uses a [watermark](/wiki/Watermark), declared with `withWatermark`, to decide when a window's state can be dropped.<Ref name="ssapis" /> Kafka Streams uses a per-window grace period: a record is discarded if the current stream time is greater than the end of its window plus the grace period.<Ref name="kscore" /> In Kafka Streams the output of an aggregation is always a `KTable`, so a late record within the grace period produces a new aggregate value that overwrites the earlier one.<Ref name="kscore" /> See [Windowing (stream processing)](</wiki/Windowing_(stream_processing)>).
+
+## Example
+
+The same filter, keeping records whose value contains `ERROR`, written for each system.
+
+Structured Streaming in PySpark (Spark 4.3.0), reading from and writing to Kafka:
+
+```python
+errors = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "broker:9092")
+    .option("subscribe", "events")
+    .load()
+    .selectExpr("CAST(key AS STRING) AS key", "CAST(value AS STRING) AS value")
+    .where("value LIKE '%ERROR%'")
+)
+
+(errors.writeStream.format("kafka")
+    .option("kafka.bootstrap.servers", "broker:9092")
+    .option("topic", "errors")
+    .option("checkpointLocation", "/tmp/checkpoints/errors")
+    .start())
+```
+
+Kafka Streams (Kafka 4.4), in Java:
+
+```java
+Properties props = new Properties();
+props.put(StreamsConfig.APPLICATION_ID_CONFIG, "error-filter");
+props.put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "broker:9092");
+props.put(StreamsConfig.DEFAULT_KEY_SERDE_CLASS_CONFIG, Serdes.String().getClass());
+props.put(StreamsConfig.DEFAULT_VALUE_SERDE_CLASS_CONFIG, Serdes.String().getClass());
+props.put(StreamsConfig.PROCESSING_GUARANTEE_CONFIG, StreamsConfig.EXACTLY_ONCE_V2);
+
+StreamsBuilder builder = new StreamsBuilder();
+KStream<String, String> events = builder.stream("events");
+events.filter((key, value) -> value.contains("ERROR")).to("errors");
+
+KafkaStreams streams = new KafkaStreams(builder.build(), props);
+streams.start();
+```
+
+ksqlDB, assuming a stream `events` already declared over the `events` topic:
+
+```sql
+CREATE STREAM errors AS
+  SELECT * FROM events
+  WHERE value LIKE '%ERROR%'
+  EMIT CHANGES;
+```
+
+## Choosing between them
+
+The differences in the table above map to different situations:
+
+- **Inputs and outputs.** Kafka Streams and ksqlDB read and write Kafka topics; data reaches other systems through Kafka Connect.<Ref name="ksintro" /><Ref name="ksqlreadme" /> Structured Streaming reads and writes files, Kafka and other connectors, so one query can read Kafka and write a table in an [open table format](/wiki/Open_table_format) such as [Delta Lake](/wiki/Delta_Lake) or [Apache Iceberg](/wiki/Apache_Iceberg).<Ref name="ssapis" /> See [Lakehouse streaming vs event streaming platforms](/wiki/Lakehouse_streaming_vs_event_streaming_platforms).
+- **Deployment.** A Kafka Streams application is packaged and deployed like any other JVM service, and its parallelism is bounded by the number of input partitions.<Ref name="ksrun" /><Ref name="ksarch" /> A Structured Streaming query runs as a Spark application on a cluster manager.<Ref name="cluster" />
+- **Language.** Kafka Streams is a Java and Scala library; Structured Streaming also has Python and R APIs; ksqlDB is SQL.<Ref name="ksintro" /><Ref name="ssidx" /><Ref name="ksqlarch" />
+- **Serving results.** Kafka Streams Interactive Queries and ksqlDB pull queries read state directly from the running application.<Ref name="kscore" /><Ref name="ksqlreadme" /> Structured Streaming writes results to a sink, which other engines then query.<Ref name="ssapis" />
+- **License.** Spark and Kafka Streams are under the Apache License 2.0; ksqlDB is under the Confluent Community License.<Ref name="sparklic" /><Ref name="kafkalic" /><Ref name="ksqllic" />
+
+[Apache Flink](/wiki/Apache_Flink) is a third option with its own cluster runtime; see [Apache Spark vs Apache Flink](/wiki/Apache_Spark_vs_Apache_Flink) and [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines).
+
+## See also
+
+- [Structured Streaming](/wiki/Structured_Streaming)
+- [Apache Kafka](/wiki/Apache_Kafka)
+- [Kafka Connect](/wiki/Kafka_Connect)
+- [Stream table duality](/wiki/Stream_table_duality)
+- [Exactly-once semantics](/wiki/Exactly-once_semantics)
+- [Lakehouse streaming vs event streaming platforms](/wiki/Lakehouse_streaming_vs_event_streaming_platforms)
+- [Comparison of stream processing engines](/wiki/Comparison_of_stream_processing_engines)
+
+## References
+
+<References />
