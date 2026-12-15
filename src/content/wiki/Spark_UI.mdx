@@ -3,7 +3,7 @@ title: Spark UI
 description: The Spark UI is the web interface that the driver of an Apache Spark application serves while the application runs, by default at http://<driver-host>:4040, to show the application's jobs, stages, tasks, cached data, configuration, executors and SQL queries.
 categories: [Concepts, Glossary terms, Apache Spark]
 verified:
-  date: "2026-11-23"
+  date: "2026-12-15"
   against: the v4.3.0 tag of apache/spark (docs/web-ui.md, docs/monitoring.md, docs/configuration.md, config/UI.scala, config/Status.scala)
 infobox:
   type: concept
@@ -15,11 +15,30 @@ infobox:
 navbox: true
 ---
 
-The **Spark UI** is the web interface that the driver of an [Apache Spark](/wiki/Apache_Spark) application serves while the application runs, by default at `http://<driver-host>:4040`, to show the application's jobs, stages, tasks, cached data, configuration, executors and SQL queries. It runs when `spark.ui.enabled` is true, which is the default.<Ref name="uiconf" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/UI.scala" title="config/UI.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref name="webui" url="https://spark.apache.org/docs/4.3.0/web-ui.html" title="Web UI (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> The UI exists only while the application runs; for finished applications, the [Spark History Server](/wiki/Spark_History_Server) rebuilds the same pages from the [Spark event log](/wiki/Spark_event_log).
+The **Spark UI** is the web interface that the driver of an [Apache Spark](/wiki/Apache_Spark) application serves while the application runs, by default at `http://<driver-host>:4040`, to show the application's jobs, stages, tasks, cached data, configuration, executors and SQL queries. It runs when `spark.ui.enabled` is true, which is the default.<Ref name="uiconf" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/UI.scala" title="config/UI.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="webui" url="https://spark.apache.org/docs/4.3.0/web-ui.html" title="Web UI (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The UI exists only while the application runs; for finished applications, the [Spark History Server](/wiki/Spark_History_Server) rebuilds the same pages from the [Spark event log](/wiki/Spark_event_log). To read it, a common path is from the **Jobs** tab to the slowest job, then to its slowest stage, where the task summary compares the median and maximum of duration, shuffle read, spill and GC time; the **SQL** tab then shows which operator of the query plan the stage belongs to and how many rows each operator produced.<Ref name="webui" />
 
 ## How do you open the Spark UI?
 
-The UI is on by default (`spark.ui.enabled`, default true) and listens on `spark.ui.port` (default 4040).<Ref name="uiconf" /> When the port is taken, for example by another application on the same host, Spark tries 4041, 4042 and so on, and logs the chosen port at startup.<Ref name="webui" /> The same data is available as JSON from the REST API at `http://localhost:4040/api/v1` for a running application.<Ref name="monitoring" url="https://spark.apache.org/docs/4.3.0/monitoring.html" title="Monitoring and Instrumentation (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" />
+The UI is on by default (`spark.ui.enabled`, default true) and listens on `spark.ui.port` (default 4040).<Ref name="uiconf" /> When the port is taken, for example by another application on the same host, Spark tries 4041, 4042 and so on, and logs the chosen port at startup.<Ref name="webui" /> The same data is available as JSON from the REST API at `http://localhost:4040/api/v1` for a running application.<Ref name="monitoring" url="https://spark.apache.org/docs/4.3.0/monitoring.html" title="Monitoring and Instrumentation (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## How to read the Spark UI
+
+Each problem shows up in a particular place.
+
+| Question | Where to look | What to compare |
+|---|---|---|
+| Which part of the application is slow? | Jobs tab, then the job detail page | Job and stage durations; gaps in the event timeline with no executors<Ref name="webui" /> |
+| Is the stage skewed? | Stage page, summary metrics | Maximum against median **Duration** and **Shuffle Read Size / Records**; see [Data skew](/wiki/Data_skew) |
+| Is memory too small? | Stage page; SQL tab | **Shuffle spill (memory)** and **(disk)**; `spill size` and `peak memory` on `Sort` and `HashAggregate`<Ref name="webui" />; see [Spill (memory)](</wiki/Spill_(memory)>) |
+| Is the JVM struggling? | Stage page; Executors tab | **GC time** against task time; see [Garbage collection in Spark](/wiki/Garbage_collection_in_Spark) |
+| Is the shuffle the bottleneck? | Stage page | **Shuffle Read Fetch Wait Time**, **Shuffle Remote Reads**, **Shuffle Write Time**<Ref name="webui" /> |
+| Did Spark pick the expected join? | SQL tab, plan graph and details | `BroadcastHashJoin` or `SortMergeJoin`; `number of output rows` on each side; see [Broadcast join vs sort-merge join](/wiki/Broadcast_join_vs_sort-merge_join) |
+| Did the scan skip data? | SQL tab, scan node | Files and partitions read; see [Partition pruning](/wiki/Partition_pruning) |
+| Were executors lost? | Executors tab; Jobs tab timeline | Removed executors and failed tasks; see [FetchFailedException (Spark)](</wiki/FetchFailedException_(Spark)>) |
+| Is the driver the bottleneck? | Stage page | **Getting result time**, the time the driver spends fetching task results<Ref name="webui" />; see [Driver out of memory from collect](/wiki/Driver_out_of_memory_from_collect) |
+| Was a setting applied? | Environment tab | Spark Properties<Ref name="webui" /> |
+
+The stage page's summary table gives the minimum, 25th percentile, median, 75th percentile and maximum of each task metric,<Ref name="stagejs" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/resources/org/apache/spark/ui/static/stagepage.js" title="stagepage.js (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> and the same metrics aggregated by executor.<Ref name="webui" /> A maximum far above the 75th percentile means a few tasks did much more work, or waited much longer, than the rest; uniformly high values mean the whole stage is affected.
 
 ## Jobs tab
 
@@ -77,7 +96,7 @@ The operator metrics are the most direct view of what a query did. Examples incl
 
 ## How much history does the Spark UI keep?
 
-The live UI keeps a bounded amount of history in driver memory. By default it remembers 1000 jobs (`spark.ui.retainedJobs`), 1000 stages (`spark.ui.retainedStages`), 100000 tasks per stage (`spark.ui.retainedTasks`) and 1000 finished SQL executions (`spark.sql.ui.retainedExecutions`).<Ref name="statusconf" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/Status.scala" title="config/Status.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /><Ref url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-11-23" /> Older entries are garbage collected, so a long-running application loses its early history from the live UI.
+The live UI keeps a bounded amount of history in driver memory. By default it remembers 1000 jobs (`spark.ui.retainedJobs`), 1000 stages (`spark.ui.retainedStages`), 100000 tasks per stage (`spark.ui.retainedTasks`) and 1000 finished SQL executions (`spark.sql.ui.retainedExecutions`).<Ref name="statusconf" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/Status.scala" title="config/Status.scala (v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> Older entries are garbage collected, so a long-running application loses its early history from the live UI.
 
 To see an application after it ends, set `spark.eventLog.enabled` to true before starting it, and read the logs with the [Spark History Server](/wiki/Spark_History_Server).<Ref name="monitoring" />
 
@@ -89,6 +108,8 @@ To see an application after it ends, set `spark.eventLog.enabled` to true before
 - [Job, stage and task](/wiki/Job,_stage_and_task)
 - [Executor](/wiki/Executor)
 - [Shuffle](/wiki/Shuffle)
+- [Optimizing slow joins in Spark](/wiki/Optimizing_slow_joins_in_Spark)
+- [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>)
 
 ## References
 
