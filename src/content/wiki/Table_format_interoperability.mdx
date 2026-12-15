@@ -1,10 +1,10 @@
 ---
 title: Table format interoperability
-description: Table format interoperability is the ability of a client to read a table written in one open table format through the metadata of another format, usually by publishing a second set of metadata over the same data files.
+description: Table format interoperability is the ability of a client to read a table written in one open table format through the metadata of another, such as reading a Delta Lake table as an Apache Iceberg table, usually by publishing a second set of metadata over the same Parquet data files.
 categories: [Concepts, Glossary terms, Table formats, Comparisons]
 verified:
-  date: "2026-12-08"
-  against: the Delta Lake UniForm and column mapping documentation (docs.delta.io, latest), the Apache Iceberg table specification and REST catalog specification, the Apache XTable documentation (features and limitations, catalog sync, Hudi pluggable table format), the XTable proposal on the Apache Incubator wiki, the Unity Catalog OSS documentation at tag v0.7.0 (UniForm, XTable integration), the Apache Polaris generic table documentation at tag apache-polaris-1.9.1
+  date: "2026-12-15"
+  against: the Delta Lake UniForm and utility documentation and PROTOCOL.md at tag v4.5.0 and the Delta Lake 4.2.0 and 4.5.0 release notes, the Iceberg Delta Lake migration and table migration docs at apache-iceberg-1.12.0, the Apache XTable features and limitations page and 0.5.0 release post, the Unity Catalog OSS UniForm documentation at v0.8.0 (all checked 2026-12-15); on 2026-12-08, the Delta Lake column mapping documentation (docs.delta.io, latest), the Apache Iceberg table specification and REST catalog specification, the Apache XTable documentation (features and limitations, catalog sync, Hudi pluggable table format), the XTable proposal on the Apache Incubator wiki, the Unity Catalog OSS documentation at tag v0.7.0 (UniForm, XTable integration), the Apache Polaris generic table documentation at tag apache-polaris-1.9.1
 infobox:
   type: concept
   also_known_as: Cross-format interoperability
@@ -15,17 +15,31 @@ infobox:
 navbox: true
 ---
 
-**Table format interoperability** is the ability of a client to read a table written in one open table format through the metadata of another format, usually by publishing a second set of metadata over the same data files. The data files usually stay in one place, so a copy of the data is not needed. The metadata differs between formats, so each approach has to translate or generate it.<Ref name="proposal" url="https://cwiki.apache.org/confluence/display/INCUBATOR/XTable+Proposal" title="XTable Proposal" publisher="Apache Incubator" accessDate="2026-12-08" />
+**Table format interoperability** is the ability of a client to read a table written in one open table format through the metadata of another format, usually by publishing a second set of metadata over the same data files.<Ref name="proposal" url="https://cwiki.apache.org/confluence/display/INCUBATOR/XTable+Proposal" title="XTable Proposal" publisher="Apache Incubator" accessDate="2026-12-08" /> For [Delta Lake](/wiki/Delta_Lake) and [Apache Iceberg](/wiki/Apache_Iceberg), this works because both keep their rows in Parquet files: [Delta UniForm](/wiki/Delta_UniForm) has the Delta writer generate Iceberg metadata, and [Apache XTable](/wiki/Apache_XTable) translates metadata in either direction as a separate job.<Ref name="uniform" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-uniform.mdx" title="Universal Format (UniForm) (docs source at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /><Ref name="features" url="https://xtable.apache.org/docs/features-and-limitations/" title="Features and Limitations" publisher="Apache XTable (Incubating)" accessDate="2026-12-15" /> In both cases one format stays the writer and the other is read-only, and features without an equivalent, such as Delta deletion vectors, do not carry over.
 
-The main [open table formats](/wiki/Open_table_format) store Apache Parquet data files and keep their own metadata. Interoperability tools exploit this: they replicate only the metadata, which is small compared with the data.<Ref name="proposal" /> This page compares the approaches and lists what survives translation. [Delta UniForm](/wiki/Delta_UniForm) and [Apache XTable](/wiki/Apache_XTable) have their own pages.
+The main [open table formats](/wiki/Open_table_format) store Apache Parquet data files and keep their own metadata. Interoperability tools exploit this: they replicate only the metadata, which is small compared with the data, so a copy of the data is not needed.<Ref name="proposal" /> This page compares the approaches and lists what survives translation. For a feature-by-feature comparison of the two formats, see [Delta Lake vs Apache Iceberg](/wiki/Delta_Lake_vs_Apache_Iceberg).
+
+## Delta and Iceberg interoperability
+
+These are the documented ways to read a Delta table as Iceberg, or an Iceberg table as Delta.
+
+| Method | Direction | Kind | Writes through the second format | Source |
+|---|---|---|---|---|
+| Delta UniForm | Delta to Iceberg | Continuous; the Delta writer generates Iceberg metadata after each commit | No; Iceberg clients only read | <Ref name="uniform" /> |
+| Apache XTable sync | Delta to Iceberg, or Iceberg to Delta | Sync job; incremental, with a fall-back to full sync | Not covered by the sync | <Ref name="blog050" url="https://xtable.apache.org/blog/apache-xtable-0.5.0-release" title="Apache XTable (Incubating) 0.5.0 Release" publisher="Apache Software Foundation" date="2026-11-23" accessDate="2026-12-15" /><Ref name="features" /> |
+| `CONVERT TO DELTA iceberg.` | Iceberg to Delta | One-time, in place; needs Parquet data files | The Delta table becomes a separate table with its own history | <Ref name="dutil" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-utility/index.mdx" title="Delta Lake utility commands (docs source at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> |
+| Iceberg `snapshotDeltaLakeTable` | Delta to Iceberg | One-time snapshot over the Delta data files | The Iceberg table can be written, but may not run `expire_snapshots` on files it does not own | <Ref name="icedelta" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/delta-lake-migration.md" title="Delta Lake Migration (Iceberg docs at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| A catalog's Iceberg REST endpoint over UniForm tables | Delta to Iceberg | Serves the metadata that UniForm generated | No | <Ref name="ucuniform" url="https://github.com/unitycatalog/unitycatalog/blob/v0.8.0/docs/usage/tables/uniform.md" title="Unity Catalog with UniForm tables (v0.8.0)" publisher="Unity Catalog project" accessDate="2026-12-15" /> |
+
+The one-time conversions share data files with the source table. The Iceberg migration docs state that the new table and the source are then not fully isolated: if a process vacuums data files from the source table, the new table is affected.<Ref name="icemig" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/table-migration.md" title="Table Migration (Iceberg docs at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The Delta Lake docs give the matching warning for an Iceberg table converted to Delta: the Delta table is unaffected only as long as the source Parquet files are not touched or deleted.<Ref name="dutil" />
 
 ## Approaches
 
 There are three common approaches. They can be combined in one deployment.
 
-**Dual metadata written by the source writer.** A Delta Lake writer generates [Apache Iceberg](/wiki/Apache_Iceberg) or [Apache Hudi](/wiki/Apache_Hudi) metadata for each table version, asynchronously after the Delta commit. The feature is called Universal Format (UniForm).<Ref name="uniform" url="https://docs.delta.io/latest/delta-uniform.html" title="Universal Format (UniForm)" publisher="Delta Lake project" accessDate="2026-12-08" /> See [Delta UniForm](/wiki/Delta_UniForm) for the feature in detail.
+**Dual metadata written by the source writer.** A Delta Lake writer generates [Apache Iceberg](/wiki/Apache_Iceberg) or [Apache Hudi](/wiki/Apache_Hudi) metadata for each table version, asynchronously after the Delta commit. The feature is called Universal Format (UniForm).<Ref name="uniform" /> See [Delta UniForm](/wiki/Delta_UniForm) for the feature in detail.
 
-**Metadata conversion by a separate job.** A sync job reads the metadata of a source table and writes the metadata of one or more target formats. [Apache XTable](/wiki/Apache_XTable) works this way, and it can also register the converted tables in external catalogs.<Ref name="features" url="https://xtable.apache.org/docs/features-and-limitations/" title="Features and Limitations" publisher="Apache XTable (Incubating)" accessDate="2026-12-08" />
+**Metadata conversion by a separate job.** A sync job reads the metadata of a source table and writes the metadata of one or more target formats. [Apache XTable](/wiki/Apache_XTable) works this way, and it can also register the converted tables in external catalogs.<Ref name="features" />
 
 **A catalog or service that exposes one table through several APIs.** The catalog stores the name and location of a table and answers requests in the protocol of each client. A catalog can serve a dual-metadata table to Iceberg clients, or record a table of a format it does not interpret. Both cases are described in the [catalogs](#catalogs) section below.
 
@@ -34,10 +48,10 @@ There are three common approaches. They can be combined in one deployment.
 | | Delta UniForm | Apache XTable |
 |---|---|---|
 | Who produces the second metadata | The Delta writer, after each commit<Ref name="uniform" /> | A separate sync job<Ref name="features" /> |
-| Source formats | Delta Lake | Apache Hudi, Apache Iceberg, Delta Lake, Apache Paimon and Apache Parquet<Ref name="blog050" url="https://xtable.apache.org/blog/apache-xtable-0.5.0-release" title="Apache XTable (Incubating) 0.5.0 Release" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
+| Source formats | Delta Lake | Apache Hudi, Apache Iceberg, Delta Lake, Apache Paimon and Apache Parquet<Ref name="blog050" /> |
 | Target formats | Apache Iceberg; Apache Hudi (preview)<Ref name="uniform" /> | Apache Hudi, Apache Iceberg and Delta Lake<Ref name="blog050" /> |
 | Data files | Shared, not copied<Ref name="uniform" /> | Shared, not copied<Ref name="proposal" /> |
-| Catalog registration | Uses Hive Metastore as the Iceberg catalog<Ref name="uniform" /> | Catalog sync to Hive Metastore and AWS Glue<Ref name="features" /> |
+| Catalog registration | Uses Hive Metastore as the Iceberg catalog;<Ref name="uniform" /> Delta Lake 4.2.0 deprecated Hive Metastore support in favour of Unity Catalog as the Iceberg committing catalog<Ref name="d420" url="https://github.com/delta-io/delta/releases/tag/v4.2.0" title="Delta Lake 4.2.0" publisher="Delta Lake project" date="2026-04-16" accessDate="2026-12-15" /> | Catalog sync to Hive Metastore and AWS Glue<Ref name="features" /> |
 
 ## What survives translation
 
@@ -49,7 +63,7 @@ Some features have no equivalent in the other format. The table lists the docume
 | Partitioning | The UniForm documentation advises a REORG for engines that cannot read Hive-style Parquet files, such as Athena or Redshift.<Ref name="uniform" /> | A Hudi source needs a partition specification. Partition columns that exist only in directory names are not supported for Parquet sources.<Ref name="features" /> |
 | Column identity | Column mapping must be enabled.<Ref name="uniform" /> Iceberg selects columns by field ID.<Ref name="icespec" url="https://iceberg.apache.org/spec/" title="Iceberg Table Spec" publisher="Apache Software Foundation" accessDate="2026-12-08" /> | Delta to Iceberg conversion may need field IDs in the Parquet schema, which needs column mapping.<Ref name="features" /> |
 | Row-level deletes | UniForm does not work on tables with deletion vectors.<Ref name="uniform" /> | Delete vectors from Delta and Iceberg tables are not captured. Only Copy-on-Write or Read-Optimized views of Hudi tables are supported, so Hudi log files are not synced.<Ref name="features" /> |
-| Versions and time travel | Delta and Iceberg version numbers do not align. Delta and Hudi commit timestamps align. Each target records the Delta version it has converted.<Ref name="uniform" /> | The target keeps its own history, which expires under the retention settings of each format.<Ref name="features" /> |
+| Versions and time travel | Delta and Iceberg version numbers do not align. Delta and Hudi commit timestamps align. Each target records the Delta version it has converted.<Ref name="uniform" /> From Delta Lake 4.5.0, Iceberg snapshot IDs are generated independently of Delta versions.<Ref name="d450" url="https://github.com/delta-io/delta/releases/tag/v4.5.0" title="Delta Lake 4.5.0" publisher="Delta Lake project" date="2026-12-12" accessDate="2026-12-15" /> | The target keeps its own history, which expires under the retention settings of each format.<Ref name="features" /> |
 | Latency | Metadata is generated after the Delta commit. Iceberg and Hudi write latency can be higher, and several Delta commits can share one Iceberg commit.<Ref name="uniform" /> | The sync runs as a job. The `RunSync` utility can loop with a default interval of 5 seconds.<Ref name="runsync" url="https://github.com/apache/incubator-xtable/blob/0.5.0-incubating/xtable-utilities/src/main/java/org/apache/xtable/utilities/RunSync.java" title="RunSync.java (0.5.0-incubating)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> |
 | Writes through the second format | Iceberg and Hudi clients can only read. A writer outside Delta Lake may destroy the Delta table and cause data loss.<Ref name="uniform" /> | The sync does not cover writes. The Hudi pluggable module lets a Hudi writer commit an Iceberg snapshot with each commit.<Ref name="pluggable" url="https://xtable.apache.org/docs/how-to-iceberg-table-format/" title="Write Hudi tables as Iceberg tables" publisher="Apache XTable (Incubating)" accessDate="2026-12-08" /> |
 | Delta features not carried over | Change Data Feed and Delta Sharing have no support in Iceberg.<Ref name="uniform" /> | Not listed in the documentation. |
@@ -60,18 +74,27 @@ Deletion vectors are the main gap. A deletion vector is a bitmap, stored outside
 
 A catalog that serves one table through several APIs gives a single name to the table. The Iceberg REST catalog is an HTTP interface defined in the Iceberg project, and several catalogs implement it.<Ref name="restspec" url="https://iceberg.apache.org/rest-catalog-spec/" title="REST Catalog Spec" publisher="Apache Software Foundation" accessDate="2026-12-08" /> See [Iceberg REST catalog](/wiki/Iceberg_REST_catalog).
 
-[Unity Catalog](/wiki/Unity_Catalog) OSS serves Delta tables that have UniForm enabled through its Iceberg REST endpoint, so an Iceberg client can read them.<Ref name="ucuniform" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/usage/tables/uniform.md" title="Unity Catalog with UniForm tables (v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" /> The project's documentation also describes registering a table that XTable has converted to Delta.<Ref name="ucxtable" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/integrations/unity-catalog-xtable.md" title="Unity Catalog XTable Integration (v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" />
+[Unity Catalog](/wiki/Unity_Catalog) OSS 0.8.0 serves Delta tables that have UniForm enabled through its Iceberg REST endpoint, so an Iceberg client can read them.<Ref name="ucuniform" /> The project's documentation also describes registering a table that XTable has converted to Delta.<Ref name="ucxtable" url="https://github.com/unitycatalog/unitycatalog/blob/v0.7.0/docs/integrations/unity-catalog-xtable.md" title="Unity Catalog XTable Integration (v0.7.0)" publisher="Unity Catalog project" accessDate="2026-12-08" />
 
 [Apache Polaris](/wiki/Apache_Polaris) has generic tables, which are non-Iceberg tables. A generic table has a name, a format such as `delta` or `csv`, an optional base location and properties. The catalog stores this entry, and the documentation states that the interpretation of the properties is left to clients and engines.<Ref name="polarisgeneric" url="https://github.com/apache/polaris/blob/apache-polaris-1.9.1/site/content/in-dev/unreleased/generic-table.md" title="Generic Table (Apache Polaris, in development)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> The generic table feature is marked as beta in that documentation. The generic table API registers the entry and does not describe any conversion of metadata.
 
-## Choosing a method
+## Choosing between the methods
 
-The right approach depends on which clients must read the table, which features the table uses, and which catalogs are already in place. The comparison above lists what each approach documents, so a check against the current documentation of each format and tool is needed before a table is converted.
+Which method fits depends on facts about the deployment, not on a ranking of the tools:
+
+- **Who writes.** UniForm keeps Delta as the only writer. A one-time conversion makes the new table writable but gives it a separate history. A native table in the target format avoids translation altogether; see [Delta UniForm vs native Iceberg tables](/wiki/Delta_UniForm_vs_native_Iceberg_tables).
+- **Which features the table uses.** Deletion vectors, change data feed and Delta Sharing are among the documented gaps listed above.
+- **Which catalog the readers use.** UniForm's documentation names Hive Metastore as its Iceberg catalog, XTable syncs to Hive Metastore and AWS Glue, and some catalogs serve UniForm tables over the Iceberg REST protocol.<Ref name="uniform" /><Ref name="features" /> See [Comparison of lakehouse catalogs](/wiki/Comparison_of_lakehouse_catalogs).
+
+Each tool's limits change between releases, so the current documentation of each format and tool needs to be checked before a table is converted.
 
 ## See also
 
 - [Apache XTable](/wiki/Apache_XTable)
 - [Delta UniForm](/wiki/Delta_UniForm)
+- [Delta Lake vs Apache Iceberg](/wiki/Delta_Lake_vs_Apache_Iceberg)
+- [Delta UniForm vs native Iceberg tables](/wiki/Delta_UniForm_vs_native_Iceberg_tables)
+- [Lakehouse lock-in](/wiki/Lakehouse_lock-in)
 - [Open table format](/wiki/Open_table_format)
 - [Delta Lake](/wiki/Delta_Lake)
 - [Apache Iceberg](/wiki/Apache_Iceberg)

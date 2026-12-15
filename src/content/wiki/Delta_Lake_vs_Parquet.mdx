@@ -1,0 +1,78 @@
+---
+title: Delta Lake vs Parquet
+description: Apache Parquet is a columnar file format for single data files; Delta Lake is a table format that stores its data in Parquet files and adds a transaction log for atomic commits, table versions, schema enforcement and row-level changes.
+categories: [Concepts, Table formats, File formats, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Parquet overview page, the Iceberg table spec at apache-iceberg-1.12.0 and the parquet-format README at apache-parquet-format-2.14.0, Delta Lake PROTOCOL.md and the utility, deletion vector and UniForm docs at tag v4.5.0, and the Spark 4.3.0 generic load/save and Parquet data source guides
+infobox:
+  type: concept
+  also_known_as: Delta vs Parquet
+  field: Data storage formats
+  key_parts: Parquet data files; the Delta transaction log (`_delta_log`)
+  related: "[Delta Lake](/wiki/Delta_Lake), [Apache Parquet](/wiki/Apache_Parquet), [File format vs table format](/wiki/File_format_vs_table_format), [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log)"
+navbox: true
+---
+
+**Apache Parquet** is a column-oriented file format for storing analytic data in individual files, and **Delta Lake** is a table format that stores a table's data in Parquet files and adds a transaction log that records which files make up each version of the table.<Ref name="pqover" url="https://parquet.apache.org/docs/overview/" title="Overview" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="dproto" url="https://github.com/delta-io/delta/blob/v4.5.0/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> The two are not alternatives at the same layer: a Delta table is a directory of Parquet data files plus a `_delta_log` directory. What the log adds over a plain directory of Parquet files is atomic commits, snapshot isolation for readers, table versions for time travel, a table-level schema, and row-level deletes and updates. The general distinction is covered in [File format vs table format](/wiki/File_format_vs_table_format).
+
+## Differences
+
+| | Directory of Parquet files | Delta Lake table |
+|---|---|---|
+| **Layer** | [File format](/wiki/Apache_Parquet): layout of one file<Ref name="pqreadme" url="https://github.com/apache/parquet-format/blob/apache-parquet-format-2.14.0/README.md" title="parquet-format README (apache-parquet-format-2.14.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | [Table format](/wiki/Open_table_format): Parquet data files plus a transaction log<Ref name="dproto" /> |
+| **Which files are in the table** | Whatever a reader lists in the directory | The files that the log adds and has not removed, at a given version<Ref name="dproto" /> |
+| **Atomic writes** | Spark's save modes "do not utilize any locking and are not atomic"<Ref name="sparksave" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-load-save-functions.html" title="Generic Load/Save Functions (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Each commit adds one log entry, creating the next atomic version<Ref name="dproto" /> |
+| **Concurrent writers** | No coordination in the format | Serializable ACID writes are a stated goal of the protocol<Ref name="dproto" /> |
+| **Schema** | Each file carries its own schema in its footer;<Ref name="pqreadme" /> Spark merges differing file schemas only when `mergeSchema` is set<Ref name="sparkpq" url="https://spark.apache.org/docs/4.3.0/sql-data-sources-parquet.html" title="Parquet Files (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | One table schema in the log's metadata action<Ref name="dproto" /> |
+| **Statistics** | Min and max values per column chunk, column index and page, in each file<Ref name="pqreadme" /> | Optional per-file statistics in the log, used to skip files<Ref name="dproto" /> |
+| **Deleting a row** | Rewrite the file that holds it | Rewrite the file, or mark the row in a [deletion vector](/wiki/Deletion_vector)<Ref name="ddv" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-deletion-vectors.mdx" title="What are deletion vectors? (docs source at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> |
+| **Earlier versions** | Not kept | Readable until `VACUUM` removes their files, by default after 7 days<Ref name="dproto" /> |
+| **Readers** | Any Parquet reader | A Delta client; a plain Parquet reader sees all files in the directory, including files no longer in the table<Ref name="dproto" /> |
+
+## How a Delta table uses Parquet
+
+A Delta table's data files are ordinary Parquet files. The protocol says that, since Delta Lake 0.3.0, user-facing APIs only create tables with the `parquet` format.<Ref name="dproto" /> Checkpoints in the log, which hold the full state of the table at one version, can also be Parquet files.<Ref name="dproto" />
+
+The difference is in which files count. Writers first write new data files, then commit by adding an entry to the log that names the files to add and remove; readers use the log to pick the data files of one consistent snapshot.<Ref name="dproto" /> Files that are no longer part of the latest version stay in storage until the vacuum command deletes them after a retention period, 7 days by default.<Ref name="dproto" /> Rows marked in a deletion vector are still physically present in their data file and must be skipped by readers.<Ref name="dproto" /> For these reasons, reading a Delta table's directory with a plain Parquet reader can return rows that are not in the current table.
+
+## What Parquet files alone do not provide
+
+A Parquet file is written in a single pass, with its metadata at the end; readers read that footer first to find the column chunks they need.<Ref name="pqreadme" /> The format describes one file and has no concept of a table that spans many files or of a commit across them.
+
+Engines that write directories of Parquet files fill part of this gap themselves, but without transactions. The Spark 4.3.0 guide warns that its save modes take no locks and are not atomic, and that an `Overwrite` deletes the existing data before writing the new data.<Ref name="sparksave" />
+
+## Deletes and updates
+
+The Iceberg spec describes Parquet, Avro and ORC as immutable file formats,<Ref name="ispec" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/format/spec.md" title="Iceberg Table Spec (format/spec.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> so in a plain Parquet table, changing a row means writing a new file. The Delta Lake docs describe the same default for Delta tables: deleting one row rewrites the whole Parquet file that contains it. With deletion vectors enabled, some operations instead mark rows as removed without rewriting the file, and readers apply the marks.<Ref name="ddv" /> Enabling deletion vectors upgrades the table protocol, so Delta clients without support for the feature can no longer read the table.<Ref name="ddv" />
+
+## Converting between them
+
+Delta Lake can convert a Parquet table in place. `CONVERT TO DELTA` lists the files in the directory, creates a transaction log that tracks them, infers the schema from the Parquet footers, and by default collects per-file statistics. A partitioned table needs its partition columns given as a DDL string.<Ref name="dutil" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-utility/index.mdx" title="Delta Lake utility commands (docs source at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" />
+
+```sql
+-- Spark SQL with Delta Lake 4.5.0
+CONVERT TO DELTA parquet.`/data/events`;
+
+CONVERT TO DELTA parquet.`/data/events_by_day` PARTITIONED BY (event_date DATE);
+```
+
+The reverse is documented as two steps: run `VACUUM` with a retention of 0 hours so that only the files of the latest version remain, then delete the `_delta_log` directory.<Ref name="dutil" />
+
+## Delta Lake, Parquet and other table formats
+
+Apache Iceberg and Apache Hudi also keep their data in Parquet files, with their own metadata layer. [Delta UniForm](/wiki/Delta_UniForm) relies on this to generate Iceberg or Hudi metadata over the same Parquet files of a Delta table.<Ref name="duni" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-uniform.mdx" title="Universal Format (UniForm) (docs source at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> See [Delta Lake vs Apache Iceberg](/wiki/Delta_Lake_vs_Apache_Iceberg) and [Table format interoperability](/wiki/Table_format_interoperability).
+
+## See also
+
+- [File format vs table format](/wiki/File_format_vs_table_format)
+- [Apache Parquet](/wiki/Apache_Parquet)
+- [Delta Lake](/wiki/Delta_Lake)
+- [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log)
+- [Delta Lake vs Apache Iceberg](/wiki/Delta_Lake_vs_Apache_Iceberg)
+- [ACID](/wiki/ACID)
+- [Lakehouse vs data lake](/wiki/Lakehouse_vs_data_lake)
+
+## References
+
+<References />
