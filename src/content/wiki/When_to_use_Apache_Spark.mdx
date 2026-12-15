@@ -1,0 +1,63 @@
+---
+title: When to use Apache Spark
+description: When to use Apache Spark depends on more than data size. No fixed threshold, such as 1 TB, separates work that needs Spark from work that does not; the deciding factors are the working set compared with one machine, CPU demand, fault tolerance, streaming and the path to a cluster.
+categories: [Concepts, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: McSherry, Isard and Murray, "Scalability! But at what COST?" (HotOS 2015); the v4.3.0 tag of apache/spark (docs/submitting-applications.md, docs/hardware-provisioning.md, docs/configuration.md, docs/rdd-programming-guide.md); the Spark 4.3.0 documentation overview and PySpark installation page; the SPARK-56978 DISCUSS thread; the DuckDB 2.0 "Why DuckDB", "Environment" and "Tuning Workloads" pages; the pandas 3.1 "Scaling to large datasets" guide
+infobox:
+  type: concept
+  field: Data processing
+  key_parts: Working set, CPU demand, fault tolerance, streaming, scale-out
+  implementations: "[Apache Spark](/wiki/Apache_Spark), [DuckDB](/wiki/DuckDB), [Polars](/wiki/Polars)"
+  related: "[Limitations of Apache Spark](/wiki/Limitations_of_Apache_Spark), [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing), [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data)"
+navbox: true
+---
+
+**When to use Apache Spark** is the question of which data workloads need a distributed engine such as [Apache Spark](/wiki/Apache_Spark) and which can run on a single-node engine or library. There is no fixed data size, such as 1 TB, above which Spark is required or below which it is overkill: published comparisons depend on the workload, the hardware and the implementations being compared.<Ref name="cost" url="https://www.usenix.org/system/files/conference/hotos15/hotos15-paper-mcsherry.pdf" title="Scalability! But at what COST?" author="Frank McSherry, Michael Isard, Derek G. Murray" publisher="HotOS XV (USENIX)" date="2015" accessDate="2026-12-15" /> Spark is not limited to petabyte scale either; it runs on one machine in [local mode](/wiki/Spark_local_mode), and the same program can be submitted to a cluster.<Ref name="submit" url="https://github.com/apache/spark/blob/v4.3.0/docs/submitting-applications.md" title="Submitting Applications (docs/submitting-applications.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The usual deciding factors are whether the working set fits one machine, how much CPU the job needs, whether it must survive machine failures, whether it is a stream, and whether it will later need a cluster.
+
+## Is there a data size threshold?
+
+No published data size marks the point where Spark starts to pay. In "Scalability! But at what COST?" (2015), Frank McSherry, Michael Isard and Derek Murray compared published graph-processing results with single-threaded programs on a laptop. For 20 PageRank iterations on the twitter_rv graph, the single thread took 300 seconds reading from SSD, against reported times of 857 seconds for Spark and 419 seconds for [GraphX](/wiki/GraphX) on 128 cores each.<Ref name="cost" /> The authors' point is that scalability alone does not show that a system is fast, and they caution that the comparisons are neither perfect nor always fair.<Ref name="cost" />
+
+The size of one machine also varies widely. DuckDB's documentation says it can be deployed on anything from small edge devices to "large multi-terabyte memory servers with 100+ CPU cores".<Ref name="whyduck" url="https://duckdb.org/why_duckdb" title="Why DuckDB" publisher="DuckDB Foundation" accessDate="2026-12-15" /> The Spark hardware guide, for comparison, says Spark can run well with anywhere from 8 GiB to hundreds of gigabytes of memory per machine.<Ref name="hw" url="https://github.com/apache/spark/blob/v4.3.0/docs/hardware-provisioning.md" title="Hardware Provisioning (docs/hardware-provisioning.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> A rule such as "Spark is overkill under 1 TB" therefore depends on which machine, which queries and which alternative are meant.
+
+## Is Spark only for petabyte-scale data?
+
+Spark's documentation describes it as "a unified analytics engine for large-scale data processing", but it also runs on a single machine.<Ref name="docs" url="https://spark.apache.org/docs/4.3.0/" title="Spark Overview (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The master URL `local[*]` runs Spark with as many worker threads as the machine has logical cores.<Ref name="submit" /> PySpark can be installed with `pip install pyspark`, which the documentation describes as "usually for local usage or as a client to connect to a cluster"; it requires Java 17 or later.<Ref name="install" url="https://spark.apache.org/docs/4.3.0/api/python/getting_started/install.html" title="Installation (PySpark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+The cost of using Spark on small data is fixed overhead rather than a minimum size. The authors of the 2026 Spark proposal for faster laptop queries wrote that on small datasets (for example under 100 MB) "even simple queries can take multiple seconds", and the proposal aims to reduce that overhead in local mode.<Ref name="discuss" url="https://lists.apache.org/thread/t948bg470kcw6zwjcy9bsq213p5qdjyd" title="[DISCUSS] SPIP: Faster queries in local laptop mode for Apache Spark" author="Daniel Tenedorio" publisher="dev@spark.apache.org" date="2026-05-04" accessDate="2026-12-15" /> See [Small-query overhead in Spark](/wiki/Small-query_overhead_in_Spark) and [Project Feather (Apache Spark)](</wiki/Project_Feather_(Apache_Spark)>).
+
+## Does data that fits in memory need Spark?
+
+Data that fits in memory can be processed by single-node tools, and the choice then rests on factors other than size. Memory is still a constraint for some of them. The pandas documentation says pandas provides data structures for in-memory analytics, and that even datasets that are "a sizable fraction of memory become unwieldy, as some pandas operations need to make intermediate copies"; for workflows that cannot be split into independent chunks, it points to other libraries.<Ref name="pandas" url="https://pandas.pydata.org/docs/user_guide/scale.html" title="Scaling to large datasets (pandas 3.1 documentation)" publisher="pandas via NumFOCUS" accessDate="2026-12-15" /> DuckDB can process data larger than memory by spilling to disk, for grouping, joins, sorting and window functions, though a query with several blocking operators may still run out of memory.<Ref name="ducktune" url="https://duckdb.org/docs/2.0/guides/performance/how_to_tune_workloads" title="Tuning Workloads (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" />
+
+How much memory a query needs depends on the query as well as the data. DuckDB's documentation says that queries have a larger effect on memory needs than dataset size, and gives approximations of 1 to 2 GB per thread for aggregation-heavy work and 3 to 4 GB per thread for join-heavy work.<Ref name="duckenv" url="https://duckdb.org/docs/2.0/guides/performance/environment" title="Environment (DuckDB 2.0)" publisher="DuckDB Foundation" accessDate="2026-12-15" /> "Fits in memory" therefore means the working set of the query, not only the size of the input files. See [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing).
+
+## Factors other than data size
+
+| Factor | What Spark provides | What a single-node engine does |
+|---|---|---|
+| **Working set larger than one machine** | Total memory and disk of the cluster; shuffle and aggregation data spill to `spark.local.dir`<Ref name="rddguide" url="https://github.com/apache/spark/blob/v4.3.0/docs/rdd-programming-guide.md" title="RDD Programming Guide (docs/rdd-programming-guide.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> | Limited to one machine's memory and disk, with spilling in engines that support it<Ref name="ducktune" /> |
+| **Machine failures** | Failed tasks are retried (`spark.task.maxFailures`, default 4) and lost cached partitions are recomputed from their lineage<Ref name="config" url="https://github.com/apache/spark/blob/v4.3.0/docs/configuration.md" title="Spark Configuration (docs/configuration.md at v4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="rddguide" /> | The job is rerun |
+| **Stream processing** | [Structured Streaming](/wiki/Structured_Streaming) on the same DataFrame API<Ref name="docs" /> | Depends on the engine |
+| **Machine learning and graphs** | [MLlib](/wiki/MLlib) and [GraphX](/wiki/GraphX)<Ref name="docs" /> | Separate libraries |
+| **Languages** | Java, Scala, Python and R (R deprecated)<Ref name="docs" /> | Depends on the engine; DuckDB has clients for C, C++, Go, Python, R, Rust, Java, Node.js and others<Ref name="whyduck" /> |
+| **Later growth** | The same program runs on a cluster by changing the master URL<Ref name="submit" /> | A move to a distributed engine, unless the tables are shared |
+| **Fixed overhead** | JVM start-up and per-query scheduling; see [Limitations of Apache Spark](/wiki/Limitations_of_Apache_Spark) | Embedded engines such as DuckDB run in the host process, with no server<Ref name="whyduck" /> |
+
+## Choosing between them
+
+The question is often decided per job rather than per platform. In an [open lakehouse](/wiki/Open_lakehouse), tables in an [open table format](/wiki/Open_table_format) such as [Apache Iceberg](/wiki/Apache_Iceberg) or [Delta Lake](/wiki/Delta_Lake) are files in object storage, so a single-node engine and Spark can read the same tables; see [Parquet and DuckDB vs a lakehouse](/wiki/Parquet_and_DuckDB_vs_a_lakehouse). The comparison pages set out the documented differences engine by engine: [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data), [PySpark vs pandas](/wiki/PySpark_vs_pandas), [Apache Spark vs Dask](/wiki/Apache_Spark_vs_Dask), [Apache Spark vs Ray](/wiki/Apache_Spark_vs_Ray) and [Apache Spark vs Trino](/wiki/Apache_Spark_vs_Trino).
+
+## See also
+
+- [Limitations of Apache Spark](/wiki/Limitations_of_Apache_Spark)
+- [Single-node vs distributed processing](/wiki/Single-node_vs_distributed_processing)
+- [Spark vs DuckDB for small data](/wiki/Spark_vs_DuckDB_for_small_data)
+- [Spark on a laptop](/wiki/Spark_on_a_laptop)
+- [MapReduce vs Apache Spark](/wiki/MapReduce_vs_Apache_Spark)
+
+## References
+
+<References />
