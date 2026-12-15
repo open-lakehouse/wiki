@@ -1,0 +1,91 @@
+---
+title: FetchFailedException (Spark)
+description: In Apache Spark, a FetchFailedException is the error a task raises when it cannot read a shuffle block written by an earlier stage; Spark responds by marking that map output lost and rerunning the earlier stage, and aborts the job after four consecutive failed attempts of a stage.
+categories: [Concepts, Glossary terms, Apache Spark]
+dyk: "a [FetchFailedException](</wiki/FetchFailedException_(Spark)>) in Spark does not count toward a task's retry limit; instead Spark reruns the stage that wrote the missing shuffle data"
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (FetchFailedException.scala, TaskEndReason.scala, DAGScheduler.scala, TaskSetManager.scala, MapOutputTracker.scala, docs/configuration.md, docs/job-scheduling.md, docs/running-on-kubernetes.md)
+infobox:
+  type: concept
+  also_known_as: Shuffle fetch failure, FetchFailed, MetadataFetchFailedException
+  field: Distributed data processing
+  key_parts: Shuffle blocks, map output tracker, stage resubmission, `spark.stage.maxConsecutiveAttempts`
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Shuffle](/wiki/Shuffle), [External shuffle service](/wiki/External_shuffle_service), [Executor](/wiki/Executor), [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>), [Executor decommissioning](/wiki/Executor_decommissioning)"
+navbox: true
+---
+
+In [Apache Spark](/wiki/Apache_Spark), a **`FetchFailedException`** is the error a task raises when it cannot read a [shuffle](/wiki/Shuffle) block that a task of an earlier stage wrote. Spark's source describes it as a failure "to fetch a shuffle block"; the executor reports it to the scheduler, which marks the missing map output as lost and resubmits the earlier stage to recompute it.<Ref name="ffe" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/shuffle/FetchFailedException.scala" title="FetchFailedException.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /><Ref name="dag" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala" title="DAGScheduler.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> The usual root cause is that the [executor](/wiki/Executor) holding the shuffle files died or became unreachable, most often because it ran out of memory or was removed; a job fails with this error when the same stage fails `spark.stage.maxConsecutiveAttempts` times in a row (default 4).<Ref name="config" url="https://spark.apache.org/docs/4.3.0/configuration.html" title="Spark Configuration (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+## What a shuffle fetch failure is
+
+In a shuffle, each map task writes its output to local disk on its executor, and that executor then serves the files when reduce tasks of the next stage fetch them.<Ref name="jobsched" url="https://spark.apache.org/docs/4.3.0/job-scheduling.html" title="Job Scheduling (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> The driver's map output tracker records where each map output lives. A fetch failure happens on the reduce side when a block cannot be read: the executor or [external shuffle service](/wiki/External_shuffle_service) that should serve it is gone or does not answer, the block is missing or corrupt, or the tracker has no location for it.
+
+Two forms appear in logs:
+
+| Exception | Meaning |
+|---|---|
+| `org.apache.spark.shuffle.FetchFailedException` | A specific block could not be fetched from a specific block manager address<Ref name="ffe" /> |
+| `org.apache.spark.shuffle.MetadataFetchFailedException` | A subclass with no address: the map output tracker has no location, logged as "Missing an output location for shuffle N partition M"<Ref name="ffe" /><Ref name="mot" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/MapOutputTracker.scala" title="MapOutputTracker.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> |
+
+## What Spark does after a fetch failure
+
+1. **The task fails with reason `FetchFailed`.** This reason does not count toward the task's `spark.task.maxFailures` limit.<Ref name="ter" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/TaskEndReason.scala" title="TaskEndReason.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> The task set of the failing stage stops launching new tasks.<Ref name="tsm" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala" title="TaskSetManager.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+1. **The map output is unregistered.** The scheduler removes the failed map output and treats all shuffle data of that executor as lost. With the external shuffle service on and `spark.files.fetchFailure.unRegisterOutputOnHost` set to true (default false), it unregisters the outputs of every executor on that host instead.<Ref name="dag" /><Ref name="cfgpkg" url="https://github.com/apache/spark/blob/v4.3.0/core/src/main/scala/org/apache/spark/internal/config/package.scala" title="internal/config/package.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+1. **Both stages are resubmitted.** The failed reduce stage and the map stage that produced the shuffle are queued for resubmission. The scheduler remembers which map outputs still exist, so the map stage recomputes the missing ones; a stage whose output is not deterministic can be rolled back and rerun in full.<Ref name="dag" />
+1. **The job is aborted after too many attempts.** When a stage has failed `spark.stage.maxConsecutiveAttempts` (default 4) consecutive times, the scheduler aborts it with a message that the stage "has failed the maximum allowable number of times", followed by the most recent failure reason.<Ref name="dag" /><Ref name="config" />
+
+Fetch failures caused by an executor that is being decommissioned are not counted toward that limit by default (`spark.stage.ignoreDecommissionFetchFailure`, default true).<Ref name="config" />
+
+## Common causes
+
+| Cause | What happens | Where to look |
+|---|---|---|
+| The executor that wrote the shuffle files died | Its files are no longer served, unless an external shuffle service or decommissioning kept them | Executor logs; the Executors tab of the [Spark UI](/wiki/Spark_UI); see [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>) |
+| The container was killed for exceeding memory | Same as above, on YARN or Kubernetes | [YARN container killed for exceeding memory limits](/wiki/YARN_container_killed_for_exceeding_memory_limits) |
+| The executor was removed by [dynamic allocation](/wiki/Dynamic_allocation) or lost with its node | Same as above | Event timeline on the Jobs tab |
+| Long garbage collection pauses or network trouble on the serving side | Fetches time out; Spark retries them first | GC time on the Executors tab; see [Garbage collection in Spark](/wiki/Garbage_collection_in_Spark) |
+| Too many concurrent fetches against one executor or NodeManager | The serving process can fail under load | `spark.reducer.maxBlocksInFlightPerAddress`, `spark.reducer.maxReqsInFlight`<Ref name="config" /> |
+| Corrupt shuffle data | Spark detects corruption in fetched blocks (`spark.shuffle.detectCorrupt`, default true) and, with checksums on (`spark.shuffle.checksum.enabled`, default true), tries to diagnose its cause<Ref name="config" /> | Executor logs |
+
+Failed fetches caused by I/O errors are retried before they become a fetch failure: `spark.shuffle.io.maxRetries` (default 3) times, `spark.shuffle.io.retryWait` (default 5s) apart, for a maximum added delay of 15 seconds by default. The Spark documentation describes this retry as stabilizing large shuffles "in the face of long GC pauses or transient network connectivity issues".<Ref name="config" /> Idle shuffle connections time out after `spark.shuffle.io.connectionTimeout`, which defaults to `spark.network.timeout` (120s).<Ref name="config" />
+
+## How to fix a FetchFailedException
+
+The fix depends on why the serving side went away; the fetch failure itself is a symptom.
+
+- **Find the lost executor.** The exception names the block manager address it tried to reach. Its executor log, or the container exit reason on YARN or Kubernetes, usually shows the real failure, such as a heap [out-of-memory error](</wiki/Out-of-memory_errors_(Spark)>) or a container kill.
+- **Give tasks less data each.** More shuffle partitions (`spark.sql.shuffle.partitions`, or AQE coalescing from a larger start) make each map output and each reduce task smaller; fixing [data skew](/wiki/Data_skew) removes an oversized partition that can exhaust one executor's memory.<Ref name="perf" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+- **Keep shuffle files when executors leave.** The external shuffle service (`spark.shuffle.service.enabled`) serves shuffle files beyond an executor's lifetime; graceful decommissioning (`spark.decommission.enabled` with `spark.storage.decommission.shuffleBlocks.enabled`) migrates them to another executor before removal.<Ref name="config" /><Ref name="jobsched" /> Spark on Kubernetes does not support the external shuffle service, and its local directories are `emptyDir` volumes by default, which do not outlive the pod.<Ref name="jobsched" /><Ref name="k8s" url="https://spark.apache.org/docs/4.3.0/running-on-kubernetes.html" title="Running Spark on Kubernetes (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> See [Executor decommissioning](/wiki/Executor_decommissioning), [Remote shuffle service](/wiki/Remote_shuffle_service) and [Spark Kubernetes shuffle storage](/wiki/Spark_Kubernetes_shuffle_storage).
+- **Tolerate slow servers.** Raising `spark.shuffle.io.maxRetries`, `spark.shuffle.io.retryWait` or `spark.network.timeout` gives a busy or pausing executor more time; this helps with transient problems, not with an executor that is gone.<Ref name="config" />
+- **Limit fetch pressure.** Lowering `spark.reducer.maxBlocksInFlightPerAddress` or `spark.reducer.maxReqsInFlight` (both unlimited by default) reduces the load on each serving executor or NodeManager, and `spark.network.maxRemoteBlockSizeFetchToMem` (default 200m) sends large remote blocks to disk instead of memory.<Ref name="config" />
+
+[Push-based shuffle](/wiki/Push-based_shuffle) (`spark.shuffle.push.enabled`, default false) merges shuffle blocks on remote external shuffle services and is described by the Spark documentation as improving shuffle reliability; it is supported only on YARN with the external shuffle service.<Ref name="config" />
+
+## Example
+
+Settings for a YARN job whose stages fail with fetch failures after executors are removed by dynamic allocation:
+
+```text
+spark.dynamicAllocation.enabled   true
+spark.shuffle.service.enabled     true
+spark.shuffle.io.maxRetries       6
+spark.shuffle.io.retryWait        10s
+```
+
+The external shuffle service must also be running in each NodeManager for `spark.shuffle.service.enabled` to work.<Ref name="config" /><Ref name="jobsched" />
+
+## See also
+
+- [Shuffle](/wiki/Shuffle)
+- [External shuffle service](/wiki/External_shuffle_service)
+- [Executor decommissioning](/wiki/Executor_decommissioning)
+- [Out-of-memory errors (Spark)](</wiki/Out-of-memory_errors_(Spark)>)
+- [YARN container killed for exceeding memory limits](/wiki/YARN_container_killed_for_exceeding_memory_limits)
+- [Data skew](/wiki/Data_skew)
+- [Executor sizing (Spark)](</wiki/Executor_sizing_(Spark)>)
+
+## References
+
+<References />
