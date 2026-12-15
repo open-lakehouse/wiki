@@ -1,0 +1,102 @@
+---
+title: Recovering a Delta table after a failed write
+description: A Delta Lake write that fails before it commits leaves the table at its previous version, so the job can be rerun. A write that committed bad data is undone with RESTORE TABLE ... TO VERSION AS OF, as long as VACUUM has not deleted the older version's files.
+categories: [Concepts, Table formats]
+verified:
+  date: "2026-12-15"
+  against: "PROTOCOL.md, docs/src/content/docs/delta-utility/index.mdx (history, restore, vacuum), delta-batch.mdx (idempotent writes), concurrency-control.mdx, delta-storage.mdx and table-properties.mdx, spark/src/main/resources/error/delta-error-classes.json and spark/src/main/antlr4/io/delta/sql/parser/DeltaSqlBase.g4, at tag v4.5.0 of delta-io/delta"
+infobox:
+  type: concept
+  also_known_as: Delta Lake rollback, undoing a bad Delta write, RESTORE TABLE
+  field: "[Delta Lake](/wiki/Delta_Lake)"
+  key_parts: "Atomic commits to the transaction log, DESCRIBE HISTORY, RESTORE, idempotent writes (txnAppId, txnVersion), VACUUM retention"
+  related: "[Delta Lake transaction log](/wiki/Delta_Lake_transaction_log), [Commit conflict](/wiki/Commit_conflict), [Delta Lake vacuum](/wiki/Delta_Lake_vacuum), [Time travel (SQL)](</wiki/Time_travel_(SQL)>)"
+navbox: true
+---
+
+**Recovering a [Delta Lake](/wiki/Delta_Lake) table after a failed write** depends on whether the write committed. A Delta writer first writes its data files and then commits by adding one entry to the [transaction log](/wiki/Delta_Lake_transaction_log); a job that fails before that entry exists leaves the table at its previous version, and its files are never read.<Ref name="proto" url="https://github.com/delta-io/delta/blob/v4.5.0/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> Such a job can simply be rerun. A write that committed bad or partial data is undone with `RESTORE TABLE ... TO VERSION AS OF`, which works only while the older version's data files have not been deleted by [VACUUM](/wiki/Delta_Lake_vacuum).<Ref name="utility" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-utility/index.mdx" title="Table utility commands (docs at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />
+
+## How a Delta write can fail
+
+Delta writes go through three stages: read the latest version, write new data files, then validate and commit. If validation finds a conflicting concurrent commit, the write fails with a concurrent modification exception and nothing is committed.<Ref name="cc" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/concurrency-control.mdx" title="Concurrency control (docs at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> Each commit is one atomic version: a table has a single serial history of versions numbered with contiguous integers, and readers see only committed versions.<Ref name="proto" />
+
+| What happened | State of the table | Recovery |
+|---|---|---|
+| Job failed before its commit (task error, cluster lost, driver killed) | Unchanged; data files already written are not referenced by any version | Rerun the job; [VACUUM](/wiki/Delta_Lake_vacuum) later removes the unreferenced files once they are older than the retention period<Ref name="utility" /> |
+| Commit rejected by a conflict (`ConcurrentAppendException` and similar) | Unchanged | Rerun; see [Commit conflict](/wiki/Commit_conflict)<Ref name="cc" /> |
+| Job committed, then failed and was retried | The first attempt's data is in the table; the retry may write it again | Idempotent writes with `txnAppId` and `txnVersion` prevent the duplicate<Ref name="batch" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-batch.mdx" title="Table batch reads and writes (docs at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> |
+| Job committed wrong data, or a multi-step job committed only some steps | The bad commits are in the history | `RESTORE` to the last good version<Ref name="utility" /> |
+| Files of a version were deleted by hand or by `VACUUM` | That version cannot be read in full | `RESTORE` to it fails; a partial restore is possible with `spark.sql.files.ignoreMissingFiles=true`<Ref name="utility" /> |
+| Log entries were removed | Some older versions can no longer be reconstructed | Error `DELTA_TRUNCATED_TRANSACTION_LOG`; those versions are not recoverable from the log<Ref name="errors" url="https://github.com/delta-io/delta/blob/v4.5.0/spark/src/main/resources/error/delta-error-classes.json" title="delta-error-classes.json (v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> |
+
+## How to find the last good version
+
+`DESCRIBE HISTORY` lists the table's commits newest first, with the `version`, `timestamp`, `operation`, `operationParameters`, `readVersion` and `operationMetrics` of each. By default the history covers 30 days.<Ref name="utility" />
+
+```sql
+DESCRIBE HISTORY sales.orders LIMIT 10;
+
+-- Inspect a candidate version before restoring it
+SELECT count(*) FROM sales.orders VERSION AS OF 41;
+```
+
+The second query uses [time travel](</wiki/Time_travel_(SQL)>), which reads an older version without changing the table.
+
+## How to roll back with RESTORE
+
+`RESTORE` sets the table back to an earlier version or timestamp. It is itself a new commit, so the bad versions stay in the history and a restore can be restored again.<Ref name="utility" />
+
+```sql
+RESTORE TABLE sales.orders TO VERSION AS OF 41;
+RESTORE TABLE delta.`s3://bucket/sales/orders` TO TIMESTAMP AS OF '2026-12-14 08:00:00';
+```
+
+```python
+from delta.tables import DeltaTable
+
+DeltaTable.forName(spark, "sales.orders").restoreToVersion(41)
+```
+
+The timestamp format is `yyyy-MM-dd HH:mm:ss`, or a date alone. The command returns metrics such as `num_removed_files` and `num_restored_files`.<Ref name="utility" />
+
+<Warning>
+`RESTORE` is a data-changing operation: its log entries set `dataChange` to `true`, so a streaming query reading the table treats the restored files as new data and can process rows it has already seen, producing duplicates downstream.<Ref name="utility" />
+</Warning>
+
+The Delta Lake 4.5.0 SQL grammar has `RESTORE` but no `FSCK` command.<Ref name="grammar" url="https://github.com/delta-io/delta/blob/v4.5.0/spark/src/main/antlr4/io/delta/sql/parser/DeltaSqlBase.g4" title="DeltaSqlBase.g4 (v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />
+
+## What limits recovery
+
+| Setting | Default | Effect on recovery |
+|---|---|---|
+| `delta.deletedFileRetentionDuration` | `interval 1 week` | `VACUUM` may delete files removed longer ago than this; versions that need them can no longer be restored in full<Ref name="props" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/table-properties.mdx" title="Delta table properties reference (docs at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" /> |
+| `delta.logRetentionDuration` | `interval 30 days` | Log entries older than this are removed when checkpoints are written, which limits how far back history and time travel reach<Ref name="props" /> |
+
+Both are table properties, set with `ALTER TABLE ... SET TBLPROPERTIES`. A longer `delta.deletedFileRetentionDuration` keeps restore points longer at the cost of storage for the old files.
+
+## Preventing duplicate and partial writes
+
+- **Idempotent writes.** The `DataFrameWriter` options `txnAppId` (a string, such as the job name) and `txnVersion` (an increasing number) make a retried write a no-op when the table already holds that application's version; a write with a lower or equal `txnVersion` for the same `txnAppId` is ignored. The same can be set with `spark.databricks.delta.write.txnAppId` and `spark.databricks.delta.write.txnVersion`. The documentation warns that a retry with the same options but different data is also ignored.<Ref name="batch" />
+- **One commit per logical change.** A single `MERGE`, `INSERT OVERWRITE` or `replaceWhere` write is one atomic version, so there is no partial state between its steps.<Ref name="proto" />
+- **Storage that supports concurrent commits.** The storage documentation warns that concurrent writes to one table on S3 from several Spark drivers can lose data unless commits are coordinated; Delta Lake for Spark 4.5 uses S3 conditional writes for this on compatible Hadoop runtimes, and a DynamoDB-based `LogStore` remains available.<Ref name="storage" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-storage.mdx" title="Storage configuration (docs at v4.5.0)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-15" />
+
+## Comparison with Apache Iceberg
+
+| | Delta Lake | [Apache Iceberg](/wiki/Apache_Iceberg) |
+|---|---|---|
+| Uncommitted files of a failed job | Unreferenced; removed by `VACUUM` after the retention period<Ref name="utility" /> | [Orphan files](/wiki/Orphan_files); removed by `remove_orphan_files`<Ref name="iceprocs" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+| Roll back to an earlier state | `RESTORE TABLE ... TO VERSION AS OF` (a new commit)<Ref name="utility" /> | `rollback_to_snapshot`, `rollback_to_timestamp` or `set_current_snapshot`<Ref name="iceprocs" /> |
+| Find the version | `DESCRIBE HISTORY`<Ref name="utility" /> | The `history` and `snapshots` metadata tables<Ref name="icequeries" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-queries.md" title="Spark Queries (docs/docs/spark-queries.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> |
+
+## See also
+
+- [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log)
+- [Delta Lake vacuum](/wiki/Delta_Lake_vacuum)
+- [Commit conflict](/wiki/Commit_conflict)
+- [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
+- [Orphan files](/wiki/Orphan_files)
+- [Delta Lake protocol versions](/wiki/Delta_Lake_protocol_versions)
+
+## References
+
+<References />
