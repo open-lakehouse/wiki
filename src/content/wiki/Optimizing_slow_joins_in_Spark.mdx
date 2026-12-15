@@ -1,0 +1,103 @@
+---
+title: Optimizing slow joins in Spark
+description: Optimizing a slow join in Apache Spark means finding which part of the join takes the time, usually the shuffle, a skewed key, a poor join strategy or an exploding output, and changing the data, the plan or the settings to remove it.
+categories: [Concepts, Apache Spark]
+verified:
+  date: "2026-12-15"
+  against: the v4.3.0 tag of apache/spark (docs/sql-performance-tuning.md, docs/web-ui.md, docs/sql-ref-syntax-qry-select-hints.md, SparkStrategies.scala, adaptive/OptimizeSkewedJoin.scala, SQLConf.scala)
+infobox:
+  type: concept
+  also_known_as: Join tuning, skewed join optimization
+  field: Distributed query processing
+  key_parts: Join strategy, shuffle partitions, data skew, statistics, Adaptive Query Execution
+  implementations: "[Apache Spark](/wiki/Apache_Spark)"
+  related: "[Broadcast join vs sort-merge join](/wiki/Broadcast_join_vs_sort-merge_join), [Data skew](/wiki/Data_skew), [Salting](/wiki/Salting), [Adaptive Query Execution](/wiki/Adaptive_Query_Execution), [Spark UI](/wiki/Spark_UI)"
+navbox: true
+---
+
+**Optimizing a slow join** in [Apache Spark](/wiki/Apache_Spark) means finding which part of the join takes the time, usually the [shuffle](/wiki/Shuffle), a skewed key, a poor choice of join strategy or an output much larger than its inputs, and changing the data, the plan or the settings to remove it. The main levers are reading less data before the join, using a [broadcast join](/wiki/Broadcast_join) when one side is small, letting [Adaptive Query Execution](/wiki/Adaptive_Query_Execution) (AQE) split skewed partitions and coalesce small ones, and giving the planner accurate statistics.<Ref name="perf" url="https://spark.apache.org/docs/4.3.0/sql-performance-tuning.html" title="Performance Tuning (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> For a skewed join that AQE cannot split, [salting](/wiki/Salting) the hot keys spreads them over several tasks by hand.
+
+## How to find why a join is slow
+
+The [Spark UI](/wiki/Spark_UI) shows where the time goes.<Ref name="webui" url="https://spark.apache.org/docs/4.3.0/web-ui.html" title="Web UI (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" />
+
+| Symptom | Where in the Spark UI | Likely cause |
+|---|---|---|
+| One or a few tasks run much longer than the median | Stage page, task summary (Duration, Shuffle Read Size) | [Data skew](/wiki/Data_skew) on the join key |
+| High **Shuffle Read Fetch Wait Time** or **Shuffle Remote Reads** | Stage page | Large shuffle of both sides |
+| Non-zero **Shuffle spill (disk)**, or `spill size` on a `Sort` | Stage page; SQL tab | Too little execution memory per task; see [Spill (memory)](</wiki/Spill_(memory)>) |
+| A join's `number of output rows` far above its inputs | SQL tab | Duplicate keys on both sides, or a missing join condition |
+| `BroadcastNestedLoopJoin` or `CartesianProduct` in the plan | SQL tab, plan details | A join without an equality condition |
+| High **GC time** | Stage page; Executors tab | Heap pressure; see [Garbage collection in Spark](/wiki/Garbage_collection_in_Spark) |
+
+The metric names are those of the Spark 4.3.0 web UI documentation.<Ref name="webui" /> `EXPLAIN FORMATTED` or the SQL tab's plan shows which join strategy Spark chose, and `EXPLAIN COST` shows the size estimates behind that choice.<Ref name="perf" />
+
+## Read less before the join
+
+A join is cheaper when less data reaches it: selecting only the needed columns ([column pruning](/wiki/Column_pruning)) and filtering before the join reduce what is shuffled. When the join key is a partition column of the larger table, [dynamic partition pruning](/wiki/Dynamic_partition_pruning) uses the other side's values to skip partitions; it is on by default (`spark.sql.optimizer.dynamicPartitionPruning.enabled`).<Ref name="sqlconf" url="https://github.com/apache/spark/blob/v4.3.0/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala" title="SQLConf.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+
+## Choose the join strategy
+
+For an equality join without hints, Spark 4.3.0 picks a broadcast hash join when one side is small enough to broadcast, otherwise, by default, a [sort-merge join](/wiki/Sort-merge_join).<Ref name="strategies" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala" title="SparkStrategies.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> A broadcast join does not shuffle the larger side, which removes the largest shuffle from the query; a sort-merge join shuffles and sorts both sides but has no size limit on either. The trade-offs are compared in [Broadcast join vs sort-merge join](/wiki/Broadcast_join_vs_sort-merge_join).
+
+- **Raise or lower the threshold.** `spark.sql.autoBroadcastJoinThreshold` (default 10 MB) is the largest estimated size Spark broadcasts automatically; -1 disables automatic broadcasting.<Ref name="perf" />
+- **Hint the strategy.** `BROADCAST`, `MERGE`, `SHUFFLE_HASH` and `SHUFFLE_REPLICATE_NL` hints ask for a strategy; Spark ignores a hint the join type does not support.<Ref name="perf" /> See [Join strategy hints](/wiki/Join_strategy_hints).
+- **Give the planner statistics.** Spark's estimates come from the data source, from the catalog after `ANALYZE TABLE`, and from runtime statistics; missing or inaccurate statistics lead to poor plans.<Ref name="perf" /> The [cost-based optimizer](</wiki/Cost-based_optimizer_(Spark)>) is off by default (`spark.sql.cbo.enabled`).<Ref name="sqlconf" />
+
+A join with no equality condition cannot use a hash or sort-merge join. Spark then uses a broadcast nested loop join or a Cartesian product; the planner's own comment on the last-resort broadcast nested loop join is that "it may OOM".<Ref name="strategies" /> Adding an equality condition, even on a coarse key such as a date, lets Spark use a shuffle-based join.
+
+## Skewed joins
+
+A join is skewed when a few key values hold much more data than the rest, so the tasks for those keys run far longer. AQE handles skew in sort-merge and shuffled hash joins at runtime: it splits each skewed partition into smaller ones and replicates the matching partition of the other side, so the pieces run as parallel tasks.<Ref name="skewrule" url="https://github.com/apache/spark/blob/v4.3.0/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala" title="OptimizeSkewedJoin.scala (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" />
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `spark.sql.adaptive.enabled` | true | AQE on<Ref name="perf" /> |
+| `spark.sql.adaptive.skewJoin.enabled` | true | Split skewed join partitions<Ref name="perf" /> |
+| `spark.sql.adaptive.skewJoin.skewedPartitionFactor` | 5.0 | Skewed if larger than this times the median partition size<Ref name="perf" /> |
+| `spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes` | 256MB | ... and larger than this<Ref name="perf" /> |
+| `spark.sql.adaptive.forceOptimizeSkewedJoin` | false | Apply the rule even if it adds a shuffle<Ref name="sqlconf" /> |
+
+AQE splits the left side only for inner, cross, left semi, left anti and left outer joins, and the right side only for inner, cross and right outer joins.<Ref name="skewrule" /> A full outer join, or a left outer join whose right side is skewed, is therefore not split. For those cases, for skew below the thresholds, or with AQE off, the remedies are to lower the thresholds,<Ref name="perf" /> broadcast the smaller side if it fits, or [salt](/wiki/Salting) the hot keys: add a random number to the key on the skewed side and replicate the other side once per salt value. Rows with a null join key are filtered out by an equality join,<Ref name="nulls" url="https://spark.apache.org/docs/4.3.0/sql-ref-null-semantics.html" title="NULL Semantics (Spark 4.3.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> so when many rows have a null key, removing them before an outer join, or before the shuffle, keeps them out of one oversized partition. See [Data skew](/wiki/Data_skew).
+
+## Shuffle partitions
+
+The number of partitions of a join's shuffle is `spark.sql.shuffle.partitions` (default 200).<Ref name="perf" /> Too few partitions make each task large and can cause spill; too many make each task tiny. With AQE on, Spark coalesces small contiguous shuffle partitions after the shuffle (`spark.sql.adaptive.coalescePartitions.enabled`, default true). By default it does so to maximize parallelism (`spark.sql.adaptive.coalescePartitions.parallelismFirst`, default true), respecting only a 1 MB minimum; with that setting false, it targets `spark.sql.adaptive.advisoryPartitionSizeInBytes` (default 64 MB), and the documentation recommends false on a busy cluster.<Ref name="perf" />
+
+## Avoid the shuffle with the storage layout
+
+When both tables are already partitioned or bucketed on the join key in a compatible way, Spark can join them without shuffling either side. For tables bucketed with Spark's own bucketing, this is a bucket join (see [Bucketing](/wiki/Bucketing)). The [storage-partitioned join](/wiki/Storage-partitioned_join) generalizes it to V2 data sources partitioned by functions registered in a `FunctionCatalog`, and is controlled by `spark.sql.sources.v2.bucketing.enabled` (default true) and related settings.<Ref name="perf" />
+
+## Example
+
+A PySpark session that checks the chosen strategy, then broadcasts a small dimension table and drops null keys from a skewed fact table:
+
+```python
+from pyspark.sql import functions as F
+
+facts = spark.table("events").select("user_id", "event_type", "ts")
+users = spark.table("users").select("user_id", "country")
+
+joined = (
+    facts.where(F.col("user_id").isNotNull())
+         .join(F.broadcast(users), "user_id")
+)
+joined.explain(mode="formatted")
+```
+
+`broadcast()` marks a DataFrame as small enough for a broadcast join,<Ref name="pyfuncs" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/functions/builtin.py" title="python/pyspark/sql/functions/builtin.py (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> and `explain(mode="formatted")` splits the output into a plan outline and node details.<Ref name="pydf" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/sql/dataframe.py" title="python/pyspark/sql/dataframe.py (v4.3.0)" publisher="GitHub (apache/spark)" accessDate="2026-12-15" /> If `users` is too large to broadcast, removing the hint leaves the choice to Spark and AQE.
+
+## See also
+
+- [Broadcast join vs sort-merge join](/wiki/Broadcast_join_vs_sort-merge_join)
+- [Data skew](/wiki/Data_skew)
+- [Salting](/wiki/Salting)
+- [Adaptive Query Execution](/wiki/Adaptive_Query_Execution)
+- [Join strategy hints](/wiki/Join_strategy_hints)
+- [Storage-partitioned join](/wiki/Storage-partitioned_join)
+- [Spark UI](/wiki/Spark_UI)
+- [Executor sizing (Spark)](</wiki/Executor_sizing_(Spark)>)
+
+## References
+
+<References />
