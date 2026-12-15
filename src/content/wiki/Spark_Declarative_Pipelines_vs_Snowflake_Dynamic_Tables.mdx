@@ -1,0 +1,78 @@
+---
+title: Spark Declarative Pipelines vs Snowflake Dynamic Tables
+description: A comparison of Spark Declarative Pipelines and Snowflake Dynamic Tables, two declarative ways to keep derived tables up to date. SDP is part of open source Apache Spark and refreshes when a pipeline run is started; dynamic tables are a Snowflake feature refreshed by Snowflake to meet a target lag.
+categories: [Pipelines and orchestration, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide and, at tag v4.3.0 of apache/spark, LICENSE, DatasetManager.scala and TriggeredGraphExecution.scala; and the Snowflake documentation pages "Dynamic tables", "CREATE DYNAMIC TABLE" and "ALTER DYNAMIC TABLE"
+infobox:
+  type: concept
+  field: Declarative data pipelines
+  key_parts: Dataset definitions, refresh trigger (run versus target lag), incremental refresh, compute
+  related: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines), [Snowflake](/wiki/Snowflake), [Materialized view](/wiki/Materialized_view)"
+navbox: true
+---
+
+**Spark Declarative Pipelines vs Snowflake Dynamic Tables** compares two declarative ways to keep derived tables up to date from a query. [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP) is part of open source [Apache Spark](/wiki/Apache_Spark): a pipeline declares streaming tables and materialized views in Python or SQL, and each `spark-pipelines run` updates them in dependency order.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/declarative-pipelines-programming-guide.md" title="docs/declarative-pipelines-programming-guide.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> A dynamic table is a [Snowflake](/wiki/Snowflake) table that materializes the result of a `SELECT` query and that Snowflake refreshes on its own to stay within a target lag, using a virtual warehouse.<Ref name="dtabout" url="https://docs.snowflake.com/en/user-guide/dynamic-tables-about" title="Dynamic tables" publisher="Snowflake documentation" accessDate="2026-12-15" /> The main differences are what starts a refresh, how incremental work is expressed, and where the tables and compute live.
+
+## Differences
+
+| | Spark Declarative Pipelines (Spark 4.3.0) | Snowflake Dynamic Tables |
+|---|---|---|
+| **Type of product** | Open source framework, Apache License 2.0<Ref url="https://github.com/apache/spark/blob/v4.3.0/LICENSE" title="LICENSE (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | A feature of the Snowflake service<Ref name="dtabout" /> |
+| **Definition** | Python functions returning DataFrames, or SQL statements<Ref name="guide" /> | One SQL `SELECT` statement per table<Ref name="dtabout" /> |
+| **Kinds of dataset** | Streaming table, materialized view, temporary view, plus sinks<Ref name="guide" /> | Dynamic table<Ref name="dtabout" /> |
+| **Dependencies** | Inferred from the tables each query reads, within one pipeline<Ref name="guide" /> | Inferred between dynamic tables; `TARGET_LAG = DOWNSTREAM` refreshes a table only when tables that depend on it refresh<Ref name="dtcreate" url="https://docs.snowflake.com/en/sql-reference/sql/create-dynamic-table" title="CREATE DYNAMIC TABLE" publisher="Snowflake documentation" accessDate="2026-12-15" /> |
+| **What starts a refresh** | A `spark-pipelines run`; nothing refreshes between runs<Ref name="guide" /> | Snowflake's scheduler, aiming at the `TARGET_LAG` (minimum 60 seconds); or `ALTER DYNAMIC TABLE ... REFRESH`<Ref name="dtcreate" /><Ref name="dtalter" url="https://docs.snowflake.com/en/sql-reference/sql/alter-dynamic-table" title="ALTER DYNAMIC TABLE" publisher="Snowflake documentation" accessDate="2026-12-15" /> |
+| **Turning automatic refresh off** | Not applicable | `SCHEDULER = DISABLE`, or `ALTER DYNAMIC TABLE ... SUSPEND`<Ref name="dtcreate" /><Ref name="dtalter" /> |
+| **Incremental processing** | Streaming tables read only new input, tracked by checkpoints; materialized views are recomputed in full on each refresh<Ref name="guide" /><Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | `REFRESH_MODE` of `AUTO` (default), `FULL`, `INCREMENTAL`, `ADAPTIVE` or `CUSTOM_INCREMENTAL`; `INCREMENTAL` processes only rows changed since the last refresh<Ref name="dtcreate" /><Ref name="dtabout" /> |
+| **Compute** | The Spark cluster or [Spark Connect](/wiki/Spark_Connect) server the run uses<Ref name="guide" /> | The virtual warehouse named in `WAREHOUSE`, which is required<Ref name="dtcreate" /> |
+| **First refresh** | On the first `spark-pipelines run`; `spark-pipelines dry-run` checks the graph without reading or writing data<Ref name="guide" /> | `INITIALIZE = ON_CREATE` (default) refreshes the table synchronously at creation; `ON_SCHEDULE` waits for the next scheduled refresh<Ref name="dtcreate" /> |
+
+## How each one works
+
+In SDP, the pipeline is the unit of execution. A run registers all the datasets in the pipeline's files, resolves the [dataflow graph](</wiki/Dataflow_graph_(Spark_Declarative_Pipelines)>), and runs each flow when its inputs are ready. Streaming flows use the `AvailableNow` trigger, so they process what has arrived and stop, and the run ends when every flow is done.<Ref name="trig" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecution.scala" title="TriggeredGraphExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> A schedule is set outside SDP, for example with [Apache Airflow](/wiki/Apache_Airflow); see [Scheduling and backfills in Spark Declarative Pipelines](/wiki/Scheduling_and_backfills_in_Spark_Declarative_Pipelines).
+
+In Snowflake, each dynamic table is its own object with its own freshness target. The target lag tells Snowflake how fresh the data must be; actual lag can exceed it when refreshes take long.<Ref name="dtabout" /> A manual `ALTER DYNAMIC TABLE ... REFRESH` on a scheduler-managed table also refreshes its upstream dynamic tables.<Ref name="dtalter" />
+
+## Incremental refresh
+
+The two put incremental logic in different places. In SDP, it comes from choosing a [streaming table](/wiki/Streaming_table): its query reads a stream, and the checkpoint records what was read. A [materialized view](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>) in Spark 4.3.0 is truncated and recomputed on every refresh.<Ref name="dsm" /> See [Streaming table vs materialized view](/wiki/Streaming_table_vs_materialized_view).
+
+A dynamic table's query has no streaming syntax. With `REFRESH_MODE = AUTO`, Snowflake decides at creation time whether the definition can be refreshed incrementally; `INCREMENTAL` forces incremental refresh and fails creation if the query cannot support it, and `FULL` always refreshes the whole result.<Ref name="dtcreate" /><Ref name="dtabout" />
+
+## Example
+
+The same aggregate, as an SDP materialized view and as a dynamic table:
+
+```sql
+-- Spark Declarative Pipelines (a file in the pipeline's libraries)
+CREATE MATERIALIZED VIEW orders_by_state
+AS SELECT state, count(*) AS order_count
+FROM orders
+GROUP BY state;
+```
+
+```sql
+-- Snowflake
+CREATE DYNAMIC TABLE orders_by_state
+  TARGET_LAG = '10 minutes'
+  WAREHOUSE = transform_wh
+  REFRESH_MODE = AUTO
+AS SELECT state, count(*) AS order_count
+FROM orders
+GROUP BY state;
+```
+
+## See also
+
+- [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)
+- [Snowflake](/wiki/Snowflake)
+- [Streaming table vs materialized view](/wiki/Streaming_table_vs_materialized_view)
+- [Spark Declarative Pipelines vs Microsoft Fabric materialized lake views](/wiki/Spark_Declarative_Pipelines_vs_Microsoft_Fabric_materialized_lake_views)
+- [Spark Declarative Pipelines vs dbt](/wiki/Spark_Declarative_Pipelines_vs_dbt)
+- [Materialized view](/wiki/Materialized_view)
+
+## References
+
+<References />

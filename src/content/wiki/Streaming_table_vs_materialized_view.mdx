@@ -1,0 +1,100 @@
+---
+title: Streaming table vs materialized view
+description: In Spark Declarative Pipelines, a streaming table processes only input that arrived since the last run, while a materialized view is recomputed from its full input every time it is refreshed. The choice decides what each run costs, how updates in the source are handled, and when the result changes.
+categories: [Concepts, Pipelines and orchestration, Apache Spark, Comparisons]
+verified:
+  date: "2026-12-15"
+  against: the Spark 4.3.0 Declarative Pipelines programming guide; at tag v4.3.0 of apache/spark, DatasetManager.scala, GraphValidations.scala, TriggeredGraphExecution.scala and FlowProgressEventLogger.scala; SPARK-62025 and SPARK-56451; the Databricks page "Incremental refresh for materialized views" (updated 2026-11-24); and local runs of spark-pipelines with PySpark 4.3.0
+infobox:
+  type: concept
+  field: "[Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines)"
+  key_parts: Streaming flows and checkpoints versus one batch flow recomputed per refresh
+  related: "[Streaming table](/wiki/Streaming_table), [Materialized view (Spark Declarative Pipelines)](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>), [Full refresh and incremental refresh](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>)"
+navbox: true
+---
+
+**Streaming table vs materialized view** is the choice between the two stored dataset types of [Spark Declarative Pipelines](/wiki/Spark_Declarative_Pipelines) (SDP). A [streaming table](/wiki/Streaming_table) is written by one or more streaming flows and processes only the input that has arrived since the previous run; a [materialized view](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>) has exactly one batch flow and, in Spark 4.3.0, is truncated and recomputed from its full input each time a run refreshes it.<Ref name="guide" url="https://github.com/apache/spark/blob/v4.3.0/docs/declarative-pipelines-programming-guide.md" title="docs/declarative-pipelines-programming-guide.md (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /><Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> A streaming table's run cost follows the volume of new input, and a materialized view's follows the size of all its input. A streaming table keeps rows it has already written, while a materialized view always reflects the current contents of its sources.
+
+## Differences
+
+| | Streaming table | Materialized view |
+|---|---|---|
+| **Flows that write it** | One or more streaming flows<Ref name="guide" /> | Exactly one batch flow<Ref name="guide" /> |
+| **Python** | `@dp.table` on a function that returns a streaming DataFrame, or `dp.create_streaming_table` plus `@dp.append_flow`<Ref name="guide" /> | `@dp.materialized_view` on a function that returns a batch DataFrame<Ref name="guide" /> |
+| **SQL** | `CREATE STREAMING TABLE ... AS SELECT ... FROM STREAM source`<Ref name="guide" /> | `CREATE MATERIALIZED VIEW ... AS SELECT ...`<Ref name="guide" /> |
+| **What a normal run reads** | Input that arrived since the last run, tracked by a checkpoint per flow<Ref name="guide" /> | All of its input<Ref name="dsm" /> |
+| **What a normal run does to existing rows** | Keeps them and appends; the schema is merged with the new one<Ref name="dsm" /> | Truncates the table, then writes the whole new result<Ref name="dsm" /> |
+| **Updates and deletes in the source** | Not reflected in rows already written, unless the table is fully refreshed or fed by [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)<Ref name="guide" /> | Reflected on the next refresh |
+| **Full refresh** | Clears data and checkpoints and reprocesses all available input<Ref name="guide" /> | Same effect as a normal refresh<Ref name="dsm" /> |
+| **Several flows into one table** | Allowed, if every flow is streaming<Ref name="valid" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/GraphValidations.scala" title="GraphValidations.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> | Fails with `MATERIALIZED_VIEW_WITH_MULTIPLE_QUERIES`<Ref name="valid" /> |
+| **Target of AUTO CDC** | Yes; AUTO CDC requires a streaming table<Ref name="guide" /> | No<Ref name="guide" /> |
+
+## How each one is refreshed
+
+A streaming table's flow is a [Structured Streaming](/wiki/Structured_Streaming) query. SDP runs it with the `AvailableNow` trigger, so each run processes everything that has arrived since the checkpoint and then stops.<Ref name="trig" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/TriggeredGraphExecution.scala" title="TriggeredGraphExecution.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> The query does not need a filter for new rows; the checkpoint records what was read.<Ref name="guide" />
+
+A materialized view's flow is a batch query. The v4.3.0 source states the rule: a streaming table on a normal run is maintained incrementally, and every other case, including materialized views and any full refresh, is recomputed from scratch, with the existing data wiped and the schema taken from the current run.<Ref name="dsm" /> Open source SDP 4.3.0 has no incremental refresh for materialized views; SPARK-56451 asks for this behaviour to be documented.<Ref name="jira56451" url="https://issues.apache.org/jira/browse/SPARK-56451" title="SPARK-56451: Document how SDP datasets are stored and refreshed" publisher="Apache Software Foundation JIRA" accessDate="2026-12-15" />
+
+## Cost
+
+The cost of a run follows from these rules:
+
+- A streaming table's run reads and writes only the new input, so its cost grows with the volume of new data, not with the size of the table.<Ref name="guide" />
+- A materialized view's run reads all of its input and rewrites the whole table, so its cost grows with the size of the input, even when little has changed.<Ref name="dsm" />
+- A full refresh of a streaming table costs as much as reading all of its source again, and it can only rebuild rows that are still in the source.<Ref name="guide" />
+
+Vendor runtimes built on SDP can differ. Databricks documents incremental refresh for materialized views updated by serverless pipelines, which recomputes only the affected results, and states that materialized views without serverless pipelines are always fully recomputed. Its event log records the technique used in `planning_information` events.<Ref name="dbxinc" url="https://docs.databricks.com/aws/en/optimizations/incremental-refresh" title="Incremental refresh for materialized views" publisher="Databricks documentation" accessDate="2026-12-15" />
+
+## Why a materialized view is not refreshing
+
+A materialized view in SDP changes only when a pipeline run refreshes it. When its contents look stale, the usual causes are:
+
+| Cause | What to check |
+|---|---|
+| No run happened | SDP has no scheduler; each refresh is a `spark-pipelines run` started by a person, a script or an orchestrator<Ref name="guide" /> |
+| The run did not select it | With `--refresh` or `--full-refresh`, only the named datasets are updated. In a local run with PySpark 4.3.0, a downstream materialized view not in the list was reported as `EXCLUDED` and kept its old rows<Ref name="guide" /><Ref name="trig" /> |
+| An upstream flow failed | A flow whose upstream failed is reported as skipped "due to upstream failure(s)"<Ref name="fpel" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/logging/FlowProgressEventLogger.scala" title="FlowProgressEventLogger.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-15" /> |
+| It reads a table outside the pipeline that has not changed | The refresh recomputes from the current source contents; it cannot show data the source does not have yet |
+
+The reverse problem is a streaming table that reads a materialized view of the same pipeline with `spark.readStream.table`. SPARK-62025, open as of December 2026, reports that such a table gains a full copy of the view's rows on every run, because the view's files are rewritten and the file source treats them as new.<Ref name="jira62025" url="https://issues.apache.org/jira/browse/SPARK-62025" title="SPARK-62025: Streaming table that reads a materialized view from the same pipeline duplicates rows on every run" publisher="Apache Software Foundation JIRA" accessDate="2026-12-15" />
+
+## Choosing between them
+
+| Input and result | Streaming table | Materialized view |
+|---|---|---|
+| Append-only input, such as files landing in a folder or a Kafka topic | Processes each record once | Recomputes all input each run |
+| Aggregates or joins over data that can change | Keeps earlier results unless fully refreshed | Recomputed to match the current input |
+| Change feed of inserts, updates and deletes | Target of AUTO CDC | Not a target of AUTO CDC |
+| Writes from several sources into one table | Several append flows | One flow only |
+
+A common shape, described in [Medallion architecture](/wiki/Medallion_architecture), uses streaming tables to ingest raw data and materialized views for joined and aggregated tables built on them.
+
+## Example
+
+```python
+from pyspark import pipelines as dp
+from pyspark.sql import DataFrame
+
+# Streaming table: each run reads only new files.
+@dp.table
+def orders() -> DataFrame:
+    return spark.readStream.format("json").schema("id INT, state STRING").load("/data/orders")
+
+# Materialized view: each run recomputes the counts from all of orders.
+@dp.materialized_view
+def orders_by_state() -> DataFrame:
+    return spark.table("orders").groupBy("state").count()
+```
+
+## See also
+
+- [Streaming table](/wiki/Streaming_table)
+- [Materialized view (Spark Declarative Pipelines)](</wiki/Materialized_view_(Spark_Declarative_Pipelines)>)
+- [Full refresh and incremental refresh (Spark Declarative Pipelines)](</wiki/Full_refresh_and_incremental_refresh_(Spark_Declarative_Pipelines)>)
+- [Refresh selection (Spark Declarative Pipelines)](</wiki/Refresh_selection_(Spark_Declarative_Pipelines)>)
+- [Scheduling and backfills in Spark Declarative Pipelines](/wiki/Scheduling_and_backfills_in_Spark_Declarative_Pipelines)
+- [Materialized view](/wiki/Materialized_view)
+
+## References
+
+<References />
