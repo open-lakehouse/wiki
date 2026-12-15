@@ -3,8 +3,8 @@ title: Orphan files
 description: In an open table format, orphan files are files in a table's storage location that no table metadata references, usually left behind by failed or abandoned writes. They take up storage but are never read.
 categories: [Concepts, Glossary terms, Table formats]
 verified:
-  date: "2026-12-08"
-  against: Apache Iceberg 1.12.0 (docs/docs/maintenance.md, docs/docs/spark-procedures.md, docs/docs/configuration.md at tag apache-iceberg-1.12.0), Delta Lake 4.4.1 (PROTOCOL.md and the table utility commands documentation at tag v4.4.1), and Apache Hudi 1.2.1 (HoodieCleanConfig.java and HoodieFailedWritesCleaningPolicy.java at tag release-1.2.1, and the markers documentation)
+  date: "2026-12-15"
+  against: Apache Iceberg 1.12.0 (docs/docs/maintenance.md, docs/docs/spark-procedures.md, docs/docs/configuration.md at tag apache-iceberg-1.12.0), Delta Lake 4.4.1 (PROTOCOL.md and the table utility commands documentation at tag v4.4.1), and Apache Hudi 1.2.1 (HoodieCleanConfig.java and HoodieFailedWritesCleaningPolicy.java at tag release-1.2.1, and the markers documentation); on 2026-12-15, the remove_orphan_files arguments and defaults in docs/docs/spark-procedures.md and the orphan file guidance in docs/docs/maintenance.md at apache-iceberg-1.12.0
 infobox:
   type: concept
   also_known_as: Orphaned files, unreferenced files
@@ -15,9 +15,9 @@ infobox:
 navbox: true
 ---
 
-In an [open table format](/wiki/Open_table_format), **orphan files** are files in a table's storage location that no table metadata references, usually left behind by failed or abandoned writes. They take up storage but are never read, because readers find data files through the metadata and not by listing directories.<Ref name="ice-maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> Removing them means listing the storage, subtracting every file the metadata can still reach, and deleting the rest. The hard part is choosing an age threshold so that files of writes still in progress are not deleted.
+In an [open table format](/wiki/Open_table_format), **orphan files** are files in a table's storage location that no table metadata references, usually left behind by failed or abandoned writes. They take up storage but are never read, because readers find data files through the metadata and not by listing directories.<Ref name="ice-maint" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" /> In [Apache Iceberg](/wiki/Apache_Iceberg) they are removed with the `remove_orphan_files` Spark procedure (the `deleteOrphanFiles` action), which lists the table location, subtracts every file the metadata can reach, and deletes the rest that are older than 3 days by default; a shorter threshold can delete the files of writes still in progress and corrupt the table.<Ref name="ice-proc2" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-procedures.md" title="Spark Procedures (docs/docs/spark-procedures.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /><Ref name="ice-maint2" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/maintenance.md" title="Maintenance (docs/docs/maintenance.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-15" /> [Delta Lake](/wiki/Delta_Lake) removes them with `VACUUM`, and [Apache Hudi](/wiki/Apache_Hudi) by rolling back failed writes.
 
-## How orphan files appear
+## What causes orphan files?
 
 Table formats write data files first and make them visible with a later metadata commit. The Delta Lake protocol describes this two-phase pattern: writers optimistically write new data files, then commit by adding a log entry that records which files to add and remove.<Ref name="delta-proto" url="https://github.com/delta-io/delta/blob/v4.4.1/PROTOCOL.md" title="Delta Transaction Log Protocol (PROTOCOL.md at v4.4.1)" publisher="Delta Lake (Linux Foundation)" accessDate="2026-12-08" /> If the commit never happens, the files already written are orphans.
 
@@ -30,7 +30,7 @@ Common causes are:
 
 Orphan files are different from files that are no longer in the current version but are still referenced by older versions. Those files support [time travel](</wiki/Time_travel_(SQL)>) and are removed by [snapshot expiration](/wiki/Snapshot_expiration) or `VACUUM` once they fall outside the retention period.
 
-## Comparison across formats
+## Orphan files in Iceberg, Delta Lake and Hudi
 
 | | Apache Iceberg | Delta Lake | Apache Hudi |
 |---|---|---|---|
@@ -43,7 +43,7 @@ Orphan files are different from files that are no longer in the current version 
 
 In Delta Lake one command handles both kinds of unreferenced file, while Iceberg and Hudi separate the cleanup of failed writes from the expiry of old versions.
 
-## Safe removal windows
+## How old must a file be before it is deleted?
 
 A file being written by a job that has not yet committed looks exactly like an orphan. Deleting it corrupts the table when that job commits. The retention interval must therefore be longer than any write can take.
 
@@ -56,6 +56,38 @@ Both Iceberg and Delta Lake can delete live data when the listing and the metada
 </Warning>
 
 Garbage collection can also be switched off for an Iceberg table: the table property `gc.enabled` (default `true`) allows operations such as expiring snapshots and removing orphan files.<Ref name="ice-config" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/configuration.md" title="Configuration (docs/docs/configuration.md at apache-iceberg-1.12.0)" publisher="Apache Software Foundation" accessDate="2026-12-08" />
+
+## How to remove orphan files in Iceberg
+
+`remove_orphan_files` takes the table name and, optionally, the following arguments (Iceberg 1.12.0):<Ref name="ice-proc2" />
+
+| Argument | Default | What it does |
+|---|---|---|
+| `older_than` | 3 days ago | Only files created before this timestamp are removed |
+| `location` | The table's location | Directory to look for files in |
+| `dry_run` | `false` | List candidates without deleting them |
+| `file_list_view` | not set | A dataset of files to compare, instead of listing the directory |
+| `prefix_listing` | `false` | Use prefix-based listing, if the table's `FileIO` supports it |
+| `equal_schemes` | `map('s3a,s3n','s3')` | Schemes treated as equal when comparing paths |
+| `equal_authorities` | not set | Authorities treated as equal |
+| `prefix_mismatch_mode` | `ERROR` | What to do when a file matches metadata except for its scheme or authority: `ERROR`, `IGNORE` or `DELETE` |
+| `max_concurrent_deletes` | no thread pool | Threads used for deletes |
+| `stream_results` | `false` | Send results to the driver by partition, to avoid driver out-of-memory errors on large tables |
+
+The procedure returns one row per file it found, in `orphan_file_location`.<Ref name="ice-proc2" />
+
+```sql
+-- 1. See what would be removed
+CALL lake.system.remove_orphan_files(table => 'db.events', dry_run => true);
+
+-- 2. Remove files older than a week, only under the data directory
+CALL lake.system.remove_orphan_files(
+  table      => 'db.events',
+  older_than => TIMESTAMP '2026-12-08 00:00:00',
+  location   => 's3://bucket/warehouse/db/events/data');
+```
+
+Untracked metadata JSON files, which accumulate when `write.metadata.delete-after-commit.enabled` is off, are removed by the same procedure; see [Iceberg metadata bloat](/wiki/Iceberg_metadata_bloat).<Ref name="ice-maint2" />
 
 ## Examples
 
@@ -84,6 +116,8 @@ Finding orphans requires a listing of the whole table location, which is slow on
 - [Time travel (SQL)](</wiki/Time_travel_(SQL)>)
 - [Delta Lake transaction log](/wiki/Delta_Lake_transaction_log)
 - [Speculative execution](/wiki/Speculative_execution)
+- [Iceberg metadata bloat](/wiki/Iceberg_metadata_bloat)
+- [Recovering a Delta table after a failed write](/wiki/Recovering_a_Delta_table_after_a_failed_write)
 
 ## References
 
