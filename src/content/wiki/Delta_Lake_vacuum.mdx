@@ -3,8 +3,8 @@ title: Delta Lake vacuum
 description: In Delta Lake, VACUUM is the table command that physically deletes data files that were removed from a table more than a retention period ago.
 categories: [Concepts, Glossary terms, Table formats]
 verified:
-  date: "2026-12-08"
-  against: the v4.4.1 tag of delta-io/delta (PROTOCOL.md; DeltaConfig.scala, DeltaSQLConf.scala, VacuumCommand.scala, VacuumTableCommand.scala, DeltaVacuumSuite.scala and delta-error-classes.json under spark/); the Delta Lake documentation pages Table utility commands, Table batch reads and writes, Table streaming reads and writes, Concurrency control, Table deletes, updates, and merges, and What are deletion vectors; Apache Iceberg documentation (Spark procedures, Maintenance) and Apache Hudi 1.2.1 cleaning documentation
+  date: "2026-12-15"
+  against: the v4.4.1 tag of delta-io/delta (PROTOCOL.md; DeltaConfig.scala, DeltaSQLConf.scala, VacuumCommand.scala, VacuumTableCommand.scala, DeltaVacuumSuite.scala and delta-error-classes.json under spark/); the Delta Lake documentation pages Table utility commands, Table batch reads and writes, Table streaming reads and writes, Concurrency control, Table deletes, updates, and merges, and What are deletion vectors; Apache Iceberg documentation (Spark procedures, Maintenance) and Apache Hudi 1.2.1 cleaning documentation; on 2026-12-15, docs/src/content/docs/delta-utility/index.mdx (VACUUM, RESTORE) and table-properties.mdx, and VacuumCommand.scala and DeltaSQLConf.scala (retentionWindowIgnore and retentionDurationCheck defaults) at tag v4.5.0
 infobox:
   type: concept
   also_known_as: VACUUM command
@@ -15,7 +15,36 @@ infobox:
 navbox: true
 ---
 
-In [Delta Lake](/wiki/Delta_Lake), **VACUUM** is the table command that physically deletes data files that were removed from a table more than a retention period ago.<Ref name="utils" url="https://docs.delta.io/latest/delta-utility.html" title="Table utility commands" publisher="Delta Lake project" accessDate="2026-12-08" /> A write that removes rows or files does not free the storage at once, because older table versions still refer to those files. Vacuum is not run automatically; a user or a scheduled job has to start it.<Ref name="utils" /><Ref name="delete" url="https://docs.delta.io/latest/delta-update.html" title="Table deletes, updates, and merges" publisher="Delta Lake project" accessDate="2026-12-08" />
+In [Delta Lake](/wiki/Delta_Lake), **VACUUM** is the table command that physically deletes data files that were removed from a table more than a retention period ago, by default 7 days.<Ref name="utils" url="https://docs.delta.io/latest/delta-utility.html" title="Table utility commands" publisher="Delta Lake project" accessDate="2026-12-08" /> A write that removes rows or files does not free the storage at once, because older table versions still refer to those files. Vacuum is not run automatically; a user or a scheduled job has to start it.<Ref name="utils" /><Ref name="delete" url="https://docs.delta.io/latest/delta-update.html" title="Table deletes, updates, and merges" publisher="Delta Lake project" accessDate="2026-12-08" /> When VACUUM deletes files that were still needed, the cause is a retention shorter than some reader, writer or stream needed, or files kept inside the table directory that Delta does not manage; the deleted files cannot be brought back by Delta Lake itself, and versions that need them can no longer be read or restored in full.<Ref name="utils2" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/delta-utility/index.mdx" title="Table utility commands (docs at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" />
+
+## Why VACUUM deleted files that were still needed
+
+| What was lost | Why | Documented safeguard |
+|---|---|---|
+| Time travel to versions older than the retention period | VACUUM deletes the files those versions use; the documentation states that time travel to a version older than the retention period is lost after VACUUM | A longer `delta.deletedFileRetentionDuration`<Ref name="utils2" /> |
+| Files of a write that had not committed yet | Uncommitted files are not referenced by the table, so FULL mode treats them as unreferenced once they are older than the retention period | A retention longer than the longest running transaction<Ref name="utils" /> |
+| Data a lagging or stopped stream still needed | The stream needs files that were removed from the table after its last read | A retention longer than the longest period a stream can lag or stop<Ref name="props2" url="https://github.com/delta-io/delta/blob/v4.5.0/docs/src/content/docs/table-properties.mdx" title="Delta table properties reference (docs at v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> |
+| Streaming checkpoints or other files in the table directory | VACUUM removes all files in directories not managed by Delta Lake, except directories whose names begin with `_` | Keep such files under a name such as `_checkpoints`, or outside the table<Ref name="utils2" /> |
+| Almost all old files at once | `RETAIN 0 HOURS` with `spark.databricks.delta.retentionDurationCheck.enabled=false` | The retention check, on by default<Ref name="sqlconf2" url="https://github.com/delta-io/delta/blob/v4.5.0/spark/src/main/scala/org/apache/spark/sql/delta/sources/DeltaSQLConf.scala" title="DeltaSQLConf.scala (v4.5.0)" publisher="Delta Lake project" accessDate="2026-12-15" /> |
+
+## Can files deleted by VACUUM be recovered?
+
+Not through Delta Lake. `RESTORE` to a version whose data files were deleted manually or by VACUUM fails; with `spark.sql.files.ignoreMissingFiles` set to `true`, a partial restore that skips the missing files is possible.<Ref name="utils2" /> Reads of such a version with [time travel](</wiki/Time_travel_(SQL)>) fail for the same reason. Getting the files back depends on the storage system, such as object versioning or backups, outside the table format.
+
+```sql
+-- Restore as much of version 12 as still exists (rows in deleted files are skipped)
+SET spark.sql.files.ignoreMissingFiles = true;
+RESTORE TABLE events TO VERSION AS OF 12;
+```
+
+See [Recovering a Delta table after a failed write](/wiki/Recovering_a_Delta_table_after_a_failed_write) for the other recovery cases.
+
+## How to keep VACUUM from deleting needed files
+
+- **Check first.** `VACUUM ... DRY RUN` lists what would be deleted.<Ref name="utils2" />
+- **Set retention per table.** `delta.deletedFileRetentionDuration` (default `interval 1 week`) is the setting that counts; in Delta Lake 4.5.0, as in 4.4.1, a non-zero `RETAIN` value is ignored unless the internal setting `spark.databricks.delta.vacuum.retentionWindowIgnore.enabled` is turned off.<Ref name="sqlconf2" /><Ref name="props2" />
+- **Leave the safety check on.** `spark.databricks.delta.retentionDurationCheck.enabled` defaults to `true` and refuses a retention shorter than the table's.<Ref name="sqlconf2" />
+- **Keep other files out of the table directory**, or under a name starting with `_`.<Ref name="utils2" />
 
 ## What vacuum deletes
 
@@ -103,6 +132,8 @@ Other open table formats split this work into several operations or settings. Ap
 - [Copy-on-write and merge-on-read](/wiki/Copy-on-write_and_merge-on-read)
 - [Apache Iceberg](/wiki/Apache_Iceberg)
 - [Apache Hudi](/wiki/Apache_Hudi)
+- [Recovering a Delta table after a failed write](/wiki/Recovering_a_Delta_table_after_a_failed_write)
+- [Orphan files](/wiki/Orphan_files)
 
 ## References
 
