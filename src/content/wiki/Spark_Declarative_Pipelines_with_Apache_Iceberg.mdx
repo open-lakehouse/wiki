@@ -1,6 +1,6 @@
 ---
 title: Spark Declarative Pipelines with Apache Iceberg
-description: Apache Spark Declarative Pipelines (SDP) can write its streaming tables and materialized views as Apache Iceberg tables. As of Iceberg 1.12.0, the newest Spark with a released Iceberg runtime is 4.1, so AUTO CDC (Spark 4.2 and later) cannot write Iceberg tables yet.
+description: Apache Spark Declarative Pipelines (SDP) can write its streaming tables and materialized views as Apache Iceberg tables. As of Iceberg 1.12.0, the newest Spark with a released Iceberg runtime is 4.1. AUTO CDC needs Spark 4.2 or later, so it cannot write Iceberg tables yet.
 categories: [Pipelines and orchestration, Table formats, Apache Spark]
 verified:
   date: "2026-12-18"
@@ -8,14 +8,14 @@ verified:
 infobox:
   type: concept
   field: "[Apache Spark Declarative Pipelines (SDP)](/wiki/Spark_Declarative_Pipelines), [Apache Iceberg](/wiki/Apache_Iceberg)"
-  key_parts: Iceberg SparkCatalog in the pipeline spec, streaming tables and materialized views as Iceberg tables, AUTO CDC targets
+  key_parts: Iceberg SparkCatalog in the pipeline spec, streaming tables and materialized views as Iceberg tables, AUTO CDC target requirements (Spark 4.2 and later)
   related: "[Spark Declarative Pipelines with Delta Lake](/wiki/Spark_Declarative_Pipelines_with_Delta_Lake), [AUTO CDC (Spark Declarative Pipelines)](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>)"
 navbox: true
 ---
 
 **Spark Declarative Pipelines with Apache Iceberg** is the use of [Apache Iceberg](/wiki/Apache_Iceberg) tables as the targets of an [Apache Spark Declarative Pipelines (SDP)](/wiki/Spark_Declarative_Pipelines) pipeline. SDP writes through the Spark catalog API, so an Iceberg catalog makes Iceberg tables. As of Iceberg 1.12.0, the newest Spark with a released Iceberg runtime is Spark 4.1.
 
-![Diagram. Top: an SDP pipeline writes through the Spark catalog API to the Iceberg SparkCatalog, which writes Iceberg tables. Bottom: Iceberg 1.12.0 publishes a runtime for Spark 4.1 only. Spark 4.2 and 4.3 add AUTO CDC but have no released Iceberg runtime, so AUTO CDC cannot write Iceberg tables yet.](/wiki/diagrams/sdp-iceberg-spark-versions.svg)
+![Diagram. Top: an SDP pipeline writes through the Spark catalog API to the Iceberg SparkCatalog, which writes Iceberg tables. Bottom: of the Spark versions with SDP, only Spark 4.1 has a released Iceberg 1.12.0 runtime. Iceberg 1.12.0 also publishes runtimes for Spark 3.5 and 4.0, which do not have SDP. Spark 4.2 and 4.3 add AUTO CDC but have no released Iceberg runtime, so AUTO CDC cannot write Iceberg tables yet.](/wiki/diagrams/sdp-iceberg-spark-versions.svg)
 
 ## Which Spark versions work with SDP and Iceberg?
 
@@ -61,7 +61,7 @@ With this spec, `@dp.table def raw_orders()` makes the Iceberg table `lake.sales
 
 ## Which SDP write operations does Iceberg support?
 
-Iceberg supports all of the Spark operations that SDP uses to write its tables. Iceberg supports them through the Spark DataSource V2 (DSv2) API.<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
+The Iceberg `SparkTable` class implements the Spark DataSource V2 (DSv2) interfaces that SDP uses to write its tables. Two full refresh failures are in [the known issues](#What_are_the_known_issues_with_SDP_and_Iceberg?).<Ref name="dsm" url="https://github.com/apache/spark/blob/v4.3.0/sql/pipelines/src/main/scala/org/apache/spark/sql/pipelines/graph/DatasetManager.scala" title="DatasetManager.scala (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
 
 At tag 1.12.0, the `SparkTable` class of the released Spark 4.1 runtime implements `SupportsRead`, `SupportsWrite`, `SupportsDeleteV2` and `SupportsRowLevelOperations`.<Ref name="sparktable" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java" title="spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java (tag apache-iceberg-1.12.0)" publisher="Apache Iceberg on GitHub" accessDate="2026-12-17" /> The unreleased Spark 4.2 module implements the same interfaces.<Ref name="sparktable42" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/spark/v4.2/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java" title="spark/v4.2/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java (tag apache-iceberg-1.12.0)" publisher="Apache Iceberg on GitHub" accessDate="2026-12-10" />
 
@@ -71,13 +71,13 @@ At tag 1.12.0, the `SparkTable` class of the released Spark 4.1 runtime implemen
 | Change the schema in an incremental run | `alterTable` with the merged schema | Iceberg [schema evolution](/wiki/Iceberg_schema_evolution) |
 | Write a streaming flow into a table | Structured Streaming `toTable` in append mode | One append snapshot for each micro-batch<Ref name="ss" url="https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/docs/docs/spark-structured-streaming.md" title="docs/docs/spark-structured-streaming.md (tag apache-iceberg-1.12.0)" publisher="Apache Iceberg on GitHub" accessDate="2026-12-10" /> |
 | Refresh a materialized view, or do a full refresh | `TRUNCATE TABLE`, then a batch append | A delete snapshot, then an append snapshot |
-| Run an AUTO CDC flow | `MERGE` on each micro-batch | Row-level updates and deletes |
+| Run an AUTO CDC flow | `MERGE` on each micro-batch | Not possible yet. AUTO CDC needs Spark 4.2 or later, and Spark 4.2 and 4.3 have no released Iceberg runtime. |
 
 SDP makes identity partitions from the `partition_cols` argument.<Ref name="dsm" /> This argument cannot set Iceberg [hidden partitioning](/wiki/Iceberg_hidden_partitioning) transforms, for example `days(ts)`. If you change the partition columns of a table, the run fails with `CANNOT_UPDATE_PARTITION_COLUMNS`.<Ref name="dsm" /> The `table_properties` argument sets Iceberg table properties, for example the format version.<Ref name="api" url="https://github.com/apache/spark/blob/v4.3.0/python/pyspark/pipelines/api.py" title="python/pyspark/pipelines/api.py (tag v4.3.0)" publisher="Apache Spark on GitHub" accessDate="2026-12-10" />
 
 ## Can AUTO CDC write to Iceberg tables?
 
-Not yet. AUTO CDC needs Spark 4.2 or later, and Iceberg 1.12.0 publishes no runtime for Spark 4.2 or 4.3 (see [the version table](#Which_Spark_versions_work_with_SDP_and_Iceberg?)).<Ref name="r420" /><Ref name="stage" />
+Not yet. [AUTO CDC](</wiki/AUTO_CDC_(Spark_Declarative_Pipelines)>) needs Spark 4.2 or later, and Iceberg 1.12.0 publishes no runtime for Spark 4.2 or 4.3 (see [the version table](#Which_Spark_versions_work_with_SDP_and_Iceberg?)).<Ref name="r420" /><Ref name="stage" />
 
 An AUTO CDC flow merges change events into a target streaming table. SDP has four requirements for the target.<Ref name="guide" />
 
@@ -91,7 +91,7 @@ An AUTO CDC flow merges change events into a target streaming table. SDP has fou
 
 A planner extension that adds `MERGE INTO` support does not meet the interface requirement.<Ref name="guide" />
 
-The Iceberg `SparkTable` class meets the interface requirement.<Ref name="sparktable" /> A persistent Iceberg catalog meets the catalog requirement. Iceberg does not have a released runtime for Spark 4.2 or later yet.
+The Iceberg `SparkTable` class meets the interface requirement.<Ref name="sparktable" /> A persistent Iceberg catalog meets the catalog requirement. Iceberg does not have a released runtime for Spark 4.2 or later yet.<Ref name="stage" />
 
 AUTO CDC adds an internal metadata column, `__spark_autocdc_metadata`, to the target. SCD type 2 also adds the columns `__START_AT` and `__END_AT`. These columns are in the schema of the Iceberg table.<Ref name="guide" /><Ref name="r430" /> Other readers of the table, for example [Trino](/wiki/Trino) or [PyIceberg](/wiki/PyIceberg), also see these columns.
 
