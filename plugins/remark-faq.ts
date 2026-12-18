@@ -5,11 +5,14 @@
 //
 //   ## Frequently asked questions        the section: an H2 or H3 titled
 //                                        "Frequently asked questions" or "FAQ"
-//   ### Does SDP work with Iceberg?      a question: any deeper heading
+//   ### Does SDP work with Iceberg?      a question: a heading one level
+//                                        lower than the section heading
 //   Yes. SDP writes through …            its answer: the text up to the next
-//                                        heading
+//                                        question
 //
-// The section ends at the next heading of its own level or higher. Answers
+// The section ends at the next heading of its own level or higher. A heading
+// two or more levels lower (#### Example) is part of the current answer: its
+// text goes into the answer. Answers
 // are plain text: citations (<Ref>), raw HTML, MDX expressions and images are
 // left out, and code keeps its text.
 import type { Heading, Root, RootContent } from "mdast";
@@ -90,8 +93,12 @@ export function faqEntries(tree: Root): FaqEntry[] {
         if ((depth === 2 || depth === 3) && FAQ_TITLE.test(text)) section = depth;
         continue;
       }
-      flush();
-      current = { question: text, parts: [] };
+      if (depth === section + 1) {
+        flush();
+        current = { question: text, parts: [] };
+      } else if (current) {
+        current.parts.push(text);
+      }
       continue;
     }
     if (current) current.parts.push(plain(node as Node));

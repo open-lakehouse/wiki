@@ -137,8 +137,9 @@ from the page data, in `src/lib/json-ld.ts`. It adds these items.
 To add an FAQ, use an H2 (or an H3) with the title `Frequently asked
 questions` or `FAQ`. Under it, write each question as a heading one level
 lower, and write the answer below that heading. The answer is the text up to
-the next heading. The section stops at the next heading of the same level or
-higher. Citations stay on the page, but the JSON-LD answer does not include
+the next question. A heading two or more levels lower than the section
+heading is a part of the answer. The section stops at the next heading of
+the same level or higher. Citations stay on the page, but the JSON-LD answer does not include
 them.
 
 ```mdx
@@ -149,8 +150,9 @@ them.
 Yes. SDP writes through the Spark catalog API.<Ref name="dsm" />
 ```
 
-After `bun run build`, `bun run check:json-ld` checks the JSON-LD on each
-built page.
+After `bun run build`, `bun run check:json-ld` makes sure that each article
+has one JSON-LD script and that the JSON-LD is correct. A redirect and the
+home page are not articles.
 
 ## The Glossary
 

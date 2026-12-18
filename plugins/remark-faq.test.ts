@@ -77,6 +77,37 @@ describe("remarkFaq", () => {
     expect(faq).toEqual([{ question: "Is it free?", answer: "Yes." }]);
   });
 
+  test("a heading two levels below the FAQ heading is answer text, not a question", async () => {
+    const faq = await faqOf(
+      FRONTMATTER +
+        [
+          "## FAQ",
+          "",
+          "#### Stray sub-heading",
+          "",
+          "Text before the first question.",
+          "",
+          "### How do I configure it?",
+          "",
+          "Set one option.",
+          "",
+          "#### Example",
+          "",
+          "```yaml",
+          "catalog: rest",
+          "```",
+          "",
+          "### Is it free?",
+          "",
+          "Yes.",
+        ].join("\n"),
+    );
+    expect(faq).toEqual([
+      { question: "How do I configure it?", answer: "Set one option. Example catalog: rest" },
+      { question: "Is it free?", answer: "Yes." },
+    ]);
+  });
+
   test("a question with no answer text is left out", async () => {
     const faq = await faqOf(FRONTMATTER + "## FAQ\n\n### Empty?\n\n### Full?\n\nYes.\n");
     expect(faq).toEqual([{ question: "Full?", answer: "Yes." }]);
