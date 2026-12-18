@@ -32,9 +32,13 @@ export function rehypeHeadingIds() {
   };
 }
 
-/** `export const headings = […]`, after rehypeHeadingIds has run. */
+/**
+ * `export const headings = […]`, after rehypeHeadingIds has run, and
+ * `export const faq = […]` from remarkFaq (remark-faq.ts).
+ */
 export function rehypePageExports() {
   return (tree: Root, file: VFile) => {
+    tree.children.unshift(exportConst("faq", file.data.faq ?? []) as never);
     tree.children.unshift(exportConst("headings", file.data.headings ?? []) as never);
   };
 }

@@ -64,7 +64,7 @@ export type PageData =
   | { kind: "missing"; key: string; title: string; ns: string };
 
 async function article(page: Page): Promise<ArticleData> {
-  const { headings } = await loadPageModule(page.file);
+  const { headings, faq } = await loadPageModule(page.file);
   const missing = page.links.filter((target) => {
     // A link in another letter case reaches its page (one redirect away).
     if (getPage(target) || findIgnoringCase(target)) return false;
@@ -84,6 +84,7 @@ async function article(page: Page): Promise<ArticleData> {
     updated: page.updated,
     history: page.history,
     headings,
+    faq: faq ?? [],
     missing,
     paths: page.ns === "main" ? pathsThrough(page.key) : [],
   };

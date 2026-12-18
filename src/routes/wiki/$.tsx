@@ -17,7 +17,9 @@ import { SearchResults } from "../../components/wiki/SearchResults";
 import { WikiHome } from "../../components/wiki/WikiHome";
 import { usePageModule } from "../../lib/page-modules";
 import type { PageData, SpecialName } from "../../lib/resolve-page";
+import { articleJsonLd } from "../../lib/json-ld";
 import { pageHead } from "../../lib/seo";
+import { canonicalUrl } from "../../lib/site";
 import { displayTitle, parseWikiPath, wikiHref } from "../../lib/titles";
 
 /** What a URL shows; a missing page or a redirect ends in the loader. */
@@ -60,13 +62,24 @@ export const Route = createFileRoute("/wiki/$")({
           type: "website",
           markdown: true,
         });
-      case "article":
+      case "article": {
+        const { article } = loaderData;
         return pageHead({
           path,
-          title: loaderData.article.title,
-          description: loaderData.article.description,
+          title: article.title,
+          description: article.description,
           markdown: true,
+          jsonLd: articleJsonLd({
+            ns: article.ns,
+            title: article.title,
+            description: article.description,
+            url: canonicalUrl(path),
+            updated: article.updated,
+            verifiedDate: article.verified?.date,
+            faq: article.faq,
+          }),
         });
+      }
       case "category":
         return pageHead({ path, title: displayTitle(loaderData.key), description: loaderData.description, markdown: true });
       case "special":

@@ -124,6 +124,34 @@ matching category (*Experimental*, *Maintenance mode*, *Deprecation proposed*,
 These components need no import. Code blocks are fenced with a language
 (` ```python `), and tables are Markdown tables.
 
+## Structured data (JSON-LD)
+
+The site adds schema.org JSON-LD to the `<head>` of each article. Do not add
+a `<script>` element or a JSON-LD block to a page. The site makes the JSON-LD
+from the page data, in `src/lib/json-ld.ts`. It adds these items.
+
+- A `TechArticle`, from `title`, `description` and the last change date.
+  Project pages get an `Article`.
+- An `FAQPage`, from the "Frequently asked questions" section of the page.
+
+To add an FAQ, use an H2 (or an H3) with the title `Frequently asked
+questions` or `FAQ`. Under it, write each question as a heading one level
+lower, and write the answer below that heading. The answer is the text up to
+the next heading. The section stops at the next heading of the same level or
+higher. Citations stay on the page, but the JSON-LD answer does not include
+them.
+
+```mdx
+## Frequently asked questions
+
+### Does Apache Spark Declarative Pipelines (SDP) work with Apache Iceberg?
+
+Yes. SDP writes through the Spark catalog API.<Ref name="dsm" />
+```
+
+After `bun run build`, `bun run check:json-ld` checks the JSON-LD on each
+built page.
+
 ## The Glossary
 
 The Glossary (`src/content/project/Glossary.mdx`) is generated: every article

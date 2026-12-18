@@ -5,13 +5,16 @@
 import type { MDXComponents } from "mdx/types";
 import { use, type ComponentType } from "react";
 
+import type { FaqEntry } from "../../plugins/remark-faq.ts";
 import type { Heading } from "../../plugins/rehype-heading-ids.ts";
 
-export type { Heading };
+export type { FaqEntry, Heading };
 
 export interface PageModule {
   default: ComponentType<{ components?: MDXComponents }>;
   headings: Heading[];
+  /** The page's "Frequently asked questions" entries (plugins/remark-faq.ts). */
+  faq: FaqEntry[];
 }
 
 const loaders = import.meta.glob<PageModule>("/src/content/*/*.mdx");

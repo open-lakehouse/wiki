@@ -6,7 +6,7 @@ import { useMemo, type ReactNode } from "react";
 import { formatDate } from "../../lib/dates";
 import type { PathStepData } from "../../lib/home-data";
 import type { Infobox as InfoboxData } from "../../lib/infobox";
-import type { Heading } from "../../lib/page-modules";
+import type { FaqEntry, Heading } from "../../lib/page-modules";
 import { displayTitle, type Namespace } from "../../lib/titles";
 import { MissingPages } from "../mdx/WikiLink";
 import { Infobox } from "./Infobox";
@@ -28,6 +28,8 @@ export interface ArticleData {
   updated?: string | undefined;
   history?: string | undefined;
   headings: Heading[];
+  /** The "Frequently asked questions" entries, for the page's FAQPage JSON-LD. */
+  faq: FaqEntry[];
   /** Pages this one links to that don't exist. */
   missing: string[];
   /** The Main Page's learning paths this article is a step in. */
