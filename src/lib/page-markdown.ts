@@ -52,7 +52,7 @@ function homeMarkdown(): string {
   const link = (key: string, label: string) => `[${linkText(label)}](${destination(pageUrl(key))})`;
   const { stats } = home;
   const sections = [
-    `# ${SITE_NAME}\n\nSource: <${pageUrl(HOME_KEY)}>`,
+    `# ${SITE_NAME}\n\n> Source: <${pageUrl(HOME_KEY)}>`,
     `The cited, vendor-neutral reference for the ${link("Open_lakehouse", "open lakehouse")} and the ${link("Agentic_lakehouse", "agentic lakehouse")}.`,
     `${stats.articles} articles, ${stats.verified} with a verified date, ${stats.lifecycle} with a lifecycle status.`,
     `## Explore the stack\n\nThe open lakehouse, top to bottom. Each layer links to its category. ASF = Apache Software Foundation, LF = Linux Foundation, SPEC = open API or format specification, where the article states and cites who governs the project.\n\n${home.stack
@@ -80,7 +80,7 @@ function homeMarkdown(): string {
   ];
   const body = bodies.get(HOME_KEY)?.trim();
   // The heading and source line of the MDX body's Markdown are already above.
-  const handWritten = body?.split("\n").filter((line) => !/^# |^Source: /.test(line)).join("\n").trim();
+  const handWritten = body?.split("\n").filter((line) => !/^# |^> Source: /.test(line)).join("\n").trim();
   if (handWritten) sections.push(handWritten);
   return `${sections.join("\n\n")}\n`;
 }
@@ -94,7 +94,7 @@ export function markdownFor(key: string): string | undefined {
   if (!key.startsWith("Category:")) return body ? `${body}\n` : undefined;
   const { pages, subcategories } = categoryMembers(key);
   if (!body && pages.length === 0 && subcategories.length === 0) return undefined;
-  const parts = [body ?? `# ${shortTitle(key)}\n\nSource: <${pageUrl(key)}>`];
+  const parts = [body ?? `# ${shortTitle(key)}\n\n> Source: <${pageUrl(key)}>`];
   if (subcategories.length) {
     parts.push(`## Subcategories\n\n${subcategories.map((sub) => item(shortTitle(sub.key), pageUrl(sub.key))).join("\n")}`);
   }

@@ -5,8 +5,9 @@
 // The MDX components become Markdown: citations are GFM footnotes numbered
 // as on the page (plugins/remark-refs.ts), hatnotes are lines in italics,
 // and notes, warnings and the status line are quotes.
-// Every link is absolute. The infobox and the date the page was verified go
-// in a short header; the categories go at the end.
+// Every link is absolute. The source URL, the date the page was verified and
+// the infobox go in one quote under the title, so the page's lead is the
+// first paragraph; the categories go at the end.
 import type { Root } from "mdast";
 import type { MdxJsxAttribute, MdxJsxFlowElement, MdxJsxTextElement } from "mdast-util-mdx-jsx";
 import { toString } from "mdast-util-to-string";
@@ -276,10 +277,13 @@ export interface MarkdownPage {
 /** The page's MDX body (without its frontmatter) as a Markdown document. */
 export function pageMarkdown(body: string, page: MarkdownPage): string {
   const self = pageUrl(page.key);
-  const header: Node[] = [{ type: "heading", depth: 1, children: [text(page.title)] }, paragraph([text("Source: "), link(self, [text(self)])])];
+  // The source line, the verified date and the infobox go in one quote under
+  // the title, so the page's own first paragraph (its lead) is the first
+  // paragraph of the document, as on the page.
+  const meta: Node[] = [paragraph([text("Source: "), link(self, [text(self)])])];
   if (page.verified) {
     const against = page.verified.against === undefined ? [] : [text(" against "), ...inline(String(page.verified.against), self)];
-    header.push(paragraph([text(`Last verified ${formatDate(page.verified.date)}`), ...against, text(".")]));
+    meta.push(paragraph([text(`Last verified ${formatDate(page.verified.date)}`), ...against, text(".")]));
   }
   if (page.infobox) {
     const rows = (INFOBOX_FIELDS[page.infobox.type as InfoboxType] ?? [])
@@ -289,8 +293,9 @@ export function pageMarkdown(body: string, page: MarkdownPage): string {
         spread: false,
         children: [paragraph([{ type: "strong", children: [text(`${label}:`)] }, text(" "), ...inline(String(page.infobox?.[key]), self)])],
       }));
-    if (rows.length) header.push({ type: "list", ordered: false, spread: false, children: rows });
+    if (rows.length) meta.push({ type: "list", ordered: false, spread: false, children: rows });
   }
+  const header: Node[] = [{ type: "heading", depth: 1, children: [text(page.title)] }, { type: "blockquote", children: meta }];
   const tree = mdx.runSync(mdx.parse(body)) as unknown as Node;
   const footer = page.categories.length
     ? [
